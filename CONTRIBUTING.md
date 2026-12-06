@@ -43,6 +43,10 @@ use generic owner/companion language and runtime identity (`identity.json`, env)
 
 Match surrounding code. Keep diffs focused.
 
+## Writing style
+
+Write docs, code comments, commit messages, and pull request descriptions with the skill in `.claude/skills/plain-writing/`. Write a report with the skill in `integrations/hermes/skills/writing/technical-writing/`, which Joshu boxes use too. Claude Code loads both skills when you open this repository. The maintainers keep `plain-writing` in the private repository and copy it here with each release, so they port a change to it by hand.
+
 ## Multi-root workspace (Cursor)
 
 When both `joshu-oss/` and `joshu/` are open:
