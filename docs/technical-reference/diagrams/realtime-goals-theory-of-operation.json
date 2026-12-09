@@ -1,0 +1,398 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How a realtime goal reaches the owner",
+    "output": ".archify/technical-reference/realtime-goals-theory-of-operation.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "2a272a53e5d2f5748a14ee21cfedb282a19bddd1"
+    }
+  },
+  "components": [
+    {
+      "id": "owner",
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "SMS, call, Slack, Telegram",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "broker",
+      "type": "backend",
+      "label": "Realtime-goal broker",
+      "sublabel": "route, intake reply",
+      "pos": [
+        330,
+        300
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/realtimeGoals/broker.ts",
+          "line": 342,
+          "end_line": 360,
+          "label": "route()"
+        },
+        {
+          "path": "src/realtimeGoals/broker.ts",
+          "line": 139,
+          "end_line": 160,
+          "label": "queuedReply names the route"
+        }
+      ]
+    },
+    {
+      "id": "router",
+      "type": "backend",
+      "label": "Slim LLM router",
+      "sublabel": "unbound messages only",
+      "pos": [
+        330,
+        110
+      ],
+      "size": [
+        180,
+        60
+      ],
+      "sources": [
+        {
+          "path": "src/realtimeGoals/router.ts",
+          "line": 459,
+          "end_line": 520,
+          "label": "routeRealtimeGoalMessage"
+        }
+      ]
+    },
+    {
+      "id": "hermes",
+      "type": "backend",
+      "label": "Hermes sync turn",
+      "sublabel": "answers now in chat",
+      "pos": [
+        330,
+        490
+      ],
+      "size": [
+        180,
+        60
+      ]
+    },
+    {
+      "id": "kanban",
+      "type": "backend",
+      "label": "Kanban worker",
+      "sublabel": "realtime-goals board",
+      "pos": [
+        640,
+        300
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "integrations/hermes/skills/realtime/realtime-goal/SKILL.md",
+          "line": 52,
+          "end_line": 53,
+          "label": "complete or block"
+        }
+      ]
+    },
+    {
+      "id": "outbox",
+      "type": "backend",
+      "label": "Owner outbox",
+      "sublabel": "planOwnerDeliveries, boxTextRoute",
+      "pos": [
+        950,
+        300
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/realtimeGoals/outboxPolicy.ts",
+          "line": 347,
+          "end_line": 360,
+          "label": "planOwnerDeliveries"
+        },
+        {
+          "path": "src/realtimeGoals/outboxPolicy.ts",
+          "line": 245,
+          "end_line": 262,
+          "label": "boxTextRoute"
+        },
+        {
+          "path": "src/realtimeGoals/outbox.ts",
+          "line": 138,
+          "end_line": 140,
+          "label": "OwnerOutbox"
+        }
+      ]
+    },
+    {
+      "id": "setters",
+      "type": "frontend",
+      "label": "Welcome, Telephone app",
+      "sublabel": "companion tool owner_channel_set",
+      "pos": [
+        640,
+        110
+      ],
+      "size": [
+        180,
+        60
+      ],
+      "sources": [
+        {
+          "path": "apps/welcome/src/main.tsx",
+          "line": 802,
+          "end_line": 803,
+          "label": "Welcome question"
+        },
+        {
+          "path": "scripts/joshu-connectors-mcp-http-server.mjs",
+          "line": 1112,
+          "end_line": 1123,
+          "label": "companion tools"
+        },
+        {
+          "path": "src/telephoneSettings/routes.ts",
+          "line": 195,
+          "end_line": 225,
+          "label": "/api/owner-channel"
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "type": "database",
+      "label": "Telephone settings",
+      "sublabel": "ownerChannelChoice",
+      "pos": [
+        950,
+        110
+      ],
+      "size": [
+        200,
+        60
+      ],
+      "sources": [
+        {
+          "path": "src/telephoneSettings/store.ts",
+          "line": 30,
+          "end_line": 30,
+          "label": "field"
+        },
+        {
+          "path": "src/telephoneSettings/resolve.ts",
+          "line": 71,
+          "end_line": 74,
+          "label": "default sms"
+        }
+      ]
+    },
+    {
+      "id": "voice",
+      "type": "backend",
+      "label": "Voice service",
+      "sublabel": "says text or email",
+      "pos": [
+        1280,
+        110
+      ],
+      "size": [
+        190,
+        60
+      ],
+      "sources": [
+        {
+          "path": "packages/voice-realtime/src/gate/settings.ts",
+          "line": 28,
+          "end_line": 36,
+          "label": "reads the channel choice"
+        },
+        {
+          "path": "packages/voice-realtime/src/gate/routes.ts",
+          "line": 284,
+          "end_line": 284,
+          "label": "voicemail clip"
+        }
+      ]
+    },
+    {
+      "id": "senders",
+      "type": "backend",
+      "label": "Senders",
+      "sublabel": "callback, SMS, email, chat",
+      "pos": [
+        1280,
+        300
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/realtimeGoals/ownerOutboxSenders.ts",
+          "line": 38,
+          "end_line": 90,
+          "label": "createOwnerOutboxSenders"
+        },
+        {
+          "path": "src/ownerTextChannel.ts",
+          "line": 88,
+          "end_line": 103,
+          "label": "sendOwnerEmail"
+        },
+        {
+          "path": "src/twilioSmsSend.ts",
+          "line": 158,
+          "end_line": 181,
+          "label": "sendSms"
+        }
+      ]
+    },
+    {
+      "id": "textchannel",
+      "type": "backend",
+      "label": "Owner text channel",
+      "sublabel": "nudges, reminders, reports",
+      "pos": [
+        1280,
+        490
+      ],
+      "size": [
+        190,
+        60
+      ],
+      "sources": [
+        {
+          "path": "src/ownerTextChannel.ts",
+          "line": 132,
+          "end_line": 150,
+          "label": "sendOwnerText"
+        },
+        {
+          "path": "src/ownerTextChannel.ts",
+          "line": 60,
+          "end_line": 64,
+          "label": "ownerSmsAllowed"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "owner-to-broker",
+      "from": "owner",
+      "to": "broker",
+      "label": "message",
+      "variant": "emphasis"
+    },
+    {
+      "id": "broker-to-router",
+      "from": "broker",
+      "to": "router",
+      "label": "unbound"
+    },
+    {
+      "id": "broker-to-hermes",
+      "from": "broker",
+      "to": "hermes",
+      "label": "pass"
+    },
+    {
+      "id": "broker-to-kanban",
+      "from": "broker",
+      "to": "kanban",
+      "label": "queue",
+      "variant": "emphasis"
+    },
+    {
+      "id": "kanban-to-outbox",
+      "from": "kanban",
+      "to": "outbox",
+      "label": "blocked, done",
+      "variant": "emphasis"
+    },
+    {
+      "id": "outbox-to-senders",
+      "from": "outbox",
+      "to": "senders",
+      "label": "route",
+      "variant": "emphasis"
+    },
+    {
+      "id": "setters-to-settings",
+      "from": "setters",
+      "to": "settings",
+      "label": "save"
+    },
+    {
+      "id": "settings-to-outbox",
+      "from": "settings",
+      "to": "outbox",
+      "label": "channel choice",
+      "variant": "dashed"
+    },
+    {
+      "id": "settings-to-voice",
+      "from": "settings",
+      "to": "voice",
+      "label": "channel choice",
+      "variant": "dashed"
+    },
+    {
+      "id": "textchannel-to-senders",
+      "from": "textchannel",
+      "to": "senders",
+      "label": "SMS or email"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Routing",
+      "items": [
+        "A follow-up binds to the active realtime goal",
+        "The router sees only unbound messages, and errors pass to Hermes"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Delivery",
+      "items": [
+        "The owner outbox picks one route per owner: live call, chat, callback, or text",
+        "Channel choice email sends each text that the box starts by email"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Stays on SMS",
+      "items": [
+        "Approval requests of the action guard",
+        "Replies to an SMS of the owner"
+      ]
+    }
+  ]
+}

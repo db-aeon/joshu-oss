@@ -29,6 +29,11 @@ export type VoiceS2sConfig = {
   extraTools?: Array<Record<string, unknown>>;
   /** Restrict declared base tools to those this surface implements (default: all). */
   toolNames?: readonly string[];
+  /**
+   * Switch `JOSHU_OWNER_PROJECTS` was on when the session started (change owner-projects): the
+   * native path declares the owner-projects tools (see `selectRealtimeTools`).
+   */
+  ownerProjects?: boolean;
   /** Gemini only: override `GEMINI_LIVE_MODEL` (tests, per-surface experiments). */
   model?: string;
   /** Gemini 3.8 Live Extended Thinking only: background reasoning level. */

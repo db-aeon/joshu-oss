@@ -1,6 +1,7 @@
 import type { Request } from "express";
 import { isJmailOwnerClient } from "./agentRestGate.js";
 import { awaitOwnerApproval, buildNylasSendSummary } from "./gate.js";
+import { blocksWrite } from "./pending.js";
 import { isActionGuardEnabled } from "./policy.js";
 import { stubNylasSendResponse } from "./stubs.js";
 import { applySchedulingSendFollowup } from "../ea/schedulingSendFollowup.js";
@@ -49,11 +50,11 @@ export async function gateNylasSendRequest(
       },
     };
   }
-  if (result.decision === "denied" || result.decision === "timeout") {
+  if (blocksWrite(result.decision)) {
     void applySchedulingSendFollowup({
       projectRoot,
       body,
-      outcome: { kind: result.decision },
+      outcome: { kind: result.decision === "denied" ? "denied" : "timeout" },
     });
     return { allowed: false, stub: stubNylasSendResponse(body, projectRoot) };
   }

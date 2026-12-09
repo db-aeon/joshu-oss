@@ -16,7 +16,7 @@ GET /joshu/api/connectors/calendar/google/events?date=YYYY-MM-DD&timezone=Americ
 
 ## FreeBusy: which calendars to query
 
-**Default:** omit `items` and `connectedAccountId` on `google_calendar_find_free_slots` / `GET …/free-slots`. Joshu asks each calendar account (personal Gmail, work, …) for `primary` + owner `personalEmail` (`.joshu/nylas/profile.json`) + the selected/reader Gmail calendars of that account. Response includes **`accounts[]`** and **`calendars.combined`** — union of busy across all calendars of all calendar accounts. **Schedule from `combined.free`**, not one calendar alone. `incomplete: true` means a calendar account failed; its busy time is missing.
+**Default:** omit `items` and `connectedAccountId` on `google_calendar_find_free_slots` / `GET …/free-slots`. Joshu asks each calendar account (personal Gmail, work, …) for `primary` + owner `personalEmail` (`.joshu/nylas/profile.json`) + the other calendars of the owner on that account (an owner address, or a secondary calendar the owner owns). Calendars of colleagues do not count, even when the owner shows them; pass them in `items` when you need them. Response includes **`accounts[]`** and **`calendars.combined`** — union of busy across all calendars of all calendar accounts. **Schedule from `combined.free`**, not one calendar alone. `incomplete: true` means a calendar account failed; its busy time is missing.
 
 ## Several calendar accounts
 

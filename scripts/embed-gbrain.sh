@@ -32,6 +32,7 @@ run_gbrain() {
 }
 
 echo "[gbrain] embedding stale pages at ${GBRAIN_HOME}"
-run_gbrain embed --stale
+# gbrain 0.60 refuses a backfill without a terminal unless it has a cost cap.
+run_gbrain embed --stale --max-usd "${GBRAIN_EMBED_MAX_USD:-5}"
 run_gbrain doctor --fast | grep -E 'embed|Brain score' || true
 echo "[gbrain] embed complete — restart dev:arozos so Hermes can reconnect gbrain serve"

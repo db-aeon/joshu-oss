@@ -1023,7 +1023,7 @@ function App() {
         )}
 
         {pane === "inbox" && accountReady && (
-          <div className="mail-layout">
+          <div className={`mail-layout${selectedId ? " has-selection" : ""}`}>
             <aside className="mail-sidebar">
               <div className="sidebar-toolbar">
                 <input
@@ -1069,6 +1069,10 @@ function App() {
               )}
               {selectedId && (
                 <>
+                  {/* Under 720 pixels the list and the message take turns; Back goes to the list (change mobile-view). */}
+                  <button type="button" className="secondary message-back" onClick={() => setSelectedId(null)}>
+                    ‹ Back
+                  </button>
                   {loadingDetail && <p className="message-empty-state">Loading message…</p>}
                   {!loadingDetail && detail && (
                     <article className="message-detail">

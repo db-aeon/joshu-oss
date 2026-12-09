@@ -1,6 +1,6 @@
 {
   "Name": "jChat",
-  "Desc": "Chat with Hermes Agent from the ArozOS desktop",
+  "Desc": "Chat with your companion on the desktop",
   "Group": "Office",
   "IconPath": "img/joshu/chat.png",
   "Version": "0.1.0",
@@ -9,7 +9,7 @@
   "LaunchFWDir": "hermes-chat/index.html",
   "SupportEmb": false,
   "LaunchEmb": "",
-  "InitFWSize": [400, 720],
+  "InitFWSize": [1120, 760],
   "InitEmbSize": [920, 720],
   "SupportedExt": []
 }

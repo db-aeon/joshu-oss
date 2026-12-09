@@ -41,7 +41,7 @@ function httpError(status, body) {
 
 /** Stub of the Composio SDK. `behavior` sets what use() and update() do. */
 function stubComposio(behavior = {}) {
-  const calls = { create: 0, use: 0, update: 0, execute: 0, updates: [], creates: [], updatedSessions: [] };
+  const calls = { create: 0, use: 0, update: 0, execute: 0, updates: [], creates: [], uses: [], updatedSessions: [] };
   let next = 0;
   const sessionFor = (sessionId) => ({
     sessionId,
@@ -66,8 +66,9 @@ function stubComposio(behavior = {}) {
       next += 1;
       return sessionFor(`trs_new${next}`);
     },
-    use: async (sessionId) => {
+    use: async (sessionId, options) => {
       calls.use += 1;
+      calls.uses.push(options);
       await new Promise((r) => setTimeout(r, 5));
       if (behavior.useError) throw behavior.useError;
       return sessionFor(sessionId);
@@ -114,6 +115,7 @@ const isReadConfig = (config) => Array.isArray(config?.tags) && config.tags.incl
   assert.equal(calls.creates[0].workbench.enable, false, "the main session has the workbench off");
   assert.equal(calls.creates[1].workbench.enable, true, "the read session has the workbench on");
   assert.equal(calls.update, 0, "create sends the auth configs, no update per tool call");
+  assert.ok(calls.creates.every((c) => c.mcp === true), "create asks for the MCP endpoint (SDK 0.13+ hides it otherwise)");
   assert.equal(calls.use, 0);
   assert.equal(readStoreFile().sessionId, "trs_new1");
   assert.equal(readStoreFile().workbenchOff, true, "a new session starts with the workbench off");
@@ -139,6 +141,7 @@ const isReadConfig = (config) => Array.isArray(config?.tags) && config.tags.incl
   const results = await Promise.all(Array.from({ length: 20 }, () => getOrCreateComposioSession(projectRoot)));
   assert.ok(results.every((r) => r.sessionId === "trs_old"), "parallel callers get the stored session");
   assert.equal(calls.use, 1, "one session request for parallel callers");
+  assert.deepEqual(calls.uses[0], { mcp: true }, "use asks for the MCP endpoint");
   assert.equal(calls.update, 1, "auth configs sent once");
   assert.deepEqual(calls.updates[0].workbench, { enable: false }, "the same update turns the workbench off");
   assert.equal(readStoreFile().workbenchOff, true);
@@ -209,6 +212,20 @@ const isReadConfig = (config) => Array.isArray(config?.tags) && config.tags.incl
   calls = stubComposio({ updateError: () => conflict });
   assert.equal((await getOrCreateComposioSession(projectRoot)).sessionId, "trs_conflict");
   assert.equal(calls.creates.filter((c) => !isReadConfig(c)).length, 0, "409 twice still keeps the session");
+}
+
+// 3b. The SDK wraps a 409 from session.update() in ComposioSessionConfigConflictError, which has
+//     statusCode 409 and no status. It also re-fetches and retries once.
+{
+  fresh();
+  writeStoreFile({ userId: "test-user", sessionId: "trs_conflict", updatedAt: "2026-10-20T00:00:00Z" });
+  const conflict = Object.assign(new Error("Session trs_conflict configuration changed while this update was in flight"), {
+    name: "ComposioSessionConfigConflictError",
+    statusCode: 409,
+  });
+  const calls = stubComposio({ updateError: (n) => (n === 1 ? conflict : null) });
+  assert.equal((await getOrCreateComposioSession(projectRoot)).sessionId, "trs_conflict");
+  assert.equal(calls.update, 2, "SDK conflict error: one retry after a re-fetch");
 }
 
 // 4. A 429 from Composio fails the call; it never makes a new session.

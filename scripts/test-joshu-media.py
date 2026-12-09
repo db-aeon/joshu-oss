@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Tests of the Hermes plugin joshu-media (change content-router, task 5.1).
+"""Tests of the Hermes plugin joshu-media (change content-router, task 5.1, and change
+media-studio-board, task 6.5).
 
-The image provider and the video provider `joshu` post to a fake Joshu API. The test checks the
-request for an image and a video, with and without a provider endpoint, the answer shape of
-Hermes, and the error of an empty usage wallet.
+The image provider, the video provider `joshu`, and the tool `media_make` post to a fake Joshu
+API. The test checks the request for an image and a video, with and without a provider endpoint,
+the answer shape of Hermes, the error of an empty usage wallet, and the request and the answer of
+the tool.
 
 With HERMES_AGENT_DIR set to a Hermes checkout, the test uses the real provider base classes of
 Hermes (agent/image_gen_provider.py and agent/video_gen_provider.py). Without it (CI), the test
@@ -101,9 +103,25 @@ class FakeJoshuApi(BaseHTTPRequestHandler):
         SEEN.append({"path": self.path, "body": body})
         if body.get("prompt") == "empty wallet":
             status, answer = 402, {"ok": False, "error": "router call auto: the usage wallet is empty", "kind": "usage wallet empty"}
+        elif body.get("board") == "Planning/Nothing.excalidraw":
+            status, answer = 404, {"ok": False, "error": "the whiteboard Planning/Nothing.excalidraw does not exist", "kind": "unknown whiteboard"}
+        elif body.get("board"):
+            status, answer = 200, {
+                "ok": True,
+                "path": "/files/Planning/Spring campaign.media/obj-0003-the-hiker-drinks.mp4",
+                "id": "obj-0003",
+                "board": body["board"],
+                "file": "Planning/Spring campaign.media/obj-0003-the-hiker-drinks.mp4",
+                "link": "https://box.example.com/joshu/whiteboard?path=Planning%2FSpring+campaign.excalidraw",
+                "cardLink": "https://box.example.com/joshu/whiteboard?path=Planning%2FSpring+campaign.excalidraw&open=obj-0003",
+                "url": "https://fal.media/files/x.mp4",
+                "endpoint": body.get("endpoint") or "fal.video.default",
+                "channel": "fal",
+                "costUsd": 0.11,
+            }
         else:
             kind = body["kind"]
-            name = "image-20261101-120000-abc123.png" if kind == "image" else "video-20261101-120000-abc123.mp4"
+            name = {"image": "image-20261101-120000-abc123.png", "video": "video-20261101-120000-abc123.mp4", "audio": "audio-20261101-120000-abc123.mp3"}[kind]
             status, answer = 200, {
                 "ok": True,
                 "path": f"/home/owner/Desktop/{name}",
@@ -140,6 +158,9 @@ def main() -> None:
             def register_video_gen_provider(self, provider):
                 registered["video"] = provider
 
+            def register_tool(self, *, name, toolset, schema, handler, emoji=""):
+                registered["tool"] = {"name": name, "toolset": toolset, "schema": schema, "handler": handler}
+
         plugin.register(Ctx())
         image, video = registered["image"], registered["video"]
         assert isinstance(image, ImageGenProvider) and isinstance(video, VideoGenProvider)
@@ -175,6 +196,55 @@ def main() -> None:
         out = image.generate("empty wallet")
         assert out["success"] is False and out["error_type"] == "usage_wallet_empty"
         print("ok empty usage wallet gives a clear error")
+
+        # Tool media_make (change media-studio-board, task 6.5).
+        tool = registered["tool"]
+        assert tool["name"] == tool["schema"]["name"] == "media_make" and tool["toolset"] == "joshu-media"
+        properties = tool["schema"]["parameters"]["properties"]
+        assert set(properties) == {"kind", "prompt", "endpoint", "options", "board", "description", "scene", "role", "inputs"}, sorted(properties)
+        assert tool["schema"]["parameters"]["required"] == ["kind", "prompt"]
+        make = tool["handler"]
+
+        # One call for a clip: a whiteboard, a description, scene 1, and one reference input.
+        request = {
+            "kind": "video",
+            "prompt": "the hiker drinks from the bottle",
+            "endpoint": "fal.fal-ai.bytedance.seedance.v1.pro.fast.image-to-video",
+            "options": {"duration": 5},
+            "board": "Planning/Spring campaign.excalidraw",
+            "description": "The hiker drinks",
+            "scene": 1,
+            "inputs": {"image_url": "obj-0002"},
+        }
+        out = json.loads(make(request))
+        assert SEEN[-1] == {"path": "/joshu/api/router/media", "body": request}, SEEN[-1]
+        assert out == {
+            "ok": True,
+            "kind": "video",
+            "id": "obj-0003",
+            "path": "/files/Planning/Spring campaign.media/obj-0003-the-hiker-drinks.mp4",
+            "file": "Planning/Spring campaign.media/obj-0003-the-hiker-drinks.mp4",
+            "board": "Planning/Spring campaign.excalidraw",
+            "whiteboard_link": "https://box.example.com/joshu/whiteboard?path=Planning%2FSpring+campaign.excalidraw",
+            "media_card_link": "https://box.example.com/joshu/whiteboard?path=Planning%2FSpring+campaign.excalidraw&open=obj-0003",
+            "endpoint": "fal.fal-ai.bytedance.seedance.v1.pro.fast.image-to-video",
+            "cost_usd": 0.11,
+        }, out
+        print("ok media_make: one call for a clip of a scene with a reference input")
+
+        # A voiceover without a whiteboard: empty arguments are left out of the request.
+        out = json.loads(make({"kind": "audio", "prompt": "Welcome.", "endpoint": "minimax.voice-gen.speech-2-8-turbo", "options": {}, "board": "", "inputs": None}))
+        assert SEEN[-1]["body"] == {"kind": "audio", "prompt": "Welcome.", "endpoint": "minimax.voice-gen.speech-2-8-turbo"}, SEEN[-1]
+        assert out["ok"] is True and out["desktop_path"].endswith(".mp3") and out["path"].endswith(".mp3") and "id" not in out
+        # Refusals: a wrong kind (no request), a whiteboard that does not exist, and an empty usage wallet.
+        seen = len(SEEN)
+        assert json.loads(make({"kind": "sound", "prompt": "x"})) == {"ok": False, "error": "kind must be image, video, or audio"}
+        assert len(SEEN) == seen
+        out = json.loads(make({"kind": "image", "prompt": "x", "board": "Planning/Nothing.excalidraw", "description": "d"}))
+        assert out == {"ok": False, "error": "the whiteboard Planning/Nothing.excalidraw does not exist", "error_type": "provider_error"}, out
+        out = json.loads(make({"kind": "image", "prompt": "empty wallet"}))
+        assert out["ok"] is False and out["error_type"] == "usage_wallet_empty" and "usage billing" in out["error"], out
+        print("ok media_make: audio without a whiteboard, and the refusals")
         print(f"joshu-media: all tests passed ({source})")
     finally:
         server.shutdown()

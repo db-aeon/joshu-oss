@@ -1,0 +1,72 @@
+/* The whiteboard view, in the box UI design language: one page with the whiteboard and no tools. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--ui-canvas);
+  color: var(--ui-ink);
+  font-family: var(--ui-font-sans);
+  font-size: var(--ui-text-base);
+  line-height: var(--ui-leading-ui);
+  overscroll-behavior: none;
+}
+
+.whiteboard-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.whiteboard-view-header {
+  flex: none;
+  padding: var(--ui-space-2) var(--ui-space-4);
+  padding-top: max(var(--ui-space-2), env(safe-area-inset-top));
+  border-bottom: 1px solid var(--ui-hairline);
+  background: var(--ui-surface);
+}
+
+.whiteboard-view-header h1 {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--ui-text-md);
+  font-weight: var(--ui-weight-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whiteboard-view-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  touch-action: none;
+}
+
+/* The page has no editing tools: the menus, the toolbar, and the help of Excalidraw stay hidden. */
+.whiteboard-view-canvas .layer-ui__wrapper,
+.whiteboard-view-canvas .FixedSideContainer,
+.whiteboard-view-canvas .App-top-bar,
+.whiteboard-view-canvas .App-bottom-bar,
+.whiteboard-view-canvas .App-toolbar-content,
+.whiteboard-view-canvas .main-menu-trigger,
+.whiteboard-view-canvas .disable-view-mode,
+.whiteboard-view-canvas .Island,
+.whiteboard-view-canvas .excalidraw-hyperlinkContainer,
+.whiteboard-view-canvas .excalidraw__tooltip {
+  display: none !important;
+}
+
+.whiteboard-view-note {
+  max-width: 420px;
+  margin: auto;
+  padding: var(--ui-space-6);
+  color: var(--ui-muted);
+  text-align: center;
+}
+
+.whiteboard-view-note.is-error {
+  color: var(--ui-ink-2);
+}

@@ -19,6 +19,11 @@ import { deliverProactiveNudge } from "./delivery.js";
 import { prepareHygienePlan, readHygienePlan } from "./hygienePrepare.js";
 import { recordHygieneRun } from "./hygieneRecord.js";
 import { isOwnerAvailableForProactive } from "./meetingWindow.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
+import { ownerTasksService } from "../ownerTasks/index.js";
+import { deliverOwnerTaskNudge } from "./delivery.js";
+import { sweepOwnerTaskCandidates } from "./sweep.js";
+import { changeNudgeSettings, nudgeSettingsOf, parseNudgeSettingsChange } from "./settings.js";
 
 function readBool(value: unknown): boolean {
   return value === true || value === "true" || value === 1 || value === "1";
@@ -62,12 +67,14 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
     const today = tz ? ownerLocalDateString(tz) : new Date().toISOString().slice(0, 10);
     const state = readProactiveState(opts.projectRoot, tz);
     try {
-      const candidates = await sweepProactiveCandidates({
-        filesRoot: paths.filesRoot,
-        projectRoot: opts.projectRoot,
-        state,
-        today,
-      });
+      const candidates = isOwnerProjectsEnabled()
+        ? await sweepOwnerTaskCandidates({ tasks: ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state })
+        : await sweepProactiveCandidates({
+            filesRoot: paths.filesRoot,
+            projectRoot: opts.projectRoot,
+            state,
+            today,
+          });
       res.json({ ok: true, count: candidates.length, candidates });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -106,7 +113,15 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
       return;
     }
     const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : "";
-    let candidate = taskId
+    const ownerProjects = isOwnerProjectsEnabled();
+    const taskCandidates = ownerProjects
+      ? await sweepOwnerTaskCandidates({ tasks: ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state })
+      : null;
+    let candidate = taskCandidates
+      ? taskId
+        ? taskCandidates.find((c) => c.taskId === taskId)
+        : taskCandidates[0]
+      : taskId
       ? (await sweepProactiveCandidates({
           filesRoot: paths.filesRoot,
           projectRoot: opts.projectRoot,
@@ -128,7 +143,9 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
       res.status(409).json({ ok: false, error: meeting.reason ?? "owner_in_meeting", busyUntil: meeting.busyUntil });
       return;
     }
-    const delivery = await deliverProactiveNudge({ candidate, projectRoot: opts.projectRoot });
+    const delivery: { delivered: boolean; channel?: string; routeChannel?: string; error?: string } = ownerProjects
+      ? await deliverOwnerTaskNudge({ candidate, projectRoot: opts.projectRoot })
+      : await deliverProactiveNudge({ candidate, projectRoot: opts.projectRoot });
     if (!delivery.delivered) {
       res.status(502).json({ ok: false, error: delivery.error ?? "delivery_failed" });
       return;
@@ -141,12 +158,42 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
         title: candidate.title,
         blockReason: candidate.blockReason,
         sentAt: new Date().toISOString(),
-        channel: delivery.channel ?? "unknown",
+        channel: delivery.routeChannel ?? delivery.channel ?? "unknown",
       },
       today,
     );
+    if (ownerProjects) state = { ...state, feedbackPending: false };
     writeProactiveState(state, opts.projectRoot);
-    res.json({ ok: true, candidate, channel: delivery.channel });
+    res.json({ ok: true, candidate, channel: ownerProjects ? (delivery.routeChannel ?? "outbox") : delivery.channel });
+  });
+
+  /**
+   * Nudge settings in plain words (change owner-projects, task 8.2): the tool `nudge_settings` of
+   * the connectors MCP server posts here. Only while switch JOSHU_OWNER_PROJECTS is on.
+   */
+  router.get("/api/proactive/settings", (req: Request, res: Response) => {
+    if (!requireLocalhost(req, res)) return;
+    if (!isOwnerProjectsEnabled()) {
+      res.status(404).json({ ok: false, error: "owner projects are off on this box" });
+      return;
+    }
+    const tz = readAgentProfile(opts.projectRoot)?.timezone?.trim();
+    res.json({ ok: true, settings: nudgeSettingsOf(readProactiveState(opts.projectRoot, tz)) });
+  });
+
+  router.post("/api/proactive/settings", (req: Request, res: Response) => {
+    if (!requireLocalhost(req, res)) return;
+    if (!isOwnerProjectsEnabled()) {
+      res.status(404).json({ ok: false, error: "owner projects are off on this box" });
+      return;
+    }
+    const change = parseNudgeSettingsChange(req.body);
+    if (!change) {
+      res.status(400).json({ ok: false, error: "say what to change: nudges (more or fewer), evenings (true or false), or weekends (true or false)" });
+      return;
+    }
+    const tz = readAgentProfile(opts.projectRoot)?.timezone?.trim();
+    res.json({ ok: true, settings: changeNudgeSettings(opts.projectRoot, change, tz) });
   });
 
   router.post("/api/proactive/feedback", async (req: Request, res: Response) => {

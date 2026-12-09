@@ -253,4 +253,70 @@ async function runIngressTests() {
 
 await runIngressTests();
 
+// Change owner-email-companion-turn: with switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new
+// owner-reply task, and an outsider in CC or BCC keeps the email on the mail path.
+async function runSwitchOnTests() {
+  const { isOwnerDirectAgentAsk } = await import("../src/ea/ownerReplyEligibility.js");
+  const base = { from: `Sam <${owner}>`, ownerEmails: owners, agentEmails: [agentEmail], provider: "nylas" };
+  assert.equal(isOwnerDirectAgentAsk({ ...base, to: [agentEmail] }), true);
+  assert.equal(isOwnerDirectAgentAsk({ ...base, to: [agentEmail], cc: ["dana@client.example"] }), false, "outsider in CC");
+  assert.equal(isOwnerDirectAgentAsk({ ...base, to: [agentEmail], bcc: ["dana@client.example"] }), false, "outsider in BCC");
+  assert.equal(isOwnerDirectAgentAsk({ ...base, to: [agentEmail], cc: ["sam@owner.example"] }), true, "second owner address");
+
+  process.env.JOSHU_OWNER_PROJECTS = "1";
+  try {
+    const card = (overrides) =>
+      buildMailIngressTaskBody(
+        {
+          filesRoot: "/tmp",
+          provider: "nylas",
+          threadId: "thread-on",
+          sourcePath: "connectors/mail/nylas/threads/thread-on.md",
+          from: `Sam <${owner}>`,
+          to: [agentEmail],
+          messageId: "msg-on",
+          classification: {
+            category: "project_work",
+            project_slug: "other",
+            is_new_track: false,
+            reason: "test",
+            scheduling_hint: false,
+            authorization: { agent_authorized: true, scheduling_eligible: false, reason: "agent_on_recipients" },
+          },
+          ...overrides,
+        },
+        null,
+        agentEmail,
+      );
+    // The fallback of joshu_email: an email to the companion alone that reaches mail ingress.
+    const alone = await card({});
+    assert.match(alone, /owner_reply_eligible: false/);
+    assert.match(alone, /allowed_actions: file,tell_owner/);
+    assert.doesNotMatch(alone, /owner_reply_create_task|Path D/);
+    assert.match(alone, /write to you alone, forward the email to you, or text or chat you/);
+
+    // "Send Dana the deck" with Dana in CC: only filing and the file-only notice.
+    const ccDeck = await card({ cc: ["Dana <dana@client.example>"] });
+    assert.match(ccDeck, /allowed_actions: file,tell_owner/);
+
+    // "Find a time with Dana next week" with Dana in CC: the meeting steps.
+    const ccMeeting = await card({
+      cc: ["Dana <dana@client.example>"],
+      classification: {
+        category: "scheduling",
+        project_slug: "other",
+        is_new_track: false,
+        reason: "meeting",
+        scheduling_hint: true,
+        authorization: { agent_authorized: true, scheduling_eligible: true, reason: "agent_on_recipients" },
+      },
+    });
+    assert.match(ccMeeting, /allowed_actions: file,schedule/);
+  } finally {
+    delete process.env.JOSHU_OWNER_PROJECTS;
+  }
+}
+
+await runSwitchOnTests();
+
 console.log("owner-reply unit tests ok");

@@ -11,7 +11,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { parseApprovalReply } from "../src/actionGuard/approvalReply.js";
-import { listOpenPending } from "../src/actionGuard/pending.js";
 import { handleSmsApprovalIngress } from "../src/actionGuard/smsIngress.js";
 import { SMS_MAX_CHARS, SMS_MAX_PARTS, smsGsmFold, smsGsmParts, smsGsmPlaintext } from "../src/twilioSmsSend.js";
 import {
@@ -166,35 +165,6 @@ import { smsModelReplyPlaintext } from "../src/smsModelReplyPlaintext.js";
   assert.equal(streamed, full);
 }
 
-function pendingDirForRoot(root) {
-  const arozUser = "test@example.com";
-  return path.join(root, ".local", "arozos-data", "files", "users", arozUser, ".joshu", "action-guard", "pending");
-}
-
-{
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "joshu-sms-ingress-"));
-  process.env.JOSHU_AROZ_USER = "test@example.com";
-  process.env.AROZ_DATA = path.join(root, ".local", "arozos-data");
-  const pendingDir = pendingDirForRoot(root);
-  fs.mkdirSync(pendingDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(pendingDir, "stale.json"),
-    JSON.stringify(
-      {
-        id: "stale",
-        actionId: "nylas_send_message",
-        summary: { to: "old@example.com" },
-        createdAt: "2026-01-01T00:00:00.000Z",
-        expiresAt: "2026-01-01T00:30:00.000Z",
-        status: "pending",
-      },
-      null,
-      2,
-    ),
-  );
-  assert.equal(listOpenPending(root).length, 0);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(pendingDir, "stale.json"), "utf8")).status, "timeout");
-}
 
 {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "joshu-sms-ingress-off-"));
@@ -206,6 +176,8 @@ function pendingDirForRoot(root) {
     path.join(policyDir, "policy.json"),
     JSON.stringify({ enabled: false }, null, 2),
   );
+  process.env.JOSHU_STATE_DIR = path.join(root, "state");
+  // No owner prompt is open: a conversational "ok" goes to the companion.
   const consumed = await handleSmsApprovalIngress("+15551234567", "ok", root);
   assert.equal(consumed, false);
 }

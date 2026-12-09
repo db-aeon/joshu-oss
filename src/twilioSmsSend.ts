@@ -4,7 +4,7 @@
 
 import twilio from "twilio";
 
-import { smsDeliveryVerdict } from "./realtimeGoals/outboxPolicy.js";
+import { smsDeliveryVerdict } from "./ownerChannel/outbox/outboxPolicy.js";
 import { resolveOwnerCaller } from "./telephoneSettings/resolve.js";
 
 /**

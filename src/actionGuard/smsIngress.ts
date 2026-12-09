@@ -1,39 +1,30 @@
-import { parseApprovalReply } from "./approvalReply.js";
-import { isActionGuardEnabled } from "./policy.js";
-import { listOpenPending, resolvePending } from "./pending.js";
+import { handleOwnerReply, parseOwnerReply } from "../ownerPrompts/reply.js";
+import { ownerPromptStore } from "../ownerPrompts/store.js";
 import { ownerSmsPhone, phonesMatch, sendSms } from "../twilioSmsSend.js";
 
 /**
- * Handle inbound owner SMS as an action-guard Y/N reply.
- * Returns true when the message was consumed as an approval or denial.
- * If nothing is pending, returns false so conversational "ok" / "yes" reaches Hermes.
+ * Handle an inbound owner SMS as a reply to an owner prompt (change owner-prompt-store, task 4.2).
+ * The SMS gateway calls it after the carrier keywords STOP, START, and HELP, and before a companion
+ * turn. Every owner prompt that went by SMS is a candidate: approval requests of the action guard and
+ * Hermes approval prompts of SMS turns and of other origins.
+ *
+ * Returns true when the text was an answer to an owner prompt: it resolved one, or the owner got the
+ * list of open owner prompts (a bare YES or NO with more than one open), the answer that the request
+ * already ended, or the answer that no such request is open. Otherwise returns false, and the text
+ * goes to a companion turn ("yes" with no owner prompt, or a question).
  */
 export async function handleSmsApprovalIngress(
   from: string,
   body: string,
   projectRoot = process.cwd(),
+  deps: { sendSms?: (to: string, text: string) => Promise<unknown> } = {},
 ): Promise<boolean> {
-  if (!isActionGuardEnabled(projectRoot)) return false;
-
-  const decision = parseApprovalReply(body);
-  if (!decision) return false;
-
+  if (!parseOwnerReply(body)) return false;
   if (!phonesMatch(from, ownerSmsPhone())) return false;
 
-  const open = listOpenPending(projectRoot);
-  if (open.length === 0) {
-    return false;
-  }
-
-  // Resolve the most recently created open pending.
-  const pending = open.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]!;
-  if (!resolvePending(pending.id, decision, projectRoot)) {
-    await sendSms(from, "That approval request expired or was already handled.");
-    return true;
-  }
-
-  const label = decision === "approved" ? "Approved" : "Denied";
-  await sendSms(from, `${label}: ${pending.actionId}`);
-  console.log(`[action-guard] SMS reply ${decision} for pending ${pending.id}`);
+  const outcome = await handleOwnerReply(ownerPromptStore(projectRoot), body, (prompt) => prompt.route === "sms");
+  if (!outcome.handled) return false;
+  if (outcome.replyText) await (deps.sendSms ?? sendSms)(from, outcome.replyText);
+  if (outcome.prompt) console.log(`[owner-prompts] SMS reply for owner prompt ${outcome.prompt.id}: ${outcome.prompt.state}`);
   return true;
 }

@@ -1,5 +1,5 @@
-import type { FilesContext, OpenTarget } from "./fileOpen.js";
-import { resolveFilesApiBase } from "./fileOpen.js";
+import type { FilesContext, OpenTarget } from "../../shared/fileOpen.js";
+import { resolveFilesApiBase } from "../../shared/fileOpen.js";
 
 export async function fetchFilesContext(): Promise<FilesContext | null> {
   try {

@@ -67,7 +67,7 @@ before inserting — used for ArozOS file opens so time-block or stale canvas st
 
 ## User-facing behavior
 
-- Double-click `.md` in ArozOS Files → **jNotes** (see [`jnotes-arozos-app.md`](jnotes-arozos-app.md))
+- Double-click `.md` in ArozOS Files → **Office** (the default app of `.md` since change office-editor); jNotes (see [`jnotes-arozos-app.md`](jnotes-arozos-app.md)) stays under Open with
 - **Open Markdown** toolbar button + Import accepts `.md` onto the canvas (import only)
 - Drag-and-drop `.md` onto the canvas
 - `joshu://` links to `.md` open **jNotes**

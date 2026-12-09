@@ -25,7 +25,9 @@ import { themesEmailText, themesText } from "../themes/text.js";
 import { describeLanes, laneSources } from "./plan.js";
 import { RECURRING_DIR_NAME, readStoriesFile, RecurringStore, writeFileAtomic, writeStoriesFile } from "./store.js";
 import { renderUpdatePdf, updateIdentity } from "./updatePdf.js";
+import { sourceListText } from "../template.js";
 import type { NylasSendAttachment } from "../../nylas/attachments.js";
+import { reportLinkSecret, updateLink } from "../reportLinks.js";
 import { applyRun, compareStories, groupStories, type CompareResult, type Llm } from "./stories.js";
 import type { Lane, RecurringSetup, ReportChannel, ResearchSourceId, RunSummary, StoriesFile, UpdateFile } from "./types.js";
 
@@ -206,15 +208,13 @@ export async function makeUpdate(spec: UpdateSpec, run: string, deps: RunDeps): 
  * report update of version 2 has its themes with their links; one of version 1 has its digest.
  */
 export function updateMarkdown(update: UpdateFile, dateText: string): string {
-  const sources = update.sources.filter((s) => s.state === "returned items").map((s) => s.label);
-  const missed = update.sources.filter((s) => s.state === "could not be reached").map((s) => s.label);
   const body = update.themes?.length ? themesEmailText(update.summary ?? "", update.themes) : (update.digest?.text ?? "Nothing new.");
   return [
     `# ${update.name}: ${dateText}`,
     "",
     body,
     "",
-    `Sources: ${sources.join(", ") || "none"}.${missed.length ? ` Could not be reached: ${missed.join(", ")}.` : ""}`,
+    ...sourceListText(update.sources),
     "",
   ].join("\n");
 }
@@ -244,7 +244,9 @@ export function failureNote(name: string, dateText: string): { subject: string; 
 
 /**
  * The update PDF for an email, attached the way a Research report is attached. A PDF that fails is
- * left out: the owner still gets the digest, and can ask for the full update later.
+ * left out: the owner still gets the digest, and can ask for the full update later. A PDF that is
+ * larger than the email can carry (the limit of the Nylas relay) also gets `link`, the report link
+ * of the update PDF, which the email shows in place of the attachment.
  */
 async function updatePdfAttachment(
   store: RecurringStore,
@@ -254,7 +256,7 @@ async function updatePdfAttachment(
   dateText: string,
   timezone: string,
   deps: RunDeps,
-): Promise<NylasSendAttachment[] | undefined> {
+): Promise<{ attachments: NylasSendAttachment[]; link?: string } | undefined> {
   try {
     saveUpdate(path.join(store.folder(setup), "updates", run), made.update, dateText, made.pictures);
     const updateId = `${RECURRING_DIR_NAME}/${setup.slug}/updates/${run}`;
@@ -262,7 +264,9 @@ async function updatePdfAttachment(
       renderUpdatePdf(store.roots, updateId, { dateText, timezone, identity: await updateIdentity(deps.projectRoot, deps.pictureFetch), ...(deps.writePdf ? { writePdf: deps.writePdf } : {}) }),
     );
     const content = fs.readFileSync(pdf.pdfPath);
-    return [{ filename: `${setup.slug}-${run}.pdf`, contentType: "application/pdf", content, size: content.length }];
+    const attachments = [{ filename: `${setup.slug}-${run}.pdf`, contentType: "application/pdf", content, size: content.length }];
+    const tooLarge = content.length > (deps.senders.emailAttachmentLimit?.() ?? Number.POSITIVE_INFINITY);
+    return tooLarge ? { attachments, link: updateLink(updateId, reportLinkSecret(deps.projectRoot)) } : { attachments };
   } catch (err) {
     console.warn(`[research-recurring] update PDF of ${setup.id} ${run} not made, sending the digest without it: ${(err as Error).message}`);
     return undefined;
@@ -364,11 +368,18 @@ export async function runRecurringReport(store: RecurringStore, id: string, deps
   let sent: DeliveryResult | undefined;
   try {
     if (text) {
-      const attachments = setup.channel === "email" ? await updatePdfAttachment(store, setup, run, made, dateText, timezone, deps) : undefined;
+      const pdf = setup.channel === "email" ? await updatePdfAttachment(store, setup, run, made, dateText, timezone, deps) : undefined;
       sent = await step("send", RUN_LIMITS_MS.send, async () =>
         deliver(
           setup.channel,
-          { subject: `${setup.name}: ${dateText}`, text, ...(attachments ? { attachments } : {}), dedupeKey: `${id}:${run}`, emailTo: setup.emailTo },
+          {
+            subject: `${setup.name}: ${dateText}`,
+            text,
+            ...(pdf ? { attachments: pdf.attachments } : {}),
+            ...(pdf?.link ? { textWithoutAttachments: `${text}\n\nThe full update as a PDF: ${pdf.link}` } : {}),
+            dedupeKey: `${id}:${run}`,
+            emailTo: setup.emailTo,
+          },
           deps.senders,
         ),
       );

@@ -35,7 +35,8 @@ export type ResearchRouteDeps = {
 
 /**
  * Send a Research report from the Research app on `channel`: the PDF attached in email, the report
- * link on the other channels (design decisions D7 and D12).
+ * link on the other channels (design decisions D7 and D12). An email whose PDF is too large to
+ * attach gets the report link.
  */
 export async function sendReport(report: StoredReport, channel: ReportChannel, link: string, senders: DeliverySenders): Promise<DeliveryResult> {
   const subject = `Research report: ${report.topic}`;
@@ -48,6 +49,7 @@ export async function sendReport(report: StoredReport, channel: ReportChannel, l
       subject,
       text: `${report.emailBody}\n\nThe full report is attached as a PDF.`,
       attachments: [{ filename: `${report.id}.pdf`, contentType: "application/pdf", content, size: content.length }],
+      textWithoutAttachments: `${report.emailBody}\n\nThe full report: ${link}`,
       dedupeKey: `report:${report.id}`,
     },
     senders,

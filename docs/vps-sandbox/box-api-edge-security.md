@@ -7,8 +7,11 @@ Joshu listens on `127.0.0.1:8788`. Caddy reverse-proxies `/joshu/*` from the pub
 | Helper | Use for |
 |--------|---------|
 | `isDirectLocalhostRequest` | Cron, instance-agent, Hermes plugins, box mutate, proactive, desktop-actions, app-gui-actions |
-| `isDesktopBrowserOrLocalRequest` | Browser apps via same-origin Caddy: files, CWM, AG-UI (requires `Sec-Fetch-Site: same-origin\|same-site` + Cookie + `Host === CUSTOMER_DOMAIN`) |
+| `isDesktopBrowserOrLocalRequest` | No route uses it alone. It is the first step of `verifyArozosDesktopSession`: `Sec-Fetch-Site: same-origin\|same-site`, a cookie, and `Host === CUSTOMER_DOMAIN`. Anyone can send these headers, so it does not prove a session |
 | `verifyArozosDesktopSession` | Browser apps that change settings or approve work: the session cookie is checked with ArozOS (`/system/auth/checkLogin` on loopback). Direct localhost also passes |
+| `verifyArozosDesktopPageSession` | A page that the owner opens from a link in another app (the whiteboard view): `Host === CUSTOMER_DOMAIN` and a cookie that ArozOS accepts. A link from a text message is a navigation with `Sec-Fetch-Site: none`, so this gate does not look at that header. Only for a GET route that reads and whose answer has no content of the owner |
+| `verifyArozosDesktopSocket` | WebSocket upgrades of browser apps (the jChat relay): `Host === CUSTOMER_DOMAIN`, an `Origin` of the same host, and a cookie that ArozOS accepts. A browser does not reliably send `Sec-Fetch-Site` on a WebSocket handshake. Direct localhost also passes |
+| `ownerDesktopRequest` | The routes of saved logins: a session cookie that ArozOS accepts, and no direct localhost request, because the companion must not change a saved login |
 
 ## Status
 
@@ -23,8 +26,17 @@ Joshu listens on `127.0.0.1:8788`. Caddy reverse-proxies `/joshu/*` from the pub
 | `/api/browser-handoff/request`, `/status/*`, `/lock`, `/:id/cancel` | Direct localhost (Hermes plugin + Hermes CDP browser guards patch) |
 | `/api/browser-handoff/:id/login` | Signed handoff token; verifies box username/password against ArozOS; sets `joshu_handoff_auth` |
 | `/api/browser-handoff/:id/heartbeat`, `/:id/complete`, `/:id/form-fields`, `/:id/page-key`, `/:id/fill-form` | Signed handoff token **and** `joshu_handoff_auth` cookie (fresh password for this handoff) |
+| `POST /api/browser-handoff/:id/save-login`, `/:id/save-login/decline` (the save question of the handoff page) | Signed handoff token **and** `joshu_handoff_auth` cookie, and **not** a direct localhost request: the route answers `403` `owner_session_required` to a request from the box itself, so the companion cannot save a login. The body holds no login, because the server kept it from `fill-form`. See [saved logins](../technical-reference/saved-logins.md) |
+| `GET /api/logins`, `POST /api/logins`, `DELETE /api/logins/:id`, `POST /api/logins/import/upload`, `/import`, `/import/cancel` (logins screen of jWeb) | `ownerDesktopRequest`: the session cookie is checked with ArozOS, and a direct localhost request is **refused** with `401` `owner_session_required`. No route returns a password |
 | `GET /handoff/:id` (mobile shell + live view) | Signed token; missing auth cookie serves the Joshu sign-in gate (does **not** skip if already logged into the desktop) |
-| `/api/files/*`, `/api/excalidraw/cwm/*`, `/api/ag-ui/run` | Desktop browser or local |
+| `/api/files/*`, `/api/excalidraw/cwm/*`, `/api/ag-ui/run`, `DELETE /api/ag-ui/session`, `GET /api/onboarding/setup-status` | `verifyArozosDesktopSession`: the session cookie is checked with ArozOS, and a direct localhost request also passes (Hermes, the plugins, and the Joshu API). Each other request gets `403`. Until 2026-12 these routes, except `/api/ag-ui/run`, checked only the headers of `isDesktopBrowserOrLocalRequest`, so a request with a made-up cookie could read and write each file of the owner when the sender knew the path. The check with ArozOS costs about 2 ms for each request |
+| `GET /whiteboard?path=&open=` (whiteboard view page) | `verifyArozosDesktopPageSession`. A request with no desktop session gets a redirect to `/login.html?redirect=<whiteboard link>`; the route builds the return address from the checked parts of the request, and the sign-in page accepts only an address that starts with `/joshu/whiteboard?`. A whiteboard that does not exist, a path that is no whiteboard, and a path outside the files of the owner get the same 404 page. The page has no content of a whiteboard: it reads the content from `/api/excalidraw/view` and the media routes. See [Whiteboard media](../technical-reference/whiteboard-media.md) |
+| `/whiteboard/assets/*` (script and style files of the whiteboard view) | Public static files of the build, with no content of the owner |
+| `/api/excalidraw/boards`, `/api/excalidraw/media`, `/api/excalidraw/media/*`, `/api/excalidraw/storyboard`, `/api/excalidraw/view` (whiteboard media) | `verifyArozosDesktopSession`: the session cookie is checked with ArozOS. These routes serve media files of the owner, so the check of the older whiteboard routes is not enough. See [Whiteboard media](../technical-reference/whiteboard-media.md) |
+| `POST /api/router/media` (the media route: plugin `joshu-media` and its tool `media_make`) | `verifyArozosDesktopSession` (the ArozOS session of the owner, or direct localhost). Other requests get `403`. The route buys a file with money of the usage wallet, so it accepts a provider endpoint only under a capability of the kind of the request. A reference input must be the id of a media card of the whiteboard of the request, never a file path or a link, so no other file of the owner leaves the box. A file from a reply is downloaded only from an `https` link to a public host, with a check of each redirect and a size limit |
+| `GET /api/apps`, `POST /api/apps/:appId/invoke` (app actions) | `verifyArozosDesktopSession`: the session cookie is checked with ArozOS, and a direct localhost request also passes. An action calls its route on localhost, where each owner check passes, so the caller of an action must be the owner or the box itself. Each other request gets 401 `desktop_session_required`. Before 2026-11-29 these two routes had no check |
+| `/api/jchat/ws` (jChat relay socket) | `verifyArozosDesktopSocket`. Other upgrades get `403`. The Hermes gateway ticket stays in the Joshu API |
+| `POST /api/jchat/uploads` (jChat files) | `verifyArozosDesktopSession`. Other requests get `403` |
 | `/api/teams/preview`, `/api/teams/join` (Multiplayer, called by other boxes) | Public. Needs a valid invite code: random 18 bytes, single-use, expires after 7 days; the team boss stores only its sha256 hash |
 | `/api/teams/:slug/room`, `/charter`, `/messages`, `/cards`, `/leave` (Multiplayer, called by other boxes) | Public. Needs `Authorization: Bearer <member token>` (random 32 bytes; the team boss stores only its sha256 hash). Every failed check (no token, unknown token, removed or left member, team not hosted) gets the same 404 `not found` |
 | `GET /teams/join/:code` (Multiplayer invite link opened in a browser) | Public static page with no team data |
@@ -42,6 +54,9 @@ Joshu listens on `127.0.0.1:8788`. Caddy reverse-proxies `/joshu/*` from the pub
 | Each route under `/api/connectors`, `/api/nylas`, and `/api/onboarding` (mail mirror search, live mail reads, calendar, connector status and settings, Composio connect and disconnect, metered providers, owner channel, the companion mailbox, the Welcome draft and Finish setup) | `verifyArozosDesktopSession`, as one middleware for the three path prefixes (`src/connectors/apiAccess.ts`). Other requests get `401` `desktop_session_required` and run no route. See [Connectors, Nylas, and onboarding routes](#connectors-nylas-and-onboarding-routes) |
 | `POST /api/nylas/agent/import` (the control plane pushes the companion grant) | Public, because the control plane pushes over HTTPS. Saves a grant only when the box has none or the pushed grant is the same; another grant gets `409` `grant_already_set` |
 | `/api/teams/app`, `/api/teams/:slug/view`, `POST /api/teams/:slug/drafts/:taskId/approve` (Multiplayer app) | `verifyArozosDesktopSession`: the session cookie is checked with ArozOS. The approve route accepts only a `needs_input` task of board `team-<slug>` |
+| `GET /api/office/config`, `GET /api/office/files` (Office app) | `verifyArozosDesktopSession` or a direct localhost request. Other requests get `401` `desktop_session_required`. Only a `.docx`, `.xlsx`, `.pptx`, `.csv`, or `.md` file under the owner Desktop; another path gets `400` `invalid_path`, another type `400` `unsupported_file_type`. The config answer is the editor config, signed with the office editor secret `JOSHU_OFFICE_JWT_SECRET`. The files answer lists the office files of the owner Desktop, at most 200 |
+| `GET /api/office/file`, `POST /api/office/callback` (office editor) | A direct localhost request with a link token that the office editor secret signs: the file link names one file and ends after 1 hour, the callback link ends after 7 days. The callback body must also carry a token of the office editor. Any other request gets `403` and no file bytes, and the file does not change. See [`office-arozos-app.md`](../office-arozos-app.md) |
+| `/onlyoffice/*` (office editor, through Caddy) | Public, with no login, like any ONLYOFFICE server. The office editor opens a file only with an editor config that the office editor secret signs |
 
 ## Admin desktop login
 
@@ -50,6 +65,22 @@ A Joshu admin can open the desktop of the box owner for setup work, without the 
 - ArozOS makes the session cookie with its own login code (`LoginUserByRequest`, no remember-me). Joshu does not read `ao.db` or copy the cookie format. Rejected: a cookie made by the Joshu API with the session key (ArozOS holds the database open), the ArozOS autologin tokens (they never expire and only an ArozOS admin can make one), and a temporary password (`set_aroz_password` signs the owner out everywhere).
 - A code works one time, within 2 minutes, and only for `JOSHU_AROZ_USER`. Both Joshu routes take only direct localhost requests, so only the agent and ArozOS on the box can call them, and only a signed command of the control plane can start a login.
 - The owner gets no notice. The audit log of the control plane and the stack log of the box (`[desktop-login]` lines, without the code) record each login.
+
+## First account
+
+While a box has no ArozOS account, ArozOS serves the first account page (`/user.html`) and accepts `POST /system/auth/register` without a sign-in. The box keeps the files of the companion in the folder of the owner user (`files/users/<JOSHU_AROZ_USER>`), so a first account with another name gives the owner an almost empty desktop. Before 2026-11, the page took any username, and owners typed the email without the domain, or with a capital letter that the phone keyboard added.
+
+The Joshu patch of ArozOS (`src/auth_joshu_owner.go`, compare in `src/mod/joshu/owneruser`) works like this:
+
+1. While the box has no account and `JOSHU_AROZ_USER` is set, the register route compares the typed username with `JOSHU_AROZ_USER` without case and without spaces at the ends. A match is stored exactly as `JOSHU_AROZ_USER` sets it. Another username gets `{"error":"joshu-owner-user-mismatch"}`, and no account is made.
+2. The login route replaces a username that matches `JOSHU_AROZ_USER` without case with the exact owner user, so an owner who types a capital letter still signs in.
+3. Without `JOSHU_AROZ_USER` (local development), both routes work as in upstream ArozOS.
+
+The first account page (`arozos/web-overlays-vanilla/user.html`) asks for the email address of the Joshu signup, turns off the capital letter on phones, and shows a message for each answer. A `502`, a `503`, or no answer means that the desktop is still starting, so the page asks the owner to wait one minute and try again. The ArozOS answer "Login is needed to create new user" means that the account already exists (an earlier click made it, but the answer was lost), so the page opens the sign-in page.
+
+- The check is in ArozOS, not only in the page. A read-only username field filled with `JOSHU_AROZ_USER` was rejected for two reasons. First, a request that skips the page could still make another account. Second, the page is public before the first account exists, so a page that shows the owner email would let anyone who finds the box address make the owner account. With the check in ArozOS, a stranger must also know the owner email. A check in Caddy or in the Joshu API was rejected, because Caddy can't compare a form field with a setting, and the register route goes to ArozOS.
+- The compare ignores case, because people treat email addresses that way and phone keyboards add capital letters. ArozOS stores the exact `JOSHU_AROZ_USER`, because the folder of the owner has that exact name.
+- The page does not check whether the account exists after each failed request. The second click gets the same answer with less code.
 
 ## Telephone settings
 
@@ -71,9 +102,9 @@ Until 2026-11, the routes under `/api/connectors`, `/api/nylas`, and `/api/onboa
 
 ## Remaining risk
 
-Each gate that accepts a direct localhost request also accepts the companion, because the companion runs in the stack container. For example, the companion can call the Telephone routes and the Safety routes on loopback. A fix needs a box-wide change, for example a separate user for the companion.
+Each gate that accepts a direct localhost request also accepts the companion, because the companion runs in the stack container. The routes of saved logins are the exception: they refuse a direct localhost request. For example, the companion can call the Telephone routes and the Safety routes on loopback. A fix needs a box-wide change, for example a separate user for the companion.
 
-`isDesktopBrowserOrLocalRequest` blocks **anonymous** probes (no Cookie / no Sec-Fetch-Site). It does **not** cryptographically verify an ArozOS session — a client that forges those headers still passes. Follow-up: validate ArozOS session server-side (or Bearer tied to owner login).
+Until the owner makes the first account, anyone who knows the box address and the owner email can make the owner account. The window ends when the owner signs up. To remove the window, provisioning would have to make the owner account before the box goes online.
 
 ## Hermes Admin (separate hostname)
 

@@ -160,6 +160,8 @@ export function buildAppAgentSystemMessages(
         "Those edit the .excalidraw file on disk; the open canvas does not auto-reload, so the user sees nothing.",
         "proposeTransaction args.transaction must include rationale plus operations[] of UPSERT_OBJECT (etc).",
         "Each UPSERT_OBJECT needs nested object:{kind,title,body,provenance} with kind note|open_question|decision.",
+        "The board also has media cards (kind media: a picture, a video, or an audio file, with an id such as obj-0002) and storyboard rows (kind scene). The box makes them. A transaction cannot add or change a media card or a storyboard row.",
+        "A selectedItems entry with mediaKind is a media card: cwmObjectId is its id, mediaKind is picture|video|audio, and text is its description. Name a media card by its id.",
         "One UPSERT_OBJECT per sticky note. All kinds apply immediately; a small action note appears under each target.",
         "If gui.selectedItems is set, update ONLY those selected notes — never substitute other board items from chat memory.",
         "When gui.cwmReady is true: any review/orient/capture/empty-board turn MUST call proposeTransaction, recallToBoard, or stageOpening in the same turn before finishing.",
@@ -208,6 +210,10 @@ export function formatSelectedItemsGrounding(
       const row = item as Record<string, unknown>;
       const text = readString(row.text);
       const id = readString(row.id);
+      const mediaKind = readString(row.mediaKind);
+      const mediaId = readString(row.cwmObjectId);
+      // A media card is named by its id, so the companion can say which file it means.
+      if (mediaKind && mediaId) return `media card ${mediaId} (${mediaKind})${text ? `: ${text}` : ""}`;
       if (!text && !id) return null;
       return text || id;
     })

@@ -4,7 +4,6 @@
  * Hermes registers MCP tools once at gateway boot — these must be up first.
  */
 
-import { isActionGuardEnabled } from "./actionGuard/index.js";
 import {
   METERED_PROVIDER_DEFINITIONS,
   meteredProviderRelayConfigured,
@@ -39,8 +38,9 @@ export function meteredMcpRelayLabel(def: MeteredProviderDefinition): string {
   return `${def.id} MCP relay`;
 }
 
+/** The Composio MCP guard sits in front of Composio, so it has work only when the box has a Composio key. */
 export function isComposioMcpGuardRequired(): boolean {
-  return isActionGuardEnabled() || Boolean(envTrim("COMPOSIO_API_KEY"));
+  return Boolean(envTrim("COMPOSIO_API_KEY"));
 }
 
 export function isConnectorsMcpRequiredForHealth(): boolean {

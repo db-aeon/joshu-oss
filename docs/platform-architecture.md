@@ -115,6 +115,8 @@ Unified entry for GUI hooks, cron, MCP tools, and future AG-UI tool wiring.
 | `GET /joshu/api/apps` | List manifests (`id`, `data`, `agent`) |
 | `POST /joshu/api/apps/:appId/invoke` | Run a declared action |
 
+Both routes need a desktop session or a direct localhost request. See [Box API edge security](vps-sandbox/box-api-edge-security.md).
+
 Request body:
 
 ```json
@@ -142,6 +144,11 @@ Response:
 | `jmail` | `connectorsStatus` | `GET /connectors/status` |
 | `jmail` | `syncMirror` | `POST /connectors/mail/{provider}/sync` |
 | `schedules` | `listCronJobs` | `GET /cron/jobs` |
+| `excalidraw` | `listBoards`, `createBoard` | `GET` and `POST /excalidraw/boards` |
+| `excalidraw` | `listMedia`, `addMedia`, `describeMedia` | `GET /excalidraw/media`, `POST /excalidraw/media`, `POST /excalidraw/media/describe` |
+| `excalidraw` | `setStoryboard` | `POST /excalidraw/storyboard` |
+
+The six actions of `excalidraw` are in [`technical-reference/whiteboard-media.md`](technical-reference/whiteboard-media.md).
 
 Register new handlers in `registerBuiltInAppActions()` or extend the registry at install time (future).
 

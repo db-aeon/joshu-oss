@@ -14,6 +14,7 @@
 import http from "node:http";
 import net from "node:net";
 import { chromium } from "playwright-core";
+import { createIdleTabTracker, idleTabMinutes, mayBlankIdleTabs } from "./idleTabs.mjs";
 import { basicAuthHeader, createAuthInjectProxy } from "./localProxy.mjs";
 
 /** Port Docker publishes. Chrome 136+ ignores --remote-debugging-address and binds 127.0.0.1 only. */
@@ -25,6 +26,13 @@ const LOCAL_PROXY_PORT = Number(process.env.BROWSER_LOCAL_PROXY_PORT || "8877");
 const WIDTH = Number(process.env.CAMOFOX_VIEWPORT_WIDTH || process.env.BROWSER_VIEWPORT_WIDTH || "1024");
 const HEIGHT = Number(process.env.CAMOFOX_VIEWPORT_HEIGHT || process.env.BROWSER_VIEWPORT_HEIGHT || "768");
 const CHROMIUM_BIN = process.env.CHROMIUM_BIN || "/usr/bin/chromium";
+/** A tab whose address has not changed for this long goes to about:blank (idleTabs.mjs). 0 = off. */
+const IDLE_TAB_MINUTES = idleTabMinutes(process.env.BROWSER_IDLE_TAB_MINUTES);
+const JOSHU_API_BASE = (
+  process.env.JOSHU_API_BASE ||
+  `http://127.0.0.1:${process.env.JOSHU_PORT || process.env.PORT || "8788"}${(process.env.PUBLIC_BASE_PATH ?? "/joshu").replace(/\/+$/, "")}`
+).replace(/\/+$/, "");
+const BROWSER_AGENT_URL = (process.env.BROWSER_AGENT_URL || "http://127.0.0.1:9378").replace(/\/+$/, "");
 
 function proxyHost() {
   return (process.env.PROXY_BACKCONNECT_HOST || process.env.PROXY_HOST || "").trim();
@@ -393,6 +401,51 @@ setInterval(() => {
     console.warn("[chromium] tunnel recovery failed:", err instanceof Error ? err.message : err);
   });
 }, 10_000);
+
+const idleTabs = createIdleTabTracker({ idleMs: IDLE_TAB_MINUTES * 60_000 });
+
+async function readJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+  if (!res.ok) throw new Error(`${url} HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Point idle tabs at about:blank, so an animated page does not keep Chromium busy (idleTabs.mjs). */
+async function blankIdleTabs() {
+  if (IDLE_TAB_MINUTES <= 0 || !browser?.isConnected() || typeof globalThis.WebSocket !== "function") return;
+  let targets;
+  try {
+    targets = await readJson(`http://127.0.0.1:${CHROME_CDP_PORT}/json/list`);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(targets)) return;
+  const idle = idleTabs.observe(targets);
+  if (idle.length === 0) return;
+  const allowed = await mayBlankIdleTabs({
+    readHandoffLock: () => readJson(`${JOSHU_API_BASE}/api/browser-handoff/lock`),
+    readAgentPhase: async () => {
+      try {
+        return (await readJson(`${BROWSER_AGENT_URL}/status`))?.phase;
+      } catch {
+        return "";
+      }
+    },
+  });
+  if (!allowed) return;
+  for (const target of idle) {
+    console.log(`[chromium] tab idle ${IDLE_TAB_MINUTES} min — about:blank (was ${String(target.url).slice(0, 120)})`);
+    await cdpCall(target.webSocketDebuggerUrl, "Page.navigate", { url: "about:blank" });
+  }
+}
+
+if (IDLE_TAB_MINUTES > 0) {
+  setInterval(() => {
+    blankIdleTabs().catch((err) => {
+      console.warn("[chromium] idle tab check failed:", err instanceof Error ? err.message : err);
+    });
+  }, 60_000);
+}
 
 launchSerialized().catch((err) => {
   console.error("[chromium] initial launch failed:", err);

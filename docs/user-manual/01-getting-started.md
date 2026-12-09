@@ -33,7 +33,7 @@ Your companion starts with the default personality that comes with Joshu. There 
 
 ## First login
 
-Open your desktop address in a web browser. On the first visit, the box asks you to create an account. Use the same username that you set as `JOSHU_AROZ_USER` when you installed the box, and choose the `administrator` group. Then sign in.
+Open your desktop address in a web browser. On the first visit, the box asks you to create an account. Use the same username that you set as `JOSHU_AROZ_USER` when you installed the box, and choose the `administrator` group. The box refuses any other username, but it ignores capital letters. Then sign in.
 
 After you sign in, the **Welcome** app opens by itself. Welcome asks a few questions so that your companion knows how you work:
 
@@ -92,15 +92,13 @@ When you call your companion, it asks for your spoken **passphrase**, or for a k
 
 ## If you forget your desktop password
 
-A self-hosted box does not email reset links. When you click **Forgot password?** on the sign-in page, the box shows how to reset the password from your server.
+A self-hosted box does not email reset links. You reset the password from your server instead.
 
 1. Sign in to your server with SSH as `root`.
-2. Run `cd /opt/joshu` and then `bash scripts/arozos-reset-password.sh YOUR_USERNAME 'your-new-password'`.
+2. Stop the box, set the new password with the password helper of the box image, and start the box again. The [VPS quickstart](../vps-sandbox/hetzner-quickstart.md#forgot-arozos-password) has the exact commands.
 3. Wait until the box is back, and sign in with the new password.
 
-The script stops the desktop for a short time while it changes the password. The first run also takes one or two minutes to prepare. If another administrator account on the same box is still signed in, that person can also reset your password in **System Settings**, under **Users**. The [VPS quickstart](../vps-sandbox/hetzner-quickstart.md#forgot-arozos-password) has more detail.
-
-The desktop password is not the password of **Hermes Admin**. See [The Kanban dashboard](09-desktop-apps.md#the-kanban-dashboard).
+The desktop is down for a short time while you change the password. If another administrator account on the same box is still signed in, that person can also reset your password in **System Settings**, under **Users**.
 
 ## Change your companion
 

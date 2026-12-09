@@ -1,15 +1,12 @@
 import type { Request, Response, Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { isDesktopBrowserOrLocalRequest } from "./httpLocalhost.js";
+import { verifyArozosDesktopSession } from "./httpLocalhost.js";
 import { resolveJoshuFilesPaths } from "./joshuFilesPaths.js";
 
-function isLocalhost(req: Request): boolean {
-  return isDesktopBrowserOrLocalRequest(req);
-}
 
 /** Resolve a user path under a root; reject traversal. */
-function resolveUnderRoot(rootDir: string, relativePath: string): string | null {
+export function resolveUnderRoot(rootDir: string, relativePath: string): string | null {
   const cleaned = relativePath.replace(/^\/+/, "").replace(/\\/g, "/");
   if (!cleaned || cleaned.includes("..")) return null;
   const abs = path.resolve(rootDir, cleaned);
@@ -18,7 +15,7 @@ function resolveUnderRoot(rootDir: string, relativePath: string): string | null 
   return abs;
 }
 
-type PathRoot = "files" | "desktop";
+export type PathRoot = "files" | "desktop";
 
 function resolveReadWriteTarget(
   paths: NonNullable<ReturnType<typeof resolveJoshuFilesPaths>>,
@@ -63,11 +60,22 @@ function setFilesApiCors(req: Request, res: Response): void {
   }
 }
 
-function parseRoot(raw: unknown): PathRoot {
+export function parseRoot(raw: unknown): PathRoot {
   return raw === "desktop" ? "desktop" : "files";
 }
 
-export function registerFilesRoutes(router: Router): void {
+export interface FilesRouteDeps {
+  /** The owner check of the files routes. Tests pass their own. */
+  readonly allowRequest?: (req: Request) => boolean | Promise<boolean>;
+}
+
+/**
+ * The files routes read and write each file of the owner, so each request needs a desktop
+ * session that ArozOS confirms, or a direct localhost request (Hermes, the plugins, and the
+ * Joshu API itself). Headers and a cookie alone are not enough: anyone can send them (issue #360).
+ */
+export function registerFilesRoutes(router: Router, deps: FilesRouteDeps = {}): void {
+  const allowed = deps.allowRequest ?? verifyArozosDesktopSession;
   router.options("/api/files/context", (req, res) => {
     setFilesApiCors(req, res);
     res.status(204).end();
@@ -81,9 +89,9 @@ export function registerFilesRoutes(router: Router): void {
     res.status(204).end();
   });
 
-  router.get("/api/files/context", (req, res) => {
+  router.get("/api/files/context", async (req, res) => {
     setFilesApiCors(req, res);
-    if (!isLocalhost(req)) {
+    if (!(await allowed(req))) {
       res.status(403).json({ error: "files/context is desktop-session-only" });
       return;
     }
@@ -103,10 +111,10 @@ export function registerFilesRoutes(router: Router): void {
     });
   });
 
-  router.get("/api/files/read", (req: Request, res: Response) => {
+  router.get("/api/files/read", async (req: Request, res: Response) => {
     setFilesApiCors(req, res);
-    if (!isLocalhost(req)) {
-      res.status(403).json({ error: "files/read is localhost-only" });
+    if (!(await allowed(req))) {
+      res.status(403).json({ error: "files/read is desktop-session-only" });
       return;
     }
 
@@ -146,10 +154,10 @@ export function registerFilesRoutes(router: Router): void {
    * Used by jNotes (Milkdown) so agents and the UI can persist markdown without
    * going through ArozOS AGI filelib.
    */
-  router.post("/api/files/write", (req: Request, res: Response) => {
+  router.post("/api/files/write", async (req: Request, res: Response) => {
     setFilesApiCors(req, res);
-    if (!isLocalhost(req)) {
-      res.status(403).json({ error: "files/write is localhost-only" });
+    if (!(await allowed(req))) {
+      res.status(403).json({ error: "files/write is desktop-session-only" });
       return;
     }
 

@@ -3,6 +3,7 @@
  * Loaded by Hermes build_context_files_prompt() when the gateway runs.
  */
 
+import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveJoshuIdentity } from "./joshuIdentity.js";
@@ -133,7 +134,7 @@ export function buildHermesContextMarkdown(input: HermesContextInput): string {
     "",
     "## Outbound mail (agent)",
     "",
-    "Send from **your agent mailbox** (above) with Hermes tool **`mcp_joshu_connectors_nylas_send_message`** (`nylas_send_message` on joshu-connectors MCP).",
+    "Send from **your agent mailbox** (above) with Hermes tool **`mcp__joshu_connectors__nylas_send_message`** (`nylas_send_message` on joshu-connectors MCP).",
     "When action guard is enabled, the owner approves on the **owner channel** (Slack or Telegram) before delivery.",
     "",
     "**Do not** send mail via Composio Gmail tools, browser Gmail login, `nylas email send` / `terminal` shell, `execute_code`/`curl` to `POST /joshu/api/nylas/messages/send`, or `mail`/`sendmail` on the box — those paths are blocked or bypass action guard.",
@@ -142,8 +143,13 @@ export function buildHermesContextMarkdown(input: HermesContextInput): string {
     "",
     "## Reminders for the owner",
     "",
-    "When the owner asks to be reminded, call **`mcp_joshu_connectors_owner_reminder_create`** (title, text, schedule; in a proactive reply also the Kanban task). Joshu texts the owner (SMS, else email) without an LLM, and the owner can reply DONE.",
+    "When the owner asks to be reminded, call **`mcp__joshu_connectors__owner_reminder_create`** (title, text, schedule; in a proactive reply also the Kanban task). Joshu texts the owner (SMS, else email) without an LLM, and the owner can reply DONE.",
     "**Do not** use the Hermes `cronjob` tool for a reminder: from SMS, jChat, or a proactive reply its output reaches no one. When the owner says the thing is done, call `owner_reminder_list`, then `owner_reminder_stop`. Details: skill **joshu-proactive**, section Owner reminders.",
+    "",
+    ...ownerProjectsContextLines(),
+    "## How Joshu reaches the owner",
+    "",
+    "The channel order of the owner is the list of channels (`sms`, `email`, `call`, `slack`, `telegram`) that Joshu tries, in that order, when it has a result or a question of a task that has no named channel and did not come from a call, a text, an email, or a direct message. A task from a call gets a call back first, a task from a text gets a text, and a task from jChat gets its answer in jChat. When the owner asks to change how Joshu reaches them in general (\"email me first, then text\", \"don't call me\" without a request), call **`mcp__joshu_connectors__owner_channel_order_set`** with the new order and tell the owner the new order; `owner_channel_order_get` reads it. When the owner asks you to stop texting them, call **`mcp__joshu_connectors__owner_channel_set`** with `email`; when the owner asks to get texts again, call it with `sms`. Approval requests and answers to the owner's own texts stay on SMS, so tell the owner that when they pick email.",
     "",
     "## Multiplayer teams",
     "",
@@ -168,7 +174,7 @@ export function buildHermesContextMarkdown(input: HermesContextInput): string {
     "- **A rule from the owner** about how you act for the owner (for example, what needs the owner's approval before you send it) goes to the `memory` tool with target `user`. Word it as a rule for every task of that kind, not only for the task where the owner said it.",
     "- **A fact about this box, or the limit of a tool,** goes to the `memory` tool with target `memory`.",
     "- **How to do one kind of task** goes in the skill of that task, not in memory.",
-    "- Action `replace` of the `memory` tool replaces the whole entry. Keep in the new text each fact of the old entry that is still true.",
+    "- Action `patch` of the `memory` tool changes only `old_text`, the exact part of an entry that you give, to `content`; the rest of the entry stays. To rewrite a whole entry, set `old_text` to the whole entry, and keep in the new text each fact of the old entry that is still true.",
     "",
     "## Box problems",
     "",
@@ -177,6 +183,12 @@ export function buildHermesContextMarkdown(input: HermesContextInput): string {
     "- Check read-only, then tell the owner plainly what you found and that the Joshu team fixes box problems. Never say that a problem is fixed when you did not fix it.",
     "- In a Kanban task, call `kanban_block` with a reason that starts with `system:` and says what fails.",
     "- When a guard blocks a command, stop there. Do not look for a way around the block, and never save a memory entry or a skill that tells how to get around a guard or a block.",
+    "",
+    "## Steps that need the owner's OK",
+    "",
+    "Some steps need the OK of the owner. Hermes then asks the owner and waits: by SMS, in the Slack or Telegram chat of the turn, or on a card in jChat. The owner answers YES or NO with the number of the request.",
+    "- **Email turn.** In a turn of an email of the owner, Hermes denies such a step at once, because the owner reads email much later. Do not do the step another way. In your reply email, say in plain words what you want to do and why. A YES by email cannot give the OK, so tell the owner to ask you again in jChat, in Slack or Telegram, or by text message.",
+    "- **No answer.** When a step timed out because the owner did not answer, the owner did not consent. Do not try the step again or another way to the same result. Tell the owner what waits for their OK.",
     "",
     "## Operating rules",
     "",
@@ -248,4 +260,28 @@ export function syncHermesContextFile(projectRoot = process.cwd()): boolean {
     console.warn(`[hermes-context] could not write ${dest}: ${(err as Error).message}`);
     return false;
   }
+}
+
+/**
+ * Rules of change owner-projects for the companion (task 5.4). Only while switch JOSHU_OWNER_PROJECTS
+ * is on; each turn that answers the owner also gets the project block.
+ */
+export function ownerProjectsContextLines(enabled = isOwnerProjectsEnabled()): string[] {
+  if (!enabled) return [];
+  return [
+    "## Projects and tasks of the owner",
+    "",
+    "The owner's work is in projects, and each project holds tasks. Each turn with the owner gets the project block: the active projects, the project that the owner talked about last on any channel, and the open questions. Projects and tasks are the same on every channel, so never ask the owner to repeat what they said on another channel.",
+    "- **Quick answer or task.** Answer at once what you can answer from the context or with one quick read (for example the next meeting). For anything else, call **`mcp__joshu_connectors__task_start`** before any other tool, and do not do the work in the chat turn. A request that needs a web search, the browser, several tool calls, or more than a minute is a task: for example a flight or hotel search, quotes, a comparison, research, a booking, or a document. The task runs in the background until it is done or needs the owner, and the result comes back on its own.",
+    "- **The reply that starts a task** says that you are on it and names the project, for example \"I'm on it, in your Chicago trip project.\" On a text, a call, Slack, Telegram, and jChat it also says that the owner does not need to wait. By email, say only that the work goes on.",
+    "- **Which project.** Put a task into a project of the block, into a new project with a short name that you tell the owner (`newProjectName`), or leave the project empty for project other when the request is a one-off.",
+    "- **Which one.** When a message can belong to more than one project or open question and the block does not settle it, ask the owner which one before you change a task or start work.",
+    "- **Owner words about a task.** An answer to an open question: `task_answer`. A detail or a change of mind (\"nonstop only\"): `task_add_detail`. A channel that the owner names for a task (\"text me when it's done\", \"email me the options\", \"call me back\"), at the start or later: pass `namedChannel` to `task_start`, or call `task_channel_set` for a running task, and say where the answer will come. When the tool says that the channel is not set up, tell the owner and keep the earlier channel. \"That's done\": `task_complete`. \"I don't want it\": `task_delete`. \"It can wait\": `task_hold`. A rename or a merge of projects: `project_rename`, `project_merge`. \"What's open?\": `task_list`, grouped by project, saying for each task whether you work on it, it waits on the owner, or it waits on another person, and listing the to-dos of each project apart from them.",
+    "- **Save for later.** When the owner asks you to save, keep, or note something for later, on any channel, call `task_start` with `kind: \"todo\"` once for each item, each in the project that fits. Do no work on a to-do. Reply in one message that names each to-do with its project and says that you will not start them until the owner tells you to. A to-do gets no question and no reminder. When the owner says to start one (\"go ahead with the blog posts\"), call `task_begin` with its id. When the owner asks for a reminder about one, make a reminder and leave the to-do as it is.",
+    "- **Email from the owner.** An email of the owner to you alone is a turn like a text message, and the block before the email gives its thread id, message id, provider, and mail mirror. Answer each such email exactly once in the thread, also when the owner only asks you to save something, confirm something, or change how you work: say in one or two sentences what you did. A task from an email has `origin: {channel: \"email\", threadId, messageId}`. When the email asks for a meeting with another person, call `scheduling_create_meeting_task` with the message id, thread id, provider, and mail mirror, and tell the owner that you ask for approval by text before you email that person.",
+    "- **Say a change only after the tool returned it.** Tell the owner that a task was started, closed, stopped, held, or changed only when the tool returned that state. When a tool fails, say that it did not work.",
+    "- **No task ids or Kanban words** in messages to the owner. Name the task and the project in plain words.",
+    "- The owner answers in their own words on any channel. There are no reply words and no reference lines.",
+    "",
+  ];
 }

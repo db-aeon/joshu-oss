@@ -348,12 +348,44 @@ button:disabled {
   color: var(--color-ok);
 }
 
+.message-back {
+  display: none;
+}
+
+/* A phone and a narrow window: the message list or one message at the full width, with Back in
+   the message, and tap targets of 44 pixels (change mobile-view, design D8). */
 @media (max-width: 720px) {
-  .mail-layout {
-    grid-template-columns: 1fr;
+  .mail-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
   }
 
-  .mail-sidebar {
-    max-height: 40vh;
+  .mail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mail-sidebar,
+  .mail-main {
+    min-width: 0;
+    border-right: none;
+  }
+
+  .mail-layout.has-selection .mail-sidebar,
+  .mail-layout:not(.has-selection) .mail-main {
+    display: none;
+  }
+
+  .message-back {
+    display: inline-flex;
+    align-items: center;
+    margin: 0.75rem 1rem 0;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    min-height: 44px;
   }
 }

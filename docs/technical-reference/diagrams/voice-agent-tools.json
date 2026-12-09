@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How the voice agent starts tasks and keeps talking",
+    "output": ".archify/technical-reference/voice-agent-tools.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "5732f6523cad537443da91699965d78d3bf55722"
+    }
+  },
+  "components": [
+    {
+      "id": "owner",
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "phone call, jChat voice",
+      "pos": [40, 300],
+      "size": [150, 64]
+    },
+    {
+      "id": "voice-agent",
+      "type": "external",
+      "label": "Voice agent",
+      "sublabel": "Gemini 3.8 Live",
+      "pos": [270, 300],
+      "size": [170, 64],
+      "sources": [
+        { "path": "packages/voice-realtime/src/geminiLiveClient.ts", "line": 311, "end_line": 314, "label": "tools declared at setup" },
+        { "path": "packages/voice-realtime/src/joshuIdentity.ts", "line": 216, "end_line": 240, "label": "ownerProjectsVoiceRules" }
+      ]
+    },
+    {
+      "id": "session",
+      "type": "backend",
+      "label": "Voice session",
+      "sublabel": "phone or browser, full transcript",
+      "pos": [540, 300],
+      "size": [190, 64],
+      "sources": [
+        { "path": "packages/voice-realtime/src/twilioRealtimeSession.ts", "line": 1097, "end_line": 1112, "label": "passOverTranscript (phone)" },
+        { "path": "packages/voice-realtime/src/browserRealtimeSession.ts", "line": 521, "end_line": 536, "label": "passOverTranscript (jChat)" }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "Tool runner",
+      "sublabel": "start_task, think, task_channel",
+      "pos": [830, 300],
+      "size": [190, 64],
+      "sources": [
+        { "path": "packages/voice-realtime/src/nativeToolRunner.ts", "line": 98, "end_line": 125, "label": "runNativeVoiceTool" },
+        { "path": "packages/voice-realtime/src/nativeToolRunner.ts", "line": 204, "end_line": 263, "label": "runThinkWithinBudget" },
+        { "path": "packages/voice-realtime/src/ownerProjects.ts", "line": 324, "end_line": 372, "label": "startVoiceOwnerTask" }
+      ]
+    },
+    {
+      "id": "task-api",
+      "type": "backend",
+      "label": "Joshu task API",
+      "sublabel": "tasks, block, callback",
+      "pos": [1180, 300],
+      "size": [180, 64],
+      "sources": [
+        { "path": "src/ownerTasks/routes.ts", "line": 61, "end_line": 80, "label": "POST /api/owner-projects/tasks" },
+        { "path": "src/ownerTasks/routes.ts", "line": 132, "end_line": 136, "label": "POST tasks/:id/callback" },
+        { "path": "src/ownerTasks/routes.ts", "line": 164, "end_line": 167, "label": "GET /api/owner-projects/block" }
+      ]
+    },
+    {
+      "id": "kanban",
+      "type": "database",
+      "label": "Project board",
+      "sublabel": "goal-mode Kanban task",
+      "pos": [1470, 300],
+      "size": [170, 64],
+      "sources": [
+        { "path": "src/ownerTasks/service.ts", "line": 373, "end_line": 432, "label": "startTask, kanban create --goal" }
+      ]
+    },
+    {
+      "id": "think",
+      "type": "backend",
+      "label": "Hermes api_server",
+      "sublabel": "think with project block",
+      "pos": [835, 110],
+      "size": [180, 64],
+      "sources": [
+        { "path": "packages/voice-realtime/src/brainThink.ts", "line": 283, "end_line": 292, "label": "project block, think rules" }
+      ]
+    },
+    {
+      "id": "transcript-route",
+      "type": "backend",
+      "label": "Transcript route",
+      "sublabel": "202 at once",
+      "pos": [545, 490],
+      "size": [180, 64],
+      "sources": [
+        { "path": "src/ownerTasks/voiceRoutes.ts", "line": 264, "end_line": 300, "label": "POST /api/owner-projects/voice/transcript" }
+      ]
+    },
+    {
+      "id": "pass",
+      "type": "backend",
+      "label": "Pass over the transcript",
+      "sublabel": "one api_server run",
+      "pos": [1170, 490],
+      "size": [200, 64],
+      "sources": [
+        { "path": "src/ownerTasks/voiceRoutes.ts", "line": 136, "end_line": 186, "label": "buildVoicePassMessages" },
+        { "path": "src/ownerTasks/voiceRoutes.ts", "line": 224, "end_line": 243, "label": "runVoiceTranscriptPass" }
+      ]
+    },
+    {
+      "id": "record",
+      "type": "database",
+      "label": "Owner message record",
+      "sublabel": "each turn of the talk",
+      "pos": [545, 660],
+      "size": [180, 64],
+      "sources": [
+        { "path": "src/ownerTasks/voiceRoutes.ts", "line": 93, "end_line": 112, "label": "recordVoiceTranscript" },
+        { "path": "src/ownerChannel/messageRecord.ts", "line": 43, "end_line": 60, "label": "OwnerMessageRecord" }
+      ]
+    },
+    {
+      "id": "journal",
+      "type": "database",
+      "label": "Project journal",
+      "sublabel": "journal_<date>.md",
+      "pos": [1180, 660],
+      "size": [180, 64]
+    }
+  ],
+  "connections": [
+    { "id": "owner-speaks", "from": "owner", "to": "voice-agent", "label": "speech", "variant": "emphasis" },
+    { "id": "agent-calls-tool", "from": "voice-agent", "to": "session", "label": "tool call", "variant": "emphasis" },
+    { "id": "session-runs-tool", "from": "session", "to": "runner", "label": "run tool", "variant": "emphasis" },
+    { "id": "runner-starts-task", "from": "runner", "to": "task-api", "label": "POST tasks, 900 ms", "variant": "emphasis" },
+    { "id": "api-creates-task", "from": "task-api", "to": "kanban", "label": "create --goal", "variant": "emphasis" },
+    { "id": "runner-thinks", "from": "runner", "to": "think", "label": "think, 10 s budget" },
+    { "id": "session-hands-transcript", "from": "session", "to": "transcript-route", "label": "talk ended", "variant": "dashed" },
+    { "id": "route-records", "from": "transcript-route", "to": "record", "label": "each turn" },
+    { "id": "route-starts-pass", "from": "transcript-route", "to": "pass", "label": "background run", "variant": "dashed" },
+    { "id": "pass-starts-missed", "from": "pass", "to": "task-api", "label": "task_start" },
+    { "id": "pass-writes-journal", "from": "pass", "to": "journal", "label": "notes" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "During the talk",
+      "items": [
+        "start_task answers within 900 ms, also while Joshu still files the task",
+        "A think call past the budget becomes a task with the words of the owner",
+        "The opener and each think call get the project block"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "After the talk",
+      "items": [
+        "One run makes a task for each request that has none",
+        "It never makes a second task for a started request",
+        "It adds the notes of the talk to each project journal"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Callback",
+      "items": [
+        "On the phone only, after a clear yes of the owner",
+        "task_channel records the named channel on the task file",
+        "Without a yes, the result comes in writing"
+      ]
+    }
+  ]
+}

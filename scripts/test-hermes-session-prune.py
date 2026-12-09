@@ -69,10 +69,6 @@ class SessionDB:
         self._conn.execute("INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)", (key, value))
         self._conn.commit()
 
-    def vacuum(self):
-        self.set_meta("vacuum_calls", str(int(self.get_meta("vacuum_calls") or 0) + 1))
-        return 0
-
     def close(self):
         self._conn.close()
 '''
@@ -256,29 +252,31 @@ def main() -> None:
         assert message_count(home, "chat-old") == 1, "the messages of the owner stay"
         assert message_count(home, "slack-old") == 1
         assert message_count(home, "kanban-old") == 0
-        assert meta(home, "vacuum_calls") == "1"
+        first_vacuum = meta(home, "last_vacuum")
+        assert first_vacuum, "the prune ran VACUUM and recorded it"
 
         # A second run finds nothing to delete and does not run VACUUM again.
         result = run(home, hermes_root)
         assert result["pruned"] == {"kanban": 0, "cron": 0}, result
         assert result["vacuumed"] is False, result
-        assert meta(home, "vacuum_calls") == "1"
+        assert meta(home, "last_vacuum") == first_vacuum
 
         # VACUUM ran less than 30 days ago: the delete still runs, and VACUUM waits.
         home = root / "home-recent-vacuum"
         build_home(home)
-        set_meta(home, "last_vacuum", str(time.time() - 86400))
+        recent = str(time.time() - 86400)
+        set_meta(home, "last_vacuum", recent)
         result = run(home, hermes_root)
         assert sum(result["pruned"].values()) == 4, result
         assert result["vacuumed"] is False, result
         assert "30 days" in result["vacuum_skipped"], result
-        assert meta(home, "vacuum_calls") is None
+        assert meta(home, "last_vacuum") == recent
         # A later start runs the VACUUM that is still to do, also when it deletes nothing.
         set_meta(home, "last_vacuum", str(time.time() - 31 * 86400))
         result = run(home, hermes_root)
         assert sum(result["pruned"].values()) == 0, result
         assert result["vacuumed"] is True, result
-        assert meta(home, "vacuum_calls") == "1"
+        assert float(meta(home, "last_vacuum")) > time.time() - 600
 
         # No time budget: the script ends the old sessions and deletes nothing. The next
         # start deletes them.

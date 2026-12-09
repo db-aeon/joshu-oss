@@ -8,13 +8,13 @@ import {
   HERMES_PROGRESS_POST_SPEECH_MS,
   HERMES_API_KEY,
   GEMINI_LIVE_PHONE_THINKING_LEVEL,
-  PHONE_SYSTEM_PROMPT,
   PHONE_VAD_EAGERNESS,
   PHONE_VAD_MODE,
   PHONE_VAD_SILENCE_MS,
   PHONE_VAD_THRESHOLD,
   resolveTwilioThinkPassword,
   VOICE_S2S_PROVIDER,
+  voiceSystemPromptFor,
 } from "./config.js";
 import {
   claimPhoneThinkJob,
@@ -32,6 +32,7 @@ import {
   runNativeVoiceTool,
   type NativeToolRequest,
 } from "./nativeToolRunner.js";
+import { ownerTextVerb } from "./gate/settings.js";
 import { classifyWrapUp, wrapUpApplies, wrapUpLine } from "./phoneWrapUp.js";
 import { JOSHU_IDENTITY } from "./config.js";
 import { createVoiceS2sClient, voiceS2sProviderLabel } from "./createVoiceS2sClient.js";
@@ -64,6 +65,16 @@ import {
   type OwnerMobileOffer,
 } from "./ownerMobileOffer.js";
 import { voiceLog, voiceWarn } from "./voiceLog.js";
+import {
+  TASK_CHANNEL_TOOL_NAME,
+  TASK_STATUS_TOOL_NAME,
+  ownerProjectsOn,
+  postVoiceTranscript,
+  refreshOwnerProjectsSwitch,
+  VoiceTaskLog,
+  VoiceTranscript,
+  type OwnerProjectsVoiceContext,
+} from "./ownerProjects.js";
 
 const MAX_TRANSCRIPT_TURNS = 12;
 /** Owner outbox: how often a live call checks for results that just finished (renews presence too). */
@@ -96,8 +107,9 @@ const PROGRESS_PHRASES = [
  * up before it arrives, so the offer is always true.
  */
 const TEXT_OFFER_TICK = 3;
-const TEXT_OFFER_LINE =
-  "This is taking a bit. I'll text you the answer as soon as it's ready, so feel free to hang up.";
+function textOfferLine(verb: "text" | "email"): string {
+  return `This is taking a bit. I'll ${verb} you the answer as soon as it's ready, so feel free to hang up.`;
+}
 /** A think still running after hang-up is abandoned after this long. */
 const DETACHED_JOB_MAX_MS = 10 * 60_000;
 /** A think answer that outlasted its budget is followed this long (then Joshu delivers it). */
@@ -198,6 +210,10 @@ export class TwilioRealtimeSession {
    */
   private modelAudioPlaysUntil = 0;
   private transcript: TranscriptTurn[] = [];
+  /** Switch on: the whole talk (bounded), for the pass over the transcript after the call. */
+  private fullTranscript = new VoiceTranscript();
+  /** Switch `JOSHU_OWNER_PROJECTS` was on when the call started (change owner-projects). */
+  private ownerProjects: OwnerProjectsVoiceContext | null = null;
   private assistantPartial = "";
   /** Legacy path: the single brain job the handler owns speech for. */
   private activeJob: ActiveJoshuJob | null = null;
@@ -301,14 +317,24 @@ export class TwilioRealtimeSession {
     // The gate authenticated this caller before the stream opened, so the model
     // joins an unlocked call and hears nothing stale. Its context is fetched now
     // and goes into the system instruction at setup.
-    this.openerPromise = fetchOpener(callSid, metadata.gate.mode);
+    // The switch is read once for the call; the read below keeps it fresh for the next call.
+    this.ownerProjects = ownerProjectsOn()
+      ? { channel: "voice", chatId: callSid, callId: callSid, tasks: new VoiceTaskLog() }
+      : null;
+    this.fullTranscript = new VoiceTranscript();
+    void refreshOwnerProjectsSwitch();
+    voiceLog(callSid, "owner-projects", this.ownerProjects ? "switch on: voice scribe" : "switch off");
+    this.openerPromise = fetchOpener(callSid, metadata.gate.mode, undefined, {
+      ownerProjects: Boolean(this.ownerProjects),
+    });
     voiceLog(callSid, "gate", `stream unlocked by gate via=${metadata.gate.via} mode=${metadata.gate.mode}`);
 
     const provider = voiceS2sProviderLabel();
     this.s2s = createVoiceS2sClient(
       {
         audioFormat: "pcmu",
-        systemPrompt: PHONE_SYSTEM_PROMPT,
+        systemPrompt: voiceSystemPromptFor("phone", Boolean(this.ownerProjects)),
+        ownerProjects: Boolean(this.ownerProjects),
         systemPromptExtra: this.openerPromise.then((opener) =>
           buildOpenerContext(metadata.gate.mode, opener, this.ownerMobileOffer),
         ),
@@ -479,6 +505,7 @@ export class TwilioRealtimeSession {
     this.detachNativeJobs();
     this.detachLateJobs();
     this.dictation = null;
+    this.passOverTranscript();
     voiceLog(this.callSid, "twilio", "stream close", this.metrics);
     this.s2s?.close();
     this.s2s = null;
@@ -620,7 +647,7 @@ export class TwilioRealtimeSession {
     }
     if (!jobPending) this.hangUpAfterSpeech = true;
     this.joshuInitiatedResponse = true;
-    this.s2s?.injectControlMessage(wrapUpLine(kind, jobPending));
+    this.s2s?.injectControlMessage(wrapUpLine(kind, jobPending, ownerTextVerb()));
     return true;
   }
 
@@ -876,6 +903,7 @@ export class TwilioRealtimeSession {
     );
     this.logSpeechWhileToolPending(t, source);
     this.transcript.push({ role: "assistant", text: t });
+    this.fullTranscript.push("assistant", t);
     this.assistantPartial = "";
     this.noteSpokenForDelivery(t);
     this.checkReplyLanguage(t);
@@ -1057,9 +1085,27 @@ export class TwilioRealtimeSession {
       this.workClaims.noteOwnerSpoke();
     }
     this.transcript.push({ role, text });
+    this.fullTranscript.push(role, text);
     while (this.transcript.length > MAX_TRANSCRIPT_TURNS) {
       this.transcript.shift();
     }
+  }
+
+  /**
+   * Switch on: the call ended, so Joshu gets the whole talk. Joshu records the owner turns and runs
+   * one pass that makes a task for each request that the call did not start (capability voice-scribe).
+   */
+  private passOverTranscript(): void {
+    const ctx = this.ownerProjects;
+    if (!ctx || !this.fullTranscript.ownerSpoke) return;
+    const transcript = this.fullTranscript;
+    this.fullTranscript = new VoiceTranscript();
+    void postVoiceTranscript(ctx, transcript).then((ok) => {
+      voiceLog(this.callSid, "owner-projects", `transcript pass ${ok ? "handed to Joshu" : "not accepted"}`, {
+        turns: transcript.all.length,
+        startedTasks: ctx.tasks.size,
+      });
+    });
   }
 
   private conversationSummary(): string {
@@ -1156,7 +1202,7 @@ export class TwilioRealtimeSession {
 
     job.progress.phase = "awaiting_speech";
     if (job.progress.tick === TEXT_OFFER_TICK) {
-      this.s2s?.injectControlMessage(TEXT_OFFER_LINE);
+      this.s2s?.injectControlMessage(textOfferLine(ownerTextVerb()));
       voiceLog(this.callSid, "joshu", `progress text-offer job=${jobId} tick=${job.progress.tick}`);
       return;
     }
@@ -1213,7 +1259,11 @@ export class TwilioRealtimeSession {
       return;
     }
 
-    const nativeJobTool = this.nativeTools && NATIVE_JOB_TOOL_NAMES.has(toolName);
+    // task_channel and task_status are declared only while the switch is on.
+    const nativeJobTool =
+      this.nativeTools &&
+      NATIVE_JOB_TOOL_NAMES.has(toolName) &&
+      ((toolName !== TASK_CHANNEL_TOOL_NAME && toolName !== TASK_STATUS_TOOL_NAME) || Boolean(this.ownerProjects));
     if (toolName !== "think" && !nativeJobTool) {
       // Not declared to the model on PSTN (see PHONE_TOOL_NAMES) — hallucinated call.
       voiceWarn(this.callSid, "tool", `unsupported tool on phone: ${call.name}`);
@@ -1525,8 +1575,13 @@ export class TwilioRealtimeSession {
     this.metrics.joshuJobCount += 1;
 
     const ref = { callSid: this.callSid, jobId, presentation: "phone" as const };
+    const ownerProjects = this.ownerProjects ?? undefined;
     const request: NativeToolRequest =
-      tool === "start_task"
+      tool === TASK_STATUS_TOOL_NAME && ownerProjects
+        ? { kind: "task_status", args: params.args }
+        : tool === TASK_CHANNEL_TOOL_NAME && ownerProjects
+        ? { kind: "task_channel", args: params.args, ownerProjects }
+        : tool === "start_task"
         ? {
             kind: "start_task",
             task: {
@@ -1537,6 +1592,8 @@ export class TwilioRealtimeSession {
               ),
               userQuote: params.userQuote,
             },
+            ownerProjects,
+            sendBy: params.args.send_by,
           }
         : {
             kind: "think",
@@ -1547,6 +1604,7 @@ export class TwilioRealtimeSession {
               userQuote: params.userQuote,
               signal: job.abort.signal,
             },
+            ownerProjects,
           };
 
     voiceLog(this.callSid, "turn", `#${this.turn} THINK START job=${jobId} tool=${tool} native`, {
@@ -1705,6 +1763,7 @@ ${answer}` : answer, "late_answer");
         userQuote: params.userQuote,
         signal: abort.signal,
         presentation: "phone",
+        ownerProjects: Boolean(this.ownerProjects),
       });
       if (abort.signal.aborted) return;
       const elapsedMs = Math.round(performance.now() - t0);

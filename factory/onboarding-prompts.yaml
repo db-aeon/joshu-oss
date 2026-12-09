@@ -1,7 +1,7 @@
 # Setup steps of the setup board (board ea-onboarding). Terms: openspec/glossary.md.
 # The reconcile makes one card for each open setup step (src/onboarding/reconcileOnboardingBoard.ts).
 # type: required — counts as required setup, gets nudges and the setup mention.
-# type: tip — optional card, no nudge, no setup mention. showWhen: the card appears only while this check is true.
+# type: tip — optional card, no nudge; its mention (optional) is said once, after required setup is done. showWhen: the card appears only while this check is true.
 # completeWhen / showWhen: a named check in src/onboarding/promptPredicates.ts.
 # introducedIn: the first release with the step. A step added in a new release shows up after the upgrade.
 # why, steps, mistakes: the how-to on the card. mention: the one sentence of the setup mention.
@@ -95,6 +95,7 @@ prompts:
     showWhen: anyGoogleAccountConnected
     completeWhen: workAccountSettled
     idempotencyKey: onboarding:tip-connect-work-account
+    mention: "Tip: if your work mail is on Google, connect that account too in Connectors, so I see your work mail and meetings."
     why: >-
       None of the Google accounts in Connectors has your work email. If your work mail and meetings are on your
       work account, Joshu cannot see them yet.
@@ -112,6 +113,7 @@ prompts:
     deepLink: Telephone
     completeWhen: voicePinSet
     idempotencyKey: onboarding:tip-voice-pin
+    mention: "Tip: set a keypad PIN in Telephone, so you can unlock a call to me from any phone in a second."
     why: >-
       When you call Joshu from a number that it does not know, you unlock the call with your passphrase. A
       keypad PIN is faster and works in a loud place.
@@ -128,6 +130,7 @@ prompts:
     deepLink: Telephone
     completeWhen: ownerCalledBox
     idempotencyKey: onboarding:tip-first-phone-request
+    mention: "Tip: you can call me at the number in Telephone and ask for anything, like what is on your calendar tomorrow."
     why: >-
       You can call Joshu like an assistant: ask about your day, dictate a note, or start a longer task, such as
       a flight search. Joshu does the long work in the background and tells you the result.
@@ -147,6 +150,7 @@ prompts:
     deepLink: Welcome
     completeWhen: ownerEmailedBox
     idempotencyKey: onboarding:tip-email-a-request
+    mention: "Tip: you can email me a request or forward me a thread, and I will answer on the same thread."
     why: >-
       Joshu has its own email address. You can email a request to Joshu, or forward a thread with a short note,
       and Joshu does the work and answers on the same thread.

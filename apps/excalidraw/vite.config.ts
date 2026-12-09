@@ -17,6 +17,11 @@ export default defineConfig({
     outDir: "../../dist/excalidraw",
     emptyOutDir: true,
     rollupOptions: {
+      // Two pages: jWhiteboard, and the whiteboard view that the Joshu API serves at /whiteboard.
+      input: {
+        index: path.resolve(appRoot, "index.html"),
+        view: path.resolve(appRoot, "view.html"),
+      },
       output: {
         manualChunks(id) {
           if (id.includes("@excalidraw/mermaid-to-excalidraw")) {

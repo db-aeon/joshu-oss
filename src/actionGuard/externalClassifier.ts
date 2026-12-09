@@ -1,6 +1,6 @@
 import { day0ChatCompletion } from "../day0/llm.js";
 import { resolveActionExposure } from "./classify.js";
-import { JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
+import { JOSHU_CLASSIFIER_MAX_TOKENS, JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
 
 export type ExternalActionClassification = {
   needsApproval: boolean;
@@ -58,7 +58,7 @@ export async function classifyExternalAction(
       ],
       {
         json: true,
-        maxTokens: 128,
+        maxTokens: JOSHU_CLASSIFIER_MAX_TOKENS,
         model: resolveClassifierModel(),
         traceName: "action-guard-classifier",
         generationName: "classify-external-action",

@@ -240,7 +240,7 @@ in edit mode. See [`excalidraw-markdown-wysiwyg.md`](excalidraw-markdown-wysiwyg
 
 - Toolbar **Open Markdown** + Import still accepts `.md` onto the canvas (import only — no save-back)
 - Drag-and-drop `.md` onto the canvas
-- Double-click `.md` in ArozOS Files → **jNotes** (Milkdown), not jWhiteboard
+- Double-click `.md` in ArozOS Files → **Office** (the default app of `.md` since change office-editor), not jWhiteboard; jNotes (Milkdown) stays under Open with
 - `joshu://` links to `.md` open **jNotes**
 
 See [`jnotes-arozos-app.md`](jnotes-arozos-app.md).

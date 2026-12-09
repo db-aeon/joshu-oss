@@ -31,6 +31,20 @@ export function joshuStateDir(projectRoot = process.cwd()): string {
   return explicit ? path.resolve(explicit) : legacyJoshuStateDir(projectRoot);
 }
 
+/**
+ * The message of a failed Hermes upgrade backup, or null. `vps-start.sh` writes the marker file
+ * when the Hermes upgrade backup fails; the Joshu API then does not start the Hermes gateway, and
+ * the health report names the failure (spec hermes-pin, change hermes-v0234-upgrade).
+ */
+export function hermesUpgradeBackupFailure(projectRoot = process.cwd()): string | null {
+  try {
+    const text = fs.readFileSync(path.join(joshuStateDir(projectRoot), "hermes-upgrade-backup-failed"), "utf8").trim();
+    return text || "Hermes upgrade backup failed";
+  } catch {
+    return null;
+  }
+}
+
 function isEmptyDir(p: string): boolean {
   try {
     return fs.statSync(p).isDirectory() && fs.readdirSync(p).length === 0;

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Read-only audit of runtime drift on fleet boxes (change image-owned-box-runtime).
-# For each box it prints what runs from the host instead of from the release images:
-# host mounts into the stack container, the host checkout, credentials in git remote
-# URLs (yes or no, never the value), hotfix overlay files, the host bundle version,
-# the compose project and volumes, and the instance agent image. It changes nothing.
+# Each box runs in single-container mode on an Agent37 sandbox, so the code of a box must be
+# the code of its release image. For each box the script prints:
+#   - the release pins in instance.env, the image that the sandbox runs, and the release of dist/;
+#   - code files under /opt/joshu and /opt/hermes-agent that changed more than 15 minutes after the
+#     sandbox started (the start script patches Hermes in the first minutes). Such a file is a hot
+#     patch by hand, and the next release update of the box removes it.
+# It changes nothing. It runs its commands through the sandbox exec API (scripts/box-exec.mjs).
 #
 # Usage: bash scripts/audit-box-runtime-drift.sh [slug ...]
 #   Default slugs: the live boxes from scripts/fleet-boxes.mjs (control plane, or JOSHU_FLEET_SLUGS).
+# Needs: AGENT37_API_KEY or ~/.config/agent37/key.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,47 +23,28 @@ fi
 
 read -r -d '' REMOTE <<'REMOTE' || true
 set -u
-I=/opt/joshu
-CID="$(docker ps -q --filter label=com.docker.compose.project=deploy --filter label=com.docker.compose.service=joshu-stack | head -1)"
-echo "release:        $(sed -n 's/^JOSHU_RELEASE_VERSION=//p' /etc/joshu/instance.env 2>/dev/null | tail -1)"
-echo "host bundle:    $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$I/deploy/.host-bundle.json" 2>/dev/null || true)"
-if [ -d "$I/.git" ]; then
-  echo "host checkout:  yes ($(git -C "$I" log -1 --format='%h %cs' 2>/dev/null), $(git -C "$I" status --porcelain 2>/dev/null | wc -l | tr -d ' ') changed files)"
-  if grep -Eq '^[[:space:]]*url = [a-z+]+://[^/@[:space:]]+@' "$I/.git/config" 2>/dev/null; then
-    echo "credentials in git remote URL: YES"
-  else
-    echo "credentials in git remote URL: no"
-  fi
+env_value() { sed -n "s/^$1=//p" /etc/joshu/instance.env 2>/dev/null | tail -1; }
+echo "release pin:    $(env_value JOSHU_RELEASE_VERSION)"
+echo "image pin:      $(env_value JOSHU_IMAGE_REF)"
+echo "sandbox image:  ${AGENT37_RUNTIME_IMAGE_REF:-unknown}"
+echo "dist release:   $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' /opt/joshu/dist/.release-provenance.json 2>/dev/null | head -1)"
+up="$(cut -d. -f1 /proc/uptime)"
+now="$(date +%s)"
+echo "sandbox start:  $(date -u -d "@$((now - up))" +%Y-%m-%dT%H:%M:%SZ)"
+changed="$(find /opt/joshu /opt/hermes-agent -xdev -type f -newermt "@$((now - up + 900))" \
+  ! -name '*.pyc' ! -path '*/__pycache__/*' ! -path '*/node_modules/*' ! -path '/opt/hermes-agent/venv/*' 2>/dev/null)"
+if [ -n "${changed}" ]; then
+  echo "code files changed after the start ($(printf '%s\n' "${changed}" | wc -l | tr -d ' ')):"
+  printf '%s\n' "${changed}" | head -20 | while read -r file; do
+    echo "  ${file} ($(date -u -r "${file}" +%Y-%m-%dT%H:%M:%SZ))"
+  done
 else
-  echo "host checkout:  no"
-fi
-for r in /opt/joshu-checkout-retired-*; do
-  [ -d "$r" ] || continue
-  if grep -Eq '^[[:space:]]*url = [a-z+]+://[^/@[:space:]]+@' "$r/.git/config" 2>/dev/null; then c=YES; else c=no; fi
-  echo "retired checkout: $r (credentials in git remote URL: $c)"
-done
-echo "hotfix overlay files:"
-find "$I/hotfix/scripts" -mindepth 1 -type f ! -name .gitkeep 2>/dev/null | sed "s|^$I/hotfix/scripts/|  |" | head -20
-if [ -n "$CID" ]; then
-  echo "stack bind mounts at or below /opt/joshu (only the hotfix overlay is expected):"
-  docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}{{end}}' "$CID" \
-    | grep -E -- '-> /opt/joshu(/|$)' | sed 's/^/  /'
-  echo "stack volumes:  $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$CID")"
-  echo "stack image:    $(docker inspect -f '{{.Config.Image}}' "$CID")"
-else
-  echo "stack container: NOT FOUND"
-fi
-echo "compose files:  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$CID" 2>/dev/null)"
-AID="$(docker ps -q --filter label=com.docker.compose.project=deploy --filter label=com.docker.compose.service=instance-agent | head -1)"
-if [ -n "$AID" ]; then
-  echo "agent image:    $(docker inspect -f '{{.Config.Image}} {{json .Config.Cmd}}' "$AID")"
-else
-  echo "agent:          not running"
+  echo "code files changed after the start: none"
 fi
 REMOTE
 
 for slug in "${SLUGS[@]}"; do
   echo "== ${slug}"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "root@${slug}.box.joshu.me" "bash -s" <<<"${REMOTE}" 2>&1 | sed 's/^/  /' \
-    || echo "  SSH failed"
+  node "${ROOT_DIR}/scripts/box-exec.mjs" "${slug}" "${REMOTE}" 2>&1 | sed 's/^/  /' \
+    || echo "  box-exec failed"
 done

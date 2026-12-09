@@ -260,3 +260,11 @@
 .jchat-empty-with-avatar .jchat-empty {
   margin: 0;
 }
+
+/* A phone shows one app at a time and has jChat in the phone dock, so the bubble does not
+   cover the app on a phone (change mobile-view, design D8). */
+@media (max-width: 560px) and (pointer: coarse) {
+  .jchat-bubble-dock {
+    display: none;
+  }
+}

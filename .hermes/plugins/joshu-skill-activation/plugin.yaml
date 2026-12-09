@@ -1,0 +1,5 @@
+name: joshu-skill-activation
+version: 1.0.0
+description: A skill that the companion loads itself gets the activation note that Hermes gives a skill the user invokes by name, so the companion keeps the stops of the skill, for example the outline approval of skill technical-writing. Cron jobs get no note, because no one can answer them.
+author: Joshu
+kind: standalone

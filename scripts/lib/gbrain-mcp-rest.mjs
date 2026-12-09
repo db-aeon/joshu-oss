@@ -6,6 +6,10 @@ import { isReadOnlyGbrainTool } from "./gbrain-mcp-readonly.mjs";
 import { parseTotalPagesFromSourcesPayload } from "./gbrain-index-health.mjs";
 
 /**
+ * The body of a gbrain MCP tool result as text. gbrain 0.60+ puts the body in
+ * `content[0]` and adds gbrain notices, evidence blocks, and tails as later text
+ * blocks (for example "[gbrain notice empty_retrieval kind=info]"), so only the
+ * first block is read and JSON bodies stay parseable.
  * @param {unknown} result
  * @returns {string}
  */
@@ -13,15 +17,9 @@ export function extractMcpToolText(result) {
   if (!result || typeof result !== "object") return String(result ?? "");
   const content = /** @type {{ content?: unknown }} */ (result).content;
   if (!Array.isArray(content)) return JSON.stringify(result);
-  return content
-    .map((item) => {
-      if (!item || typeof item !== "object") return "";
-      const row = /** @type {{ type?: string; text?: string }} */ (item);
-      return row.type === "text" && typeof row.text === "string" ? row.text : JSON.stringify(item);
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
+  const first = /** @type {{ type?: string; text?: string } | undefined} */ (content[0]);
+  if (!first || typeof first !== "object") return "";
+  return (first.type === "text" && typeof first.text === "string" ? first.text : JSON.stringify(first)).trim();
 }
 
 /**

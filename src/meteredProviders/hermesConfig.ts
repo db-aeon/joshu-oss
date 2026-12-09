@@ -90,6 +90,10 @@ export const MEDIA_PLUGIN = "joshu-media";
 /** Name of the image provider and of the video provider of plugin `joshu-media`. */
 export const MEDIA_BACKEND = "joshu";
 const MEDIA_SECTIONS = ["image_gen", "video_gen"] as const;
+/** Toolset of the tool `media_make` of plugin `joshu-media` (change media-studio-board, D8). */
+export const MEDIA_TOOLSET = "joshu-media";
+/** jChat, the voice brain, and text messages reach Hermes on this platform. */
+const MEDIA_TOOLSET_PLATFORM = "api_server";
 
 /** True when the toolset of the content router is active, so the media backend can be on. */
 export function routerToolsetActive(activeToolsets: ReadonlySet<string>): boolean {
@@ -100,9 +104,12 @@ export function routerToolsetActive(activeToolsets: ReadonlySet<string>): boolea
 /**
  * Turn the media backend `joshu` on or off with the toolset of the content router. On: plugin
  * `joshu-media` in `plugins.enabled`, `image_gen.provider` and `video_gen.provider` set to `joshu`,
- * and toolsets `image_gen` and `video_gen` in `toolsets`. Off: the plugin leaves `plugins.enabled`,
- * and a provider `joshu` leaves the two sections, so Hermes has no media tools of provider `joshu`.
- * A media provider that the owner chose is not changed. Changes `config` and `toolsets` in place.
+ * and toolsets `image_gen`, `video_gen`, and `joshu-media` in `toolsets`. Toolset `joshu-media`,
+ * which has the tool `media_make`, is also in `platform_toolsets.api_server`, because a platform
+ * list replaces the global list. Off: the plugin leaves `plugins.enabled`, toolset `joshu-media`
+ * leaves both lists, and a provider `joshu` leaves the two sections, so Hermes has no media tools
+ * of provider `joshu` and no tool `media_make`. A media provider that the owner chose is not
+ * changed. Changes `config` and `toolsets` in place.
  */
 export function syncMediaBackend(
   config: Record<string, unknown>,
@@ -139,6 +146,29 @@ export function syncMediaBackend(
       config[name] = rest;
       changed = true;
     }
+  }
+  // The toolset of tool `media_make`: in the global list (Kanban workers) and in the list of the
+  // interactive platform.
+  const at = toolsets.indexOf(MEDIA_TOOLSET);
+  if (routerActive && at < 0) {
+    toolsets.push(MEDIA_TOOLSET);
+    changed = true;
+  } else if (!routerActive && at >= 0) {
+    toolsets.splice(at, 1);
+    changed = true;
+  }
+  const platformToolsets = asRecord(config.platform_toolsets);
+  const listed = Array.isArray(platformToolsets[MEDIA_TOOLSET_PLATFORM])
+    ? (platformToolsets[MEDIA_TOOLSET_PLATFORM] as unknown[]).filter((v): v is string => typeof v === "string")
+    : [];
+  const wanted = routerActive
+    ? listed.includes(MEDIA_TOOLSET)
+      ? listed
+      : [...(listed.length > 0 ? listed : ["hermes-api-server"]), MEDIA_TOOLSET]
+    : listed.filter((name) => name !== MEDIA_TOOLSET);
+  if (wanted.length !== listed.length) {
+    config.platform_toolsets = { ...platformToolsets, [MEDIA_TOOLSET_PLATFORM]: wanted };
+    changed = true;
   }
   return { changed, pluginsChanged };
 }

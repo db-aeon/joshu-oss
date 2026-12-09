@@ -32,7 +32,7 @@ STEP_SPEC.loader.exec_module(STEP)
 
 
 def check_step_limit() -> None:
-    """Spec realtime-goal-worker-runs: step-limit warning and step-limit note."""
+    """Spec realtime-goal-worker-runs: step-limit note (the warning went in change hermes-v0234-upgrade)."""
     import sys
     import types
 
@@ -58,43 +58,12 @@ def check_step_limit() -> None:
     saved_env = {k: os.environ.get(k) for k in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_RUN_ID")}
 
     def worker(board: str | None, run_id: str = "7") -> None:
-        STEP._state["steps"] = 0
         for key in saved_env:
             os.environ.pop(key, None)
         if board:
             os.environ.update({"HERMES_KANBAN_TASK": "t_4bab6c61", "HERMES_KANBAN_BOARD": board, "HERMES_KANBAN_RUN_ID": run_id})
 
     try:
-        # Warning at step 75 of 90 says 15 steps are left; the tool result text before it stays.
-        worker("realtime-goals")
-        STEP.pre_api_request(api_call_count=20)
-        assert STEP.transform_tool_result(result="page text") is None
-        STEP.pre_api_request(api_call_count=75)
-        warned = STEP.transform_tool_result(result="page text")
-        assert warned.startswith("page text\n\n[Joshu step-limit warning] 15 steps are left")
-        assert "kanban_block" in warned and "kanban_complete" in warned
-        STEP.pre_api_request(api_call_count=89)
-        assert "1 step is left" in STEP.transform_tool_result(result="x")
-        # A lower count (a retried request) never moves the counter back.
-        STEP.pre_api_request(api_call_count=3)
-        assert STEP.transform_tool_result(result="x") is not None
-        # A smaller step limit from agent.max_turns.
-        config.load_config = lambda: {"agent": {"max_turns": 30}}
-        worker("realtime-goals")
-        STEP.pre_api_request(api_call_count=15)
-        assert "15 steps are left" in STEP.transform_tool_result(result="x")
-        config.load_config = lambda: {}
-        assert STEP.step_limit() == 90
-        config.load_config = lambda: {"agent": {"max_turns": 90}}
-
-        # Other boards and sessions that are not workers get no warning.
-        worker("ea-mail-ingress")
-        STEP.pre_api_request(api_call_count=85)
-        assert STEP.transform_tool_result(result="x") is None
-        worker(None)
-        STEP.pre_api_request(api_call_count=85)
-        assert STEP.transform_tool_result(result="x") is None
-
         # Step-limit note for a run that Hermes ended at the step limit.
         error = "Iteration budget exhausted (90/90) — task could not complete within the allowed iterations"
         runs[7] = SimpleNamespace(outcome="timed_out", error=error)
@@ -144,7 +113,7 @@ def check_step_limit() -> None:
 
         ctx = Ctx()
         STEP.register(ctx)
-        assert ctx.hooks == ["pre_api_request", "transform_tool_result", "post_llm_call"]
+        assert ctx.hooks == ["post_llm_call"]
     finally:
         for name, module in saved.items():
             if module is None:
@@ -161,10 +130,10 @@ def check_step_limit() -> None:
 def check_cron_guard() -> None:
     """Spec owner-reminders: Hermes cronjob calls with an undeliverable target are blocked."""
 
-    def call(platform: str, args: dict):
+    def call(platform: str, args: dict, tool_name: str = "cronjob_manage"):
         os.environ["HERMES_SESSION_PLATFORM"] = platform
         try:
-            return GUARD.pre_tool_call(tool_name="cronjob", args=args)
+            return GUARD.pre_tool_call(tool_name=tool_name, args=args)
         finally:
             del os.environ["HERMES_SESSION_PLATFORM"]
 
@@ -173,6 +142,8 @@ def check_cron_guard() -> None:
     assert blocked["action"] == "block"
     assert "owner_reminder_create" in blocked["message"]
     assert call("api_server", {"action": "create", "deliver": "origin"})["action"] == "block"
+    # The old tool name of Hermes before v0.23 (change hermes-v0234-upgrade).
+    assert call("api_server", {"action": "create"}, tool_name="cronjob")["action"] == "block"
     # Platforms that the Hermes gateway does not run on a box.
     assert call("telegram", {"action": "create", "deliver": "sms:+15551234567"})["action"] == "block"
     assert call("", {"action": "create", "deliver": "email:owner@example.com"})["action"] == "block"
@@ -190,6 +161,7 @@ def check_cron_guard() -> None:
     assert GUARD.pre_tool_call(tool_name="terminal", args={"action": "create"}) is None
     # Same examples as scanCronFailures in scripts/test-instance-failures.mjs.
     assert GUARD.undeliverable_reason("origin", "api_server")
+    assert GUARD.undeliverable_reason("origin", "local")  # jChat on the gateway socket
     assert GUARD.undeliverable_reason("sms:+15551234567", "")
     assert GUARD.undeliverable_reason("local", "api_server") is None
     assert GUARD.undeliverable_reason("telegram", "telegram") is None

@@ -33,30 +33,67 @@ export type ReportPageInput = {
 };
 
 
+/** One line of the "Sources searched" list: a state and the sources that have it. */
+export type SourceGroup = {
+  /** The state for the owner, for example "Could not be read". */
+  heading: string;
+  /** The usage wallet is empty, so the line links to the usage billing page. */
+  wallet: boolean;
+  /** The sources did not return items. */
+  failed: boolean;
+  labels: string[];
+};
+
+const SOURCE_GROUPS = [
+  { heading: "Returned items", wallet: false, failed: false },
+  { heading: "Returned no items", wallet: false, failed: false },
+  { heading: "Could not be read", wallet: false, failed: true },
+  { heading: "Could not be reached", wallet: false, failed: true },
+  { heading: "Could not be reached because the usage wallet is empty", wallet: true, failed: true },
+  { heading: "Could not be reached because the social sources need a router API key in Connectors", wallet: false, failed: true },
+] as const;
+
+function groupIndex(s: SourceState): number {
+  if (s.state === "returned items") return 0;
+  if (s.state === "returned no items") return 1;
+  if (s.engineStatus === COULD_NOT_BE_READ) return 2;
+  if (s.engineStatus === USAGE_WALLET_EMPTY) return 4;
+  if (s.engineStatus === "no router API key") return 5;
+  return 3;
+}
+
 /**
- * The "Sources searched" list at the end of a Research report and of a report update. A source
- * that the content router refused because the usage wallet is empty links to the usage billing
- * page. A social source of a self-hosted box without a router API key says that it needs one
- * (change content-router, spec `content-goals`).
+ * The sources of a Research report or a report update, grouped by state, in a fixed order, with
+ * no empty group (issue #248). Each group is one line of the "Sources searched" list, so the
+ * reader sees which state belongs to which source. A source that the content router refused
+ * because the usage wallet is empty, and a social source of a self-hosted box without a router
+ * API key, each get their own group that says why (change content-router, spec `content-goals`).
+ */
+export function sourceGroups(sources: readonly SourceState[]): SourceGroup[] {
+  const labels = SOURCE_GROUPS.map(() => new Set<string>());
+  for (const s of sources) labels[groupIndex(s)]!.add(s.label);
+  return SOURCE_GROUPS.map((g, i) => ({ ...g, labels: [...labels[i]!] })).filter((g) => g.labels.length > 0);
+}
+
+/**
+ * The "Sources searched" list at the end of a Research report and of a report update, one line
+ * for each group of `sourceGroups`. The line of an empty usage wallet links to the usage billing
+ * page. An empty string when the report has no source.
  */
 export function sourceListHtml(sources: readonly SourceState[]): string {
-  return sources
-    .map((s) => {
-      if (s.state !== "could not be reached") {
-        return `${escapeHtml(s.label)}${s.state === "returned no items" ? ": returned no items" : ""}`;
-      }
-      if (s.engineStatus === USAGE_WALLET_EMPTY) {
-        return `<span class="down">${escapeHtml(s.label)}: could not be reached, the usage wallet is empty (<a href="${escapeHtml(controlPlaneUsageDashboardUrl())}">add money</a>)</span>`;
-      }
-      if (s.engineStatus === "no router API key") {
-        return `<span class="down">${escapeHtml(s.label)}: could not be reached, the social sources need a router API key in Connectors</span>`;
-      }
-      if (s.engineStatus === COULD_NOT_BE_READ) {
-        return `<span class="down">${escapeHtml(s.label)}: could not be read</span>`;
-      }
-      return `<span class="down">${escapeHtml(s.label)}: could not be reached</span>`;
+  return sourceGroups(sources)
+    .map((g) => {
+      const link = g.wallet ? ` (<a href="${escapeHtml(controlPlaneUsageDashboardUrl())}">add money</a>)` : "";
+      return `<div${g.failed ? ' class="down"' : ""}>${escapeHtml(g.heading)}${link}: ${g.labels.map(escapeHtml).join(", ")}</div>`;
     })
-    .join(", ");
+    .join("");
+}
+
+/** The "Sources searched" list as text lines, for `update.md`. */
+export function sourceListText(sources: readonly SourceState[]): string[] {
+  const groups = sourceGroups(sources);
+  if (!groups.length) return ["Sources searched: none."];
+  return ["Sources searched:", ...groups.map((g) => `- ${g.heading}: ${g.labels.join(", ")}`)];
 }
 
 export function longDay(day: string): string {

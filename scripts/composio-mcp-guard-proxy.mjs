@@ -181,7 +181,9 @@ async function actionGuardAwait(actionId, summary) {
     json = { raw: text };
   }
   if (!res.ok) {
-    throw new Error(json.error || json.raw || `action guard HTTP ${res.status}`);
+    // The message tells the companion why the call did not run, for example no owner SMS on a self-hosted box.
+    const reason = [json.error, json.message].filter((part) => typeof part === "string" && part).join(" | ");
+    throw new Error(reason || json.raw || `action guard HTTP ${res.status}`);
   }
   return json;
 }
@@ -312,7 +314,7 @@ async function createMcpServer() {
       const actionId = `composio:${call.toolName}`;
       const summary = buildComposioToolSummary(call.toolName, call.args);
       const guard = await actionGuardAwait(actionId, summary);
-      if (guard.decision === "denied" || guard.decision === "timeout") {
+      if (guard.decision === "denied" || guard.decision === "timeout" || guard.decision === "cancelled") {
         return formatToolResult(stubComposioCallResponse(name, args));
       }
     }

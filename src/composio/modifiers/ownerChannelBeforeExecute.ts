@@ -1,6 +1,7 @@
 import { composioCallBlockReason } from "../../mcpToolPolicy.js";
 import { isActionGuarded, loadActionGuardPolicy } from "../../actionGuard/policy.js";
 import { awaitOwnerApproval, buildComposioToolSummary } from "../../actionGuard/gate.js";
+import { blocksWrite } from "../../actionGuard/pending.js";
 
 const OWNER_CHANNEL_DENIED_PREFIX = "Owner denied or timed out";
 
@@ -60,7 +61,7 @@ export function createOwnerChannelBeforeExecute(projectRoot = process.cwd()) {
       projectRoot,
     );
 
-    if (result.decision === "denied" || result.decision === "timeout") {
+    if (blocksWrite(result.decision)) {
       throw new OwnerChannelDeniedError(toolSlug);
     }
     if (result.decision === "unavailable") {

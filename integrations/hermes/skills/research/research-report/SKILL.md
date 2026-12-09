@@ -54,7 +54,7 @@ The result has:
 
 ## 4. Answer in the same conversation
 
-- **Email** (worker of `ea-owner-reply`): reply on the thread with `nylas_send_message`. The body is `emailBody` as it is, then one line that the full report is attached. `attachments` is `[pdfDesktopPath]`. Then `kanban_complete`.
+- **Email** (worker of `ea-owner-reply`): reply on the thread with `nylas_send_message`. The body is `emailBody` as it is, then one line that the full report is attached. `attachments` is `[pdfDesktopPath]`. When `nylas_send_message` fails because the attachments are too large, send the reply again with no attachments, and put the `reportLink` alone on the last line in place of the line about the attachment. Then `kanban_complete`.
 - **Text message, phone call, Slack, Telegram** (worker of `realtime-goal`): complete the task with the summary, a blank line, and the `reportLink` alone on the last line. Joshu sends that text to the owner. In Slack and Telegram, Joshu uploads the PDF with it. After a phone call, Joshu delivers it like any phone result: a callback that speaks the summary and texts the link, or a text message.
 - **jChat**: answer with the summary and the `reportLink` as a Markdown link named "Open the report". Then call `desktop_open` with `kind: "file"` and `target: pdfFilesPath`.
 
@@ -110,7 +110,7 @@ Changes, pauses, and deletes:
 
 When the owner asks for the full update ("send me the full update"), call `research_update_pdf` with `update`: the `lastUpdateId` of the recurring report from `research_recurring_list`, or the `updateId` of a report update from `research_update_make`. When the owner replies to the email of a report update, the recurring report is the one named in the subject ("<name>: <date>"). An email report update already has the full update attached as a PDF, so the owner asks for it mostly on the other channels or for an earlier report update. When the owner asks anyway, send it again.
 
-- **Email**: reply on the thread with `nylas_send_message`, one sentence in the body, and `attachments: [pdfDesktopPath]`.
+- **Email**: reply on the thread with `nylas_send_message`, one sentence in the body, and `attachments: [pdfDesktopPath]`. When the send fails because the attachments are too large, send it again with the `reportLink` alone on the last line and no attachments.
 - **Text message, Slack, Telegram**: one sentence and the `reportLink` alone on the last line.
 - **jChat**: the `reportLink` as a Markdown link named "Open the full update", then `desktop_open` with `kind: "file"` and `target: pdfFilesPath`.
 

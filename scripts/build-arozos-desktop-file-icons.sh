@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Build Joshu Tango icons for ArozOS desktop + module shortcuts.
+# Build the Tango icons of the ArozOS desktop: the file type icons and the app icons.
 #
-# Output:
-#   arozos/desktop-icons/  → web/img/desktop/  (file types, system_icon)
-#   arozos/icons/          → web/img/joshu/     (module + wallpaper folders)
+# Input (both in the repository, 256 x 256 pixels):
+#   arozos/tango-icons/        the Tango library (scripts/build-arozos-tango-icon-library.sh imports it)
+#   arozos/tango-icons-joshu/  Joshu icons in the Tango style that Tango lacks (the PDF icon)
 #
-# Usage:
-#   TANGO_ICONS_ZIP=~/Downloads/tango-icons-for-windows-main.zip \
-#     bash scripts/build-arozos-desktop-file-icons.sh
+# Output (the theme script copies both folders to the box at each start):
+#   arozos/desktop-icons/  -> web/img/desktop/  (file types, system_icon)
+#   arozos/icons/          -> web/img/joshu/     (app icons and wallpaper folders)
+#
+# Usage: bash scripts/build-arozos-desktop-file-icons.sh   (needs ffmpeg)
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ZIP="${TANGO_ICONS_ZIP:-${HOME}/Downloads/tango-icons-for-windows-main.zip}"
-CACHE="/tmp/tango-icons"
-TANGO="${CACHE}/tango-icons-for-windows-main/256x256"
+TANGO="${ROOT_DIR}/arozos/tango-icons"
+TANGO_JOSHU="${ROOT_DIR}/arozos/tango-icons-joshu"
 OUT="${ROOT_DIR}/arozos/desktop-icons"
 JOSHU_ICONS="${ROOT_DIR}/arozos/icons"
 CANVAS=128
@@ -24,19 +25,21 @@ SMALL_GLYPH=52
 DESKTOP_CANVAS=800
 DESKTOP_GLYPH=480
 
-if [[ ! -d "${TANGO}" ]]; then
-  mkdir -p "${CACHE}"
-  unzip -q -o "${ZIP}" -d "${CACHE}"
-fi
-
-# Full 256px library (used + unused) — arozos/tango-icons/
-bash "$(dirname "${BASH_SOURCE[0]}")/build-arozos-tango-icon-library.sh"
+# Path of a source icon: the Joshu icon when one exists, else the Tango icon.
+tango_src() {
+  if [[ -f "${TANGO_JOSHU}/$1" ]]; then
+    echo "${TANGO_JOSHU}/$1"
+  else
+    echo "${TANGO}/$1"
+  fi
+}
 
 copy_icon() {
   local rel_dest="$1"
   local rel_src="$2"
   local dest="${OUT}/${rel_dest}"
-  local src="${TANGO}/${rel_src}"
+  local src
+  src="$(tango_src "${rel_src}")"
   if [[ ! -f "${src}" ]]; then
     echo "[build-arozos-desktop-file-icons] missing source: ${rel_src}" >&2
     return 1
@@ -52,7 +55,8 @@ copy_icon_small() {
   local rel_dest="$1"
   local rel_src="$2"
   local dest="${OUT}/${rel_dest}"
-  local src="${TANGO}/${rel_src}"
+  local src
+  src="$(tango_src "${rel_src}")"
   if [[ ! -f "${src}" ]]; then
     echo "[build-arozos-desktop-file-icons] missing source: ${rel_src}" >&2
     return 1
@@ -67,7 +71,8 @@ copy_icon_small() {
 copy_joshu_module_icon() {
   local name="$1"
   local rel_src="$2"
-  local src="${TANGO}/${rel_src}"
+  local src
+  src="$(tango_src "${rel_src}")"
   local dest="${JOSHU_ICONS}/${name}"
   if [[ ! -f "${src}" ]]; then
     echo "[build-arozos-desktop-file-icons] missing source: ${rel_src}" >&2
@@ -89,9 +94,9 @@ copy_icon "${FILE_ICON}/folder-shortcut.png" "emblems/emblem-symbolic-link.png"
 copy_icon "${FILE_ICON}/shared square.png" "places/network-workgroup.png"
 
 copy_icon "${FILE_ICON}/file outline.png" "mimetypes/text-x-generic.png"
-copy_icon "${FILE_ICON}/file text outline.png" "mimetypes/x-office-document.png"
-copy_icon "${FILE_ICON}/file word outline.png" "mimetypes/x-office-document-template.png"
-copy_icon "${FILE_ICON}/file pdf outline.png" "mimetypes/application-certificate.png"
+copy_icon "${FILE_ICON}/file text outline.png" "mimetypes/text-x-generic.png"
+copy_icon "${FILE_ICON}/file word outline.png" "mimetypes/x-office-document.png"
+copy_icon "${FILE_ICON}/file pdf outline.png" "mimetypes/application-pdf.png"
 copy_icon "${FILE_ICON}/file excel outline.png" "mimetypes/x-office-spreadsheet.png"
 copy_icon "${FILE_ICON}/file powerpoint outline.png" "mimetypes/x-office-presentation.png"
 copy_icon "${FILE_ICON}/file image outline.png" "mimetypes/image-x-generic.png"
@@ -120,7 +125,8 @@ copy_joshu_module_icon "research.png" "apps/internet-news-reader.png"
 copy_joshu_module_icon "chat.png" "apps/internet-group-chat.png"
 copy_joshu_module_icon "whiteboard.png" "mimetypes/x-office-drawing.png"
 copy_joshu_module_icon "notes.png" "apps/accessories-text-editor.png"
-copy_joshu_module_icon "movie.png" "mimetypes/video-x-generic.png"
+copy_joshu_module_icon "terminal.png" "apps/utilities-terminal.png"
+copy_joshu_module_icon "office.png" "categories/applications-office.png"
 copy_joshu_module_icon "mail.png" "apps/internet-mail.png"
 copy_joshu_module_icon "file-manager.png" "apps/system-file-manager.png"
 copy_joshu_module_icon "system-setting.png" "categories/preferences-system.png"

@@ -19,6 +19,7 @@ import {
 } from "../packages/instance-agent/src/agentReplace.js";
 import { configHasGhcrAuth, useWritableDockerConfig } from "../packages/instance-agent/src/registryAuth.js";
 import { releaseEnvUpdates } from "../packages/instance-agent/src/releaseEnv.js";
+import { postUpdateHealth, waitUntilReady } from "../packages/instance-agent/src/healthWait.js";
 import { finishReleaseUpdate } from "../packages/instance-agent/src/releaseFinish.js";
 import { evaluateRuntimeDrift } from "../packages/instance-agent/src/runtimeDrift.js";
 import {
@@ -315,6 +316,67 @@ function fakeReplaceDeps({ states, runFails = false }) {
     // A Compose box runs every command as before.
     assert.doesNotThrow(() => assertCommandSupported(type, {}), type);
   }
+}
+
+// The health rule after an update, a rollback, or a restart (change box-update-fixes).
+{
+  const up = { reachable: true, releaseVersion: "0.1.68", components: { hermes: { ok: true }, camofox: { ok: true }, connectorsMcp: { ok: true } } };
+  assert.deepEqual(postUpdateHealth(up, "0.1.68", false), { ready: true, hermesWarming: false });
+  // A health route that does not answer is never ready. The agent fills in its own release for
+  // a missing reply, so the release matches and no component reports a failure.
+  const down = { reachable: false, releaseVersion: "0.1.68", components: {} };
+  const waiting = postUpdateHealth(down, "0.1.68", true);
+  assert.equal(waiting.ready, false);
+  assert.match(waiting.waitingFor, /health route/);
+  // The other rules stay as they were.
+  assert.match(postUpdateHealth({ ...up, releaseVersion: "0.1.65" }, "0.1.68", false).waitingFor, /releaseVersion \(got 0\.1\.65, expected 0\.1\.68\)/);
+  assert.equal(postUpdateHealth({ ...up, releaseVersion: "0.1.65", components: { dist: { ok: true, version: "0.1.68" } } }, "0.1.68", false).ready, true);
+  assert.match(postUpdateHealth({ ...up, components: { dist: { ok: false, status: "stale", version: "0.1.65" } } }, "0.1.68", false).waitingFor, /dist provenance \(status=stale, version=0\.1\.65\)/);
+  const hermesDown = { ...up, components: { ...up.components, hermes: { ok: false } } };
+  assert.deepEqual(postUpdateHealth(hermesDown, "0.1.68", true), { ready: true, hermesWarming: true });
+  assert.match(postUpdateHealth(hermesDown, "0.1.68", false).waitingFor, /Hermes after grace period/);
+  assert.match(postUpdateHealth({ ...up, components: { ...up.components, camofox: { ok: false } } }, "0.1.68", false).waitingFor, /healthy stack/);
+  assert.match(postUpdateHealth({ ...up, components: { ...up.components, connectorsMcp: { ok: false } } }, "0.1.68", false).waitingFor, /healthy stack/);
+}
+
+// The wait loop: a box that is down for a while, and a box that does not come back.
+{
+  const up = { reachable: true, releaseVersion: "0.1.68", components: {} };
+  const down = { reachable: false, releaseVersion: "0.1.68", components: {} };
+  const wait = async (replies) => {
+    let clock = 0;
+    let poll = 0;
+    const logs = [];
+    const result = await waitUntilReady("0.1.68", 0, {
+      fetchHealth: async () => replies[Math.min(poll++, replies.length - 1)],
+      waitMs: 600_000,
+      pollMs: 5_000,
+      hermesGraceMs: 180_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      log: (message) => logs.push(message),
+    }).then(
+      () => "ready",
+      (err) => err.message,
+    );
+    return { result, logs, clock };
+  };
+  // Restart of a box: the health route does not answer for 150 seconds, then the box is up.
+  const restarted = await wait([...Array(30).fill(down), up]);
+  assert.equal(restarted.result, "ready");
+  assert.equal(restarted.clock, 150_000);
+  assert.equal(restarted.logs.filter((line) => line.includes("health route")).length, 30);
+  assert.equal(restarted.logs.at(-1), "post-update health OK");
+  // Box that does not come back: the wait throws, so the agent acknowledges the command as failed.
+  const lost = await wait([down]);
+  assert.equal(lost.result, "stack not healthy within 600s after update");
+  assert.ok(!lost.logs.some((line) => line.includes("OK")));
+  // A box whose Hermes still starts is accepted within the grace period, as before.
+  const warming = await wait([down, { ...up, components: { hermes: { ok: false } } }]);
+  assert.equal(warming.result, "ready");
+  assert.equal(warming.logs.at(-1), "post-update core OK; Hermes still warming (grace period)");
 }
 
 console.log("instance-agent-release: all tests passed");

@@ -34,7 +34,7 @@ import {
 } from "./config.js";
 import { reportCallbackOutcome } from "./joshu.js";
 import { pinEntryLocked, recordPinFailure, verifyPin } from "./pin.js";
-import { readGateSettings, samePhone, type GateSettings } from "./settings.js";
+import { readGateSettings, readOwnerChannelChoice, samePhone, type GateSettings } from "./settings.js";
 import { twimlResponse, type TwimlNode } from "./twiml.js";
 import { mintUnlockToken, type GateMode, type UnlockVia } from "./unlockToken.js";
 import { validateTwilioRequest } from "./twilioSignature.js";
@@ -281,9 +281,10 @@ async function wrongEntry(
 }
 
 function voicemailNotice(gateBaseUrl: string, pauseFirst: boolean): TwimlNode[] {
+  const clip = readOwnerChannelChoice() === "email" ? "voicemail_notice_email" : "voicemail_notice";
   return [
     ...(pauseFirst ? [{ verb: "Pause", attrs: { length: 1 } } as TwimlNode] : []),
-    speakClip("voicemail_notice", gateBaseUrl),
+    speakClip(clip, gateBaseUrl),
     { verb: "Hangup" },
   ];
 }

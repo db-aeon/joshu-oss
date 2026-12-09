@@ -7,7 +7,7 @@ import { isPureAckOrEmptyBody } from "../connectors/emailReplyQuotes.js";
 import type { MailCategory, MailDisposition } from "./mailTypes.js";
 import { normalizeProjectSlug } from "./mailTypes.js";
 import { parseEmailAddress } from "./schedulingTypes.js";
-import { JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
+import { JOSHU_CLASSIFIER_MAX_TOKENS, JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
 
 export type SchedulingClassification = {
   scheduling: boolean;
@@ -178,7 +178,7 @@ export async function classifyInboundMail(opts: {
       ],
       {
         json: true,
-        maxTokens: 256,
+        maxTokens: JOSHU_CLASSIFIER_MAX_TOKENS,
         model: resolveEaClassifierModel(),
         traceName: "ea-mail-classifier",
         generationName: "classify-inbound-mail",

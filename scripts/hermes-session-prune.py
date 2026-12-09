@@ -136,6 +136,15 @@ def _size(path: Path) -> int:
         return 0
 
 
+def vacuum(db_path: Path) -> None:
+    """Run VACUUM on state.db. Hermes v0.23 removed ``SessionDB.vacuum`` (change hermes-v0234-upgrade)."""
+    conn = sqlite3.connect(db_path, timeout=30)
+    try:
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 def _read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
@@ -211,7 +220,7 @@ def prune(db: Any, db_path: Path, hermes_home: Path, days: float, sources: list[
     if problem:
         result["vacuum_skipped"] = problem
         return
-    db.vacuum()
+    vacuum(db_path)
     db.set_meta("last_vacuum", str(now))
     db.set_meta(VACUUM_PENDING_KEY, "0")
     result["vacuumed"] = True

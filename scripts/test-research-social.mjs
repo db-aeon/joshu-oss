@@ -96,7 +96,7 @@ async function testFailures() {
   // No content router: each social source says why, and the box makes no call.
   const none = await searchSocial(GOALS, SEARCH, { client: null, unavailable: "no router API key", home: home() });
   assert.ok(none.sources.every((s) => s.state === "could not be reached" && s.engineStatus === "no router API key"));
-  assert.match(sourceListHtml(none.sources), /Reddit: could not be reached, the social sources need a router API key in Connectors/);
+  assert.match(sourceListHtml(none.sources), /^<div class="down">Could not be reached because the social sources need a router API key in Connectors: Reddit, /);
   assert.deepEqual(availableSocialSources({ client: null }), [], "no social source without the content router");
   assert.deepEqual(availableSocialSources({ client: fakeRouter().client, home: "/nonexistent" }), ["reddit", "youtube", "tiktok", "instagram", "x"]);
   console.log("ok failures give 'could not be reached' and never fail the caller");
@@ -120,9 +120,8 @@ async function testUsageWalletEmpty() {
   const html = sourceListHtml(sources);
   if (previous === undefined) delete process.env.CONTROL_PLANE_URL;
   else process.env.CONTROL_PLANE_URL = previous;
-  assert.match(html, /Reddit: could not be reached, the usage wallet is empty \(<a href="https:\/\/cp\.example\/joshu#usage-billing">add money<\/a>\)/);
-  assert.match(html, /TikTok: could not be reached, the usage wallet is empty/);
-  assert.doesNotMatch(html, /YouTube: could not be reached/);
+  assert.match(html, /Could not be reached because the usage wallet is empty \(<a href="https:\/\/cp\.example\/joshu#usage-billing">add money<\/a>\): (Reddit, TikTok|TikTok, Reddit)<\/div>/);
+  assert.match(html, /<div>Returned items: YouTube<\/div>/);
   console.log("ok HTTP 402: no retry, engine status usage wallet empty, source list links to usage billing");
 }
 

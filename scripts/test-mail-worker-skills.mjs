@@ -23,6 +23,7 @@ import { buildMailIngressTaskBody, handoffMailToTrackTask } from "../src/ea/mail
 import {
   EA_MAIL_INGRESS_SKILL,
   EA_MAIL_TRACK_SKILL,
+  EA_PROJECT_SPLIT_SKILL,
   MAIL_INGRESS_TASK_SKILLS,
   MAIL_TRACK_TASK_SKILLS,
 } from "../src/ea/mailTypes.js";
@@ -101,8 +102,23 @@ assert.ok(existsSync(path.join(skillsDir, "ea-mail-ingress/references/batch-inco
 assert.ok(track.length < 15_000, `ea-mail-track is ${track.length} characters`);
 assert.ok(track.length + ingress.length < 45_000, `ingress preload is ${track.length + ingress.length} characters`);
 
+// Spec project-files (change project-split-rule): the one-line rule of the Active threads
+// list, and a mail ingress worker does not split a project.
+assert.match(track, /\*\*Keep `about\.md` and `todo\.md` short\.\*\*/, "ea-mail-track has the one-line rule");
+assert.match(track, /has one line for each thread/, "ea-mail-track: one line for each thread");
+assert.match(track, /When a thread changes, edit its line/, "ea-mail-track: edit the line in place");
+assert.match(track, /When a thread closes, remove its line/, "ea-mail-track: remove the line of a closed thread");
+assert.match(track, /in `journal_YYYY-MM-DD\.md` only/, "ea-mail-track: details in the journal only");
+assert.match(ingress, /\*\*Do not split a project during mail ingress\.\*\*/, "ea-mail-ingress: no split during ingress");
+assert.match(ingress, /the proactive tick queues a split task/, "ea-mail-ingress points to the split task");
+assert.ok(!/add to Active threads list\)/.test(ingress), "ea-mail-ingress no longer only says add to Active threads");
+const split = readSkill(EA_PROJECT_SPLIT_SKILL);
+assert.match(split, new RegExp(`^name: ${EA_PROJECT_SPLIT_SKILL}$`, "m"));
+assert.match(split, /Do not touch open tracks/);
+assert.match(split, /Do not message the owner/);
+
 const enabled = readFileSync(path.join(root, "integrations/hermes/skills-enabled.yaml"), "utf8");
-for (const name of [EA_MAIL_INGRESS_SKILL, EA_MAIL_TRACK_SKILL]) {
+for (const name of [EA_MAIL_INGRESS_SKILL, EA_MAIL_TRACK_SKILL, EA_PROJECT_SPLIT_SKILL]) {
   assert.match(enabled, new RegExp(`^  - ${name}$`, "m"), `${name} is in skills-enabled.yaml`);
 }
 

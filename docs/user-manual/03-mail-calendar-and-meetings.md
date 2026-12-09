@@ -24,11 +24,13 @@ Your companion then checks your calendar and does one of these things:
 - sends the other person some times that work for you, and waits for the answer;
 - asks you, when it needs your decision (for example, to move another meeting).
 
-When approvals are on, your companion asks for your approval by text before it sends an email or a calendar invite to somebody outside. On a self-hosted box, approvals are off until you turn them on, and they need text messages through your Twilio number (see [Safety and approvals](07-safety-and-approvals.md)). Your companion also copies your work email, so you see each message.
+Before your companion sends an email or a calendar invite to somebody outside, it asks for your approval by text. Approvals need text messages through your Twilio number. Until you set them up, your companion does not send such an email or invite, and tells you why (see [Safety and approvals](07-safety-and-approvals.md)). Your companion also copies your work email, so you see each message.
 
 ## Ask your companion by email
 
-You can also email your companion directly with a request, for example "Please make a one-page summary of the Harbor contract." Your companion does the work and replies in the same thread, with a file attached when that helps. A reply of only "Thanks" or "OK" needs no answer, so your companion does not reply to it.
+> **Coming soon:** email to your companion as this section describes comes with the next release of Joshu.
+
+You can email your companion directly with a request, the same way you text it. See [Email](02-talking-to-your-companion.md#email).
 
 ## Your calendar
 

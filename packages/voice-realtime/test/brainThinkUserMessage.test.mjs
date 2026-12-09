@@ -47,3 +47,11 @@ describe("buildThinkUserMessage", () => {
     assert.ok(!msg.includes("User said:"));
   });
 });
+
+it("each phone think call gets its own Hermes session", async () => {
+  const { phoneThinkSessionId } = await import("../dist/brainThink.js");
+  const first = phoneThinkSessionId({ callSid: "CA123", jobId: "a1" });
+  const second = phoneThinkSessionId({ callSid: "CA123", jobId: "b2" });
+  assert.equal(first, "CA123:a1");
+  assert.notEqual(first, second);
+});

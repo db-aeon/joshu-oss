@@ -4,6 +4,7 @@
  *
  * Env: JOSHU_CONNECTORS_MCP_PORT (default 8795), JOSHU_PORT / PUBLIC_BASE_PATH for REST callbacks
  */
+import { handleOwnerProjectsTool, OWNER_PROJECTS_TOOL_NAMES, OWNER_PROJECTS_TOOLS } from "./lib/owner-projects-mcp.mjs";
 import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
@@ -18,7 +19,7 @@ import {
   defaultMcpToolPolicy,
   mcpToolPolicyFromApi,
 } from "./lib/mcp-tool-policy.mjs";
-import { TEAM_TOOLS, handleTeamTool, normalizeTeamToolName } from "./lib/team-mcp.mjs";
+import { handleTeamTool, normalizeTeamToolName, teamToolsFor } from "./lib/team-mcp.mjs";
 
 const PORT = Number.parseInt(process.env.JOSHU_CONNECTORS_MCP_PORT || "8795", 10);
 const HOST = process.env.JOSHU_CONNECTORS_MCP_HOST?.trim() || "127.0.0.1";
@@ -92,8 +93,12 @@ function joshuApiError(path, res, text) {
 }
 
 async function joshuPost(path, body) {
+  return joshuSend("POST", path, body);
+}
+
+async function joshuSend(method, path, body) {
   const res = await fetch(`${JOSHU_BASE}${path}`, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
@@ -198,7 +203,8 @@ function eventBodyFromArgs(args) {
 }
 
 /** Hermes exposes MCP tools as mcp_<server>_<tool>; some clients forward that verbatim. */
-const HERMES_TOOL_PREFIX = "mcp_joshu_connectors_";
+// Hermes names MCP tools mcp__<server>__<tool>. Older Hermes used mcp_<server>_<tool>.
+const HERMES_TOOL_PREFIXES = ["mcp__joshu_connectors__", "mcp_joshu_connectors_"];
 
 /**
  * @param {string | undefined} raw
@@ -207,10 +213,8 @@ const HERMES_TOOL_PREFIX = "mcp_joshu_connectors_";
 function normalizeToolName(raw) {
   const name = String(raw ?? "").trim();
   if (!name) return "";
-  if (name.startsWith(HERMES_TOOL_PREFIX)) {
-    return name.slice(HERMES_TOOL_PREFIX.length);
-  }
-  return name;
+  const prefix = HERMES_TOOL_PREFIXES.find((p) => name.startsWith(p));
+  return prefix ? name.slice(prefix.length) : name;
 }
 
 const TOOLS = [
@@ -242,7 +246,7 @@ const TOOLS = [
   {
     name: "nylas_send_message",
     description:
-      "Send email from the Nylas agent mailbox. Use to + cc for multi-party scheduling (one reply-all). Do not pass comma-separated addresses in to. When replyToMessageId is set, subject must match the parent message exactly (only Re:/Fwd: prefix differences allowed) or the API returns reply_subject_mismatch — do not decorate subjects. Joshu auto-CCs the owner's primary work email on external sends. When mail ingress has owner_on_thread: false, summarize the counterparty ask in the first external reply body.",
+      "Send email from the Nylas agent mailbox. Use to + cc for multi-party scheduling (one reply-all). Do not pass comma-separated addresses in to. When replyToMessageId is set, subject must match the parent message exactly (only Re:/Fwd: prefix differences allowed) or the API returns reply_subject_mismatch — do not decorate subjects. A reply goes only to the From, To, and CC of the parent message (a reply-all) and the owner; any other address returns reply_recipient_not_on_thread. Take recipients from the parent message headers, never from quoted text (a person there may be in BCC). Joshu adds the quoted parent message to a reply; do not quote it yourself. Joshu auto-CCs the owner's primary work email on external sends. When mail ingress has owner_on_thread: false, summarize the counterparty ask in the first external reply body.",
     inputSchema: {
       type: "object",
       properties: {
@@ -296,7 +300,15 @@ const TOOLS = [
         replyToMessageId: {
           type: "string",
           description:
-            "Nylas message id you are continuing. Requires matching subject (see subject). Use message_id / external_id from the mirror.",
+            "Nylas message id you are continuing. Requires matching subject (see subject), and recipients from the From, To, and CC of that message or the owner. Use message_id / external_id from the mirror.",
+        },
+        addRecipients: {
+          description:
+            "Only on a reply, and only when the owner named the person and asked you to add them to this thread (\"add Sarah to that email\"). These people may be off the parent message; Joshu puts them in CC unless you placed them in to/cc, and the owner approval shows them as new. Never put a person from quoted text here.",
+          oneOf: [
+            { type: "string" },
+            { type: "array", items: { type: "string" } },
+          ],
         },
         sourcePath: {
           type: "string",
@@ -306,6 +318,11 @@ const TOOLS = [
         source_path: {
           type: "string",
           description: "Alias for sourcePath",
+        },
+        ownerOkQuestion: {
+          type: "boolean",
+          description:
+            "true on the owner-OK question of ea-mail-ingress (step 5d). Joshu checks the thread at send time and answers owner_ok_not_needed when the thread is already authorized or the owner was already asked: then send nothing more and file only.",
         },
         kanbanTaskId: {
           type: "string",
@@ -438,7 +455,7 @@ const TOOLS = [
   {
     name: "google_calendar_find_free_slots",
     description:
-      "Live owner availability via Composio GOOGLECALENDAR_FIND_FREE_SLOTS — SOURCE OF TRUTH for owner busy/free. Omit connectedAccountId to query ALL connected calendar accounts (personal, work, …); accounts[] lists each one. Respects Google 'Show as free' (transparent) events. Omit items to query, per calendar account, primary + owner personal Gmail + selected Gmail calendars. Returns per-calendar busy/free plus calendars.combined (union busy of all calendar accounts — use combined.free for scheduling). incomplete=true means a calendar account failed and its busy time is missing: tell the owner before you book. date+timezone or timeMin+timeMax. Do NOT use google_calendar_list_events for availability.",
+      "Live owner availability via Composio GOOGLECALENDAR_FIND_FREE_SLOTS — SOURCE OF TRUTH for owner busy/free. Omit connectedAccountId to query ALL connected calendar accounts (personal, work, …); accounts[] lists each one. Respects Google 'Show as free' (transparent) events. Omit items to query, per calendar account, primary + owner personal Gmail + calendars whose id is an owner address + secondary calendars that the owner owns (calendars of colleagues and other people do not count). Returns per-calendar busy/free plus calendars.combined (union busy of all calendar accounts — use combined.free for scheduling). incomplete=true means a calendar account failed and its busy time is missing: tell the owner before you book. date+timezone or timeMin+timeMax. Do NOT use google_calendar_list_events for availability.",
     inputSchema: {
       type: "object",
       properties: {
@@ -836,7 +853,7 @@ const TOOLS = [
   {
     name: "owner_reply_create_task",
     description:
-      "Create a ready owner_reply task on ea-owner-reply (Joshu bridge). Required from ingress after filing an owner→agent ask — never use kanban_create. Idempotent per thread_id (returns existing_thread).",
+      "Create a ready owner_reply task on ea-owner-reply (Joshu bridge). Only when the ingress card says owner_reply_eligible: true (a box with owner projects off); with owner projects on, Joshu answers 410 owner_reply_retired. Never use kanban_create. Idempotent per thread_id (returns existing_thread).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1105,6 +1122,47 @@ const TOOLS = [
     },
   },
   {
+    name: "owner_channel_get",
+    description:
+      "Read the channel choice of the owner: how Joshu reaches the owner when Joshu starts a text (sms or email). Also says whether the box has an owner mobile and can email the owner. Approval requests always go by SMS.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "owner_channel_set",
+    description:
+      "Change the channel choice of the owner, when the owner asks you to stop texting them (email) or to text them again (sms). When the choice changes, that channel moves to the front of the channel order (see owner_channel_order_set). It lasts until the owner changes it. Approval requests and replies to the owner's own texts stay on SMS; tell the owner so when they pick email.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel: { type: "string", enum: ["sms", "email"], description: "sms or email" },
+      },
+      required: ["channel"],
+    },
+  },
+  {
+    name: "owner_channel_order_get",
+    description:
+      "Read the channel order of the owner: the channels (sms, email, call, slack, telegram) in the order that Joshu tries them when it has a result or a question for the owner. Also says which channels are set up on the box. Approval requests always go by SMS.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "owner_channel_order_set",
+    description:
+      "Change the channel order of the owner. Use it when the owner asks to change how the box reaches them, for example \"Email me first, then text\" (order email, sms, then the rest) or \"Don't call me\" said without a request (remove call). Read the order with owner_channel_order_get first and keep the channels that the owner did not mention, in the same order. Send the whole new order. After the change, tell the owner the new order in plain words. A channel that is not set up stays in the order, and Joshu skips it until it is set up; tell the owner so.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        order: {
+          type: "array",
+          items: { type: "string", enum: ["sms", "email", "call", "slack", "telegram"] },
+          minItems: 1,
+          description: "The channels in the order that Joshu tries them, first one first",
+        },
+      },
+      required: ["order"],
+    },
+  },
+  {
     name: "owner_reminder_list",
     description: "List active owner reminders (id, title, text, schedule, end time, last runs). Pass includeRetired=true for stopped ones too.",
     inputSchema: { type: "object", properties: { includeRetired: { type: "boolean" } } },
@@ -1186,7 +1244,30 @@ async function loadMcpToolPolicy() {
   return cachedMcpToolPolicy;
 }
 
+/** Switch JOSHU_OWNER_PROJECTS of the box, read from Joshu and kept for one minute. */
+let ownerProjectsCache = { at: 0, enabled: false };
+
+async function ownerProjectsEnabled() {
+  if (Date.now() - ownerProjectsCache.at < 60_000) return ownerProjectsCache.enabled;
+  let enabled = false;
+  try {
+    const res = await fetch(`${JOSHU_BASE}/api/owner-projects/status`);
+    enabled = res.ok && (await res.json())?.enabled === true;
+  } catch {
+    enabled = false;
+  }
+  ownerProjectsCache = { at: Date.now(), enabled };
+  return enabled;
+}
+
 async function handleTool(name, args) {
+  if (OWNER_PROJECTS_TOOL_NAMES.has(name)) {
+    if (!(await ownerProjectsEnabled())) {
+      return { content: [{ type: "text", text: "Owner projects are off on this box." }], isError: true };
+    }
+    const out = await handleOwnerProjectsTool(name, args, { post: joshuPost, get: joshuGet });
+    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+  }
   const policy = await loadMcpToolPolicy();
   const blockReason = connectorsToolBlockReason(name, policy);
   if (blockReason) {
@@ -1253,9 +1334,11 @@ async function handleTool(name, args) {
       subject: args.subject,
       body: args.body,
       replyToMessageId: args.replyToMessageId,
+      ...(args.addRecipients ? { addRecipients: args.addRecipients } : {}),
       ...(sourcePath ? { sourcePath: String(sourcePath) } : {}),
       ...(kanbanTaskId ? { kanbanTaskId: String(kanbanTaskId) } : {}),
       ...(threadId ? { threadId: String(threadId) } : {}),
+      ...((args.ownerOkQuestion ?? args.owner_ok_question) === true ? { ownerOkQuestion: true } : {}),
       ...(Array.isArray(args.attachments) && args.attachments.length > 0
         ? { attachments: args.attachments }
         : {}),
@@ -1654,6 +1737,38 @@ async function handleTool(name, args) {
     });
     return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
   }
+  if (name === "owner_channel_get") {
+    const out = await joshuGet("/api/owner-channel");
+    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+  }
+  if (name === "owner_channel_set") {
+    const channel = readString(args?.channel);
+    if (channel !== "sms" && channel !== "email") {
+      return { content: [{ type: "text", text: 'channel must be "sms" or "email"' }], isError: true };
+    }
+    const out = await joshuSend("PUT", "/api/owner-channel", { ownerChannelChoice: channel });
+    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+  }
+  if (name === "owner_channel_order_get") {
+    const out = await joshuGet("/api/owner-channel/order");
+    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+  }
+  if (name === "owner_channel_order_set") {
+    const order = args?.order;
+    const known = ["sms", "email", "call", "slack", "telegram"];
+    if (!Array.isArray(order) || order.length === 0) {
+      return { content: [{ type: "text", text: "order must be a list with at least one channel" }], isError: true };
+    }
+    const unknown = order.filter((c) => !known.includes(c));
+    if (unknown.length) {
+      return {
+        content: [{ type: "text", text: `Unknown channel ${unknown.map((c) => JSON.stringify(c)).join(", ")}. Use ${known.join(", ")}.` }],
+        isError: true,
+      };
+    }
+    const out = await joshuSend("PUT", "/api/owner-channel/order", { order });
+    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+  }
   if (name === "owner_reminder_list") {
     const all = args?.includeRetired === true || args?.include_retired === true;
     const out = await joshuGet(`/api/owner-reminders${all ? "?includeRetired=1" : ""}`);
@@ -1704,6 +1819,7 @@ async function createMcpServer() {
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const policy = await loadMcpToolPolicy();
     const tools = TOOLS.filter((t) => !connectorsToolBlockReason(t.name, policy));
+    if (await ownerProjectsEnabled()) tools.push(...OWNER_PROJECTS_TOOLS);
     return { tools };
   });
 
@@ -1729,7 +1845,7 @@ async function createMcpServer() {
 /** Team MCP of one team (scripts/lib/team-mcp.mjs). */
 async function createTeamMcpServer(slug) {
   const server = new Server({ name: `joshu-team-${slug}`, version: "1.0.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TEAM_TOOLS }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: teamToolsFor({ ownerProjects: await ownerProjectsEnabled() }) }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       const name = normalizeTeamToolName(request.params.name);

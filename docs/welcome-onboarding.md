@@ -6,7 +6,7 @@ Human SOP: [`executive-assistant.md`](executive-assistant.md). Welcome seeds pro
 
 ## User flow
 
-1. On first login, **Welcome** auto-opens once per browser session when onboarding is incomplete (see [`arozos/web-overlays-vanilla/aroz-onboarding-launch.js`](../arozos/web-overlays-vanilla/aroz-onboarding-launch.js)).
+1. On first login, on a computer and on a phone, **Welcome** auto-opens once per browser session when onboarding is incomplete (see [`arozos/web-overlays-vanilla/aroz-onboarding-launch.js`](../arozos/web-overlays-vanilla/aroz-onboarding-launch.js)).
 2. **Step 1 (Welcome):** intro plus **Open Connectors** — link Gmail/calendar/apps in the Connectors desktop app (same `openModule("Connectors")` path as jMail). Optional anytime; also offered again on Review.
 3. **Standalone self-host only:** if no OpenRouter key is configured, Welcome shows **Connect AI** to save API keys to `.joshu/box-secrets/local-env.json`. On the same step you can optionally add a **Gemini** key for the jChat microphone (Gemini Live). **Control-plane managed boxes skip this** — keys are already in `/etc/joshu/instance.env` at provision time.
 4. **Optional Day 0:** After Gmail is connected, run **Analyze mail for setup (Day 0)** in **Connectors → Connect apps** to pre-fill the draft from 30 days of mail + calendar. See `day0-cold-start.md`.
@@ -76,6 +76,7 @@ Options are defined in `BIG_PICTURE_PRIORITIES` in [`src/onboarding/options.ts`]
 | Work email | Daily Brief / pointer destination → `profile.json` `primaryWorkEmail` |
 | Personal email | Optional → `personalEmail` (calendar free/busy union) |
 | Your mobile | Optional at Welcome → `communicationContacts.sms` and `.joshu/telephone/settings.json` `ownerCaller`. If skipped, **`ea-onboarding`** + proactive SMS/email nudge until set (Telephone, Welcome, or a yes to the owner mobile offer on a phone call). |
+| How should Joshu reach you? | Shown when a mobile is given: "Text message (SMS)" or "Email" → `ownerChannelChoice` in `.joshu/telephone/settings.json`. Without a mobile, nothing is saved and the box emails. Approval requests stay on SMS. Details: [Telephone app, "How Joshu reaches you"](telephone-arozos-app.md#how-joshu-reaches-you). |
 | Timezone | Required on complete — IANA dropdown (`Intl.supportedValuesOf('timeZone')`) |
 | Working hours | Drive **EA morning / evening / weekly** cron times |
 
@@ -104,7 +105,7 @@ On **complete**, work/personal emails resolve into `profile.json` ([`src/onboard
 | `.joshu/onboarding.draft.json` | Full last answers (kept after complete for re-editing) |
 | `.joshu/identity.json` | Owner + assistant display names |
 | `.joshu/nylas/profile.json` | Timezone, hours, urgent channel (if set), work/personal email |
-| `.joshu/telephone/settings.json` | `ownerCaller` when Welcome mobile is filled |
+| `.joshu/telephone/settings.json` | `ownerCaller` and `ownerChannelChoice` when Welcome mobile is filled |
 | `FILING.md`, `Triage/`, `Projects/other/` | EA v2 bootstrap (if missing) |
 | `Projects/<slug>/` | One folder per Welcome big-picture priority (`about.md`, `todo.md`) |
 | `Projects/_system/summary-email.md` | Morning/evening email template |
@@ -138,30 +139,31 @@ Proactive is **three install surfaces** — image pull alone does not enable all
 **After shipping proactive (or any new factory skill) to existing fleet boxes:**
 
 ```bash
-# Upgrade path (images + host bundle + recreate + skills merge)
+# Upgrade path: a release update. A box on an Agent37 sandbox gets it from the deploy workflow
+# (a rebuild of the sandbox from the new image). A Compose host (deprecated runtime):
 bash scripts/upgrade-fleet-box-image.sh root@<slug>.box.joshu.me <version>
 
-# Crons (first proactive rollout — not in upgrade script):
-bash scripts/repair-fleet-ea-cron-timezone.sh
+# EA cron jobs (not in the upgrade script; --dry-run only prints them):
+bash scripts/repair-fleet-ea-cron-timezone.sh --dry-run <slug>
+bash scripts/repair-fleet-ea-cron-timezone.sh <slug>
 ```
 
 **Verify on a box:**
 
 ```bash
-ssh root@<slug>.box.joshu.me bash -s <<'EOF'
-docker exec deploy-joshu-stack-1 bash -lc '
-  test -f /opt/joshu/integrations/hermes/skills/proactive/joshu-proactive/SKILL.md && echo "image proactive skill: yes" || echo "image proactive skill: no"
-  test -f /root/.hermes/skills/joshu/proactive/joshu-proactive/SKILL.md && echo "seeded proactive skill: yes" || echo "seeded proactive skill: no"
-  python3 -c "import json; d=json.load(open(\"/root/.hermes/cron/jobs.json\")); print(\"crons:\", [j[\"name\"] for j in d[\"jobs\"] if \"proactive\" in j.get(\"name\",\"\").lower()])"
-'
+node scripts/box-exec.mjs <slug> - <<'EOF'
+test -f /opt/joshu/integrations/hermes/skills/proactive/joshu-proactive/SKILL.md && echo "image proactive skill: yes" || echo "image proactive skill: no"
+test -f /root/.hermes/skills/joshu/proactive/joshu-proactive/SKILL.md && echo "seeded proactive skill: yes" || echo "seeded proactive skill: no"
+python3 -c "import json; d=json.load(open('/root/.hermes/cron/jobs.json')); print('crons:', [j['name'] for j in d['jobs'] if 'proactive' in j.get('name','').lower()])"
 EOF
 ```
 
-**Boxes without Welcome profile** (no onboarding draft / Nylas `profile.json` with timezone + owner names) return **400** from `resync-ea-crons`. Install at least the hourly tick inside the container:
+`scripts/box-exec.mjs` runs the command on the Agent37 sandbox of the box through the sandbox exec API (key `AGENT37_API_KEY` or `~/.config/agent37/key`).
+
+**Boxes without Welcome profile** (no onboarding draft / Nylas `profile.json` with timezone + owner names) return **400** from `resync-ea-crons`. Install at least the hourly tick on the box (this changes the box, so run it only when Dan asks):
 
 ```bash
-ssh root@<slug>.box.joshu.me \
-  "docker exec deploy-joshu-stack-1 bash -lc 'cd /opt/joshu && node --input-type=module -e \"import { syncProactiveCron } from \\\"./dist/proactive/proactiveCronJobs.js\\\"; console.log(await syncProactiveCron(\\\"/opt/joshu\\\"));\"'"
+node scripts/box-exec.mjs <slug> "cd /opt/joshu && node --input-type=module -e 'import { syncProactiveCron } from \"./dist/proactive/proactiveCronJobs.js\"; console.log(await syncProactiveCron(\"/opt/joshu\"));'"
 ```
 
 Hygiene cron still needs a completed Welcome profile (or manual `syncProactiveHygieneCron` with a draft). Proactive **nudges** require owner timezone in profile — fix via Welcome **Save changes** if ticks skip with `missing_timezone`. Most mail-track blocks use **`awaiting reply:`** and are **not** nudge-eligible — silence can mean no qualifying candidates, not missing crons.

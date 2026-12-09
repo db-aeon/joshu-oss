@@ -29,9 +29,26 @@ export interface SnapshotManifest {
   components: Array<{ name: string; path: string; sha256: string; bytes: number }>;
 }
 
-function sha256File(filePath: string): { sha256: string; bytes: number } {
-  const data = fs.readFileSync(filePath);
-  return { sha256: createHash("sha256").update(data).digest("hex"), bytes: data.length };
+/**
+ * The SHA-256 and the size of a file. The function reads the file in chunks, because Node.js
+ * cannot read a file of more than 2 GiB in one call, and a snapshot archive can be larger.
+ */
+export function sha256File(filePath: string, chunkBytes = 4 * 1024 * 1024): { sha256: string; bytes: number } {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(chunkBytes);
+  const fd = fs.openSync(filePath, "r");
+  let bytes = 0;
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, chunkBytes, null);
+      if (read === 0) break;
+      hash.update(chunk.subarray(0, read));
+      bytes += read;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { sha256: hash.digest("hex"), bytes };
 }
 
 function copyDirSync(src: string, dest: string): void {

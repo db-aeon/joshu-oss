@@ -68,8 +68,12 @@ async function main() {
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      // App attribution: the same headers as JOSHU_OPENROUTER_APP_HEADERS in src/joshuOpenRouterDefaults.ts.
       "HTTP-Referer": "https://joshu.me",
-      "X-Title": "joshu-skill-merge",
+      "X-OpenRouter-Title": "Joshu",
+      "X-Title": "Joshu",
+      "X-OpenRouter-Categories": "personal-agent",
+      "X-Joshu-Call": "skill-merge",
     },
     body: JSON.stringify({
       model,

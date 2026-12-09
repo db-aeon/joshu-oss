@@ -5,9 +5,19 @@ durable Hermes Kanban worker. The owner receives an immediate same-channel
 acknowledgment, may continue chatting or queue more work, and receives blocked
 questions and completion results on the originating channel.
 
-**Theory of operation** (routing model, session thread vs Hermes, channel
-policy): [`realtime-goals-theory-of-operation.md`](technical-reference/realtime-goals-theory-of-operation.md).
-This page is the implementation reference.
+**Realtime goals run only while switch `JOSHU_OWNER_PROJECTS` is off**, which is
+the default. With the switch on, each owner message is one companion turn on the
+Hermes gateway, work becomes a task on a project board, and results come back
+through the owner inbox and the owner outbox of tasks: see
+[`owner-projects.md`](technical-reference/owner-projects.md). When the switch
+turns on, each open realtime goal moves to a task, and board `realtime-goals` is
+archived. A follow-up change removes realtime goals. The owner outbox code moved
+from `src/realtimeGoals/` to `src/ownerChannel/outbox/`, and the realtime-goal
+broker uses it from there.
+
+**Theory of operation** (a short pointer now):
+[`realtime-goals-theory-of-operation.md`](technical-reference/realtime-goals-theory-of-operation.md).
+This page is the implementation reference for the box with the switch off.
 
 ## Scope
 
@@ -60,7 +70,7 @@ the same owner substance other channels get:
 
 | Surface | Broker `text` source |
 | --- | --- |
-| jChat / AG-UI | Last user message in the chat turn |
+| jChat / AG-UI | The owner's words of the turn (jChat: `text` of the relay `send`, without the Joshu context of `api_text`; AG-UI: the last user message) |
 | SMS | Inbound body |
 | Slack / Telegram | Gateway hook message, plus its files and chat context ([files and chat context](technical-reference/realtime-goals-theory-of-operation.md#files-and-chat-context-of-a-slack-or-telegram-message)) |
 | Voice `think` | Full structured think user message (`Intent` / `Conversation summary` / `User said`) — same string Hermes receives, **not** a thin Realtime paraphrase |
@@ -160,7 +170,9 @@ acknowledgment instead of a newer goal response.
 - jChat and AG-UI use a durable per-session surface-event queue polled by their
   mounted chat clients. Before acknowledging consumption, the client persists
   the assistant event in a bounded browser cache; reloads rehydrate it into the
-  visible transcript and the next Hermes turn includes it.
+  visible transcript and the next Hermes turn includes it. jChat passes each
+  new event once with the next message, and the relay names it in `api_text`,
+  because the gateway keeps the chat history itself.
 - Slack uses `chat.postMessage` with the original channel and `thread_ts`.
 - Telegram uses `sendMessage` with the original chat and forum thread.
 - The Slack and Telegram bot tokens come from the Joshu environment or the
@@ -171,7 +183,10 @@ acknowledgment instead of a newer goal response.
   ([`resolveMessagingBotToken`](../src/hermesMessagingEnv.ts)).
 - When the text has the report link of a Research report, the Slack and
   Telegram senders upload its PDF with the text
-  ([`reportFilesInText`](../src/research/reportLinks.ts)). Slack uses
+  ([`reportFilesInText`](../src/research/reportLinks.ts)). When the text has a
+  media card link of a whiteboard, the senders upload the media file of the
+  media card the same way
+  ([`mediaFilesInText`](../src/whiteboardMediaLinks.ts)). Slack uses
   `files.getUploadURLExternal` and `files.completeUploadExternal` with the text
   as the first comment. Telegram uses `sendDocument` with the text as the
   caption, or sends the text first when it is longer than 1,024 characters.
@@ -210,23 +225,24 @@ classifies it:
 **Step limit (2026-11).** Hermes allows each worker run a fixed number of model
 calls (the step limit, `agent.max_turns`, 90 by default). A worker that reaches
 it ends with outcome `timed_out` and the error `Iteration budget exhausted …`,
-and after 2 such runs Hermes gives up with `gave_up`. Three things keep the
+and after 2 such runs Hermes gives up with `gave_up`. Two things keep the
 answer of such a run from being lost
 ([`step_limit.py`](../.hermes/plugins/joshu-realtime-goals/step_limit.py),
 `classifyBlockCause` and `autoRecoveryKanbanAppend` in
 [`blockCause.ts`](../src/realtimeGoals/blockCause.ts)):
 
-- **Step-limit warning.** When 15 steps or fewer are left, plugin
-  `joshu-realtime-goals` adds `[Joshu step-limit warning]` to the end of each
-  tool result of a worker on board `realtime-goals`, so the worker ends the run
-  with `kanban_complete` or `kanban_block` while it still can.
-- **Step-limit note.** When the run reached the step limit anyway, the plugin
+- **Step-limit note.** When the run reached the step limit, plugin
+  `joshu-realtime-goals`
   adds the last summary of the worker (at most 4000 characters) as a comment
   `## Step-limit note` (author `joshu-step-limit`) on the Kanban task. The next
   run reads it, so it does not repeat the same work.
 - **Recovery note.** When the newest run reached the step limit, the
   `Joshu recovery` note says so, points to the step-limit note, and asks for a
   short run. The restart budget stays at 2.
+
+Until the Hermes v0.23 upgrade (2026-11), the plugin also added a step-limit
+warning to the tool results of a worker with 15 steps or fewer left. The upgrade
+removed it, because it only steered the model.
 
 On a box on 2026-11-14, a worker found that the rental office was sold out on
 the asked day, used all 90 steps in the browser, and never blocked; 4 runs
@@ -268,7 +284,8 @@ if they opted in) — or, for up to **6 hours after the owner's last message on
 the goal**, any day **07:00–22:00** owner-local. "I'll call you back when it's
 done" is a promise, not a nudge: an 8 PM request is called back at 8:15 PM,
 not at 9 AM tomorrow. Outside call hours (07:00–22:00 owner-local) the result
-is texted instead of waiting for tomorrow's call.
+is texted instead of waiting for tomorrow's call, or emailed for channel choice
+`email` ([theory of operation, "Channel choice"](technical-reference/owner-projects.md#channel-choice)).
 
 Set `JOSHU_REALTIME_GOALS_CALLBACK_AMD=0` to disable answering-machine
 detection (the gate still recognizes a voicemail greeting).
@@ -295,8 +312,10 @@ bound goal — its worker has the context — never a new queued goal. Hermes'
 voice context lists the same details plus goals finished in the last 6 hours,
 including whether a phone-call link was actually texted.
 
-**Voice intake wording.** Queued work on a call says “I'll call you back when
-it's done” (not “I'll reply here”) and does not stack another “Anything else?”;
+**Voice intake wording.** Queued work on a call names the delivery route: “I'll
+call you back when it's done” when the box can place a callback, else “I'll text
+you”, “I'll email you” (channel choice `email`, or no SMS), or “I'll tell you the
+result on your next call” (not “I'll reply here”), and does not stack another “Anything else?”;
 updates to background work say “I'll get back to you when it's ready” instead of
 asking the owner to hold.
 
@@ -334,7 +353,7 @@ only for transport idempotency.
 (`ready → offered → heard`, or `superseded` / `cancelled`). The same content is
 never enqueued twice for a goal, and new content supersedes anything unheard.
 
-**Delivery policy** ([`outboxPolicy.ts`](../src/realtimeGoals/outboxPolicy.ts), pure):
+**Delivery policy** ([`outboxPolicy.ts`](../src/ownerChannel/outbox/outboxPolicy.ts), pure):
 
 | Situation | What happens |
 | --- | --- |
@@ -408,19 +427,28 @@ title ([voice-realtime.md — Call gate](vps-sandbox/voice-realtime.md#call-gate
 The first run migrates pending, attempting, and parked per-goal deliveries into
 the outbox, once, after copying `state.json` to `state.json.bak-owner-outbox`.
 
-Implementation: [`outbox.ts`](../src/realtimeGoals/outbox.ts),
-[`outboxDispatcher.ts`](../src/realtimeGoals/outboxDispatcher.ts),
-[`ownerOutboxSenders.ts`](../src/realtimeGoals/ownerOutboxSenders.ts).
+Implementation: [`outbox.ts`](../src/ownerChannel/outbox/outbox.ts),
+[`outboxDispatcher.ts`](../src/ownerChannel/outbox/outboxDispatcher.ts),
+[`ownerOutboxSenders.ts`](../src/ownerChannel/outbox/ownerOutboxSenders.ts).
+With switch `JOSHU_OWNER_PROJECTS` on, the items about tasks use the routing of
+[`taskPolicy.ts`](../src/ownerChannel/outbox/taskPolicy.ts) and
+[`taskDispatcher.ts`](../src/ownerChannel/outbox/taskDispatcher.ts) instead
+([owner-projects.md, "The owner outbox"](technical-reference/owner-projects.md#the-owner-outbox)),
+and the realtime-goal broker runs only a pass of its outbox every 10 seconds, for
+live call offers and callbacks.
 Tests, including a replay of the 2026-09-26 session: `npm run test:owner-outbox`.
 
 **Report updates use the send functions, not outbox items.** A run of a recurring report
 (see [technical-reference/research-reports.md](technical-reference/research-reports.md))
 sends its report update, failure note, or "nothing new" line with `postSlackMessage` and
-`sendTelegramMessage` of [`delivery.ts`](../src/realtimeGoals/delivery.ts) to the latest
+`sendTelegramMessage` of [`delivery.ts`](../src/ownerChannel/outbox/delivery.ts) to the latest
 origin of the owner on that channel in `presence.lastByChannel`, and with the owner text
 channel for a text message. It makes no outbox item, because an outbox item belongs to a
 realtime goal and carries phone callback handling that report updates do not use. When the
-Slack or Telegram origin is gone, the report update goes on the owner text channel. Code:
+Slack or Telegram origin is gone, the report update goes on the owner text channel. With
+switch `JOSHU_OWNER_PROJECTS` on, a report update by text message, Slack, or Telegram goes
+through the owner outbox of tasks, and a report update by email stays a direct send, because
+it carries the PDF. Code:
 [`src/research/recurring/delivery.ts`](../src/research/recurring/delivery.ts).
 
 ## Inline jobs (phone `think` with a time budget)
@@ -487,9 +515,8 @@ Repo plugin `.hermes/plugins/joshu-realtime-goals/`:
   (`cron_guard.py`), for example a reminder made in an SMS turn without
   `deliver`. Reminders to the owner use `owner_reminder_create`
   ([executive-assistant.md — Owner reminders](executive-assistant.md#owner-reminders-2026-10)).
-- adds the step-limit warning to the tool results of a worker on board
-  `realtime-goals` near the step limit, and writes the step-limit note when the
-  run reached it (`step_limit.py`, see
+- writes the step-limit note when a worker on board `realtime-goals` reached
+  the step limit (`step_limit.py`, see
   [Blocked goals](#blocked-goals-owner-questions-vs-system-stalls-2026-09-24)).
 
 The SMS gateway also defers an SMS turn that its deadline stopped, with the
@@ -562,6 +589,19 @@ JOSHU_REALTIME_GOALS_CALLBACK_AMD=1
 
 # Hours without an owner answer before a blocked realtime goal is cancelled (default 48).
 JOSHU_REALTIME_GOALS_BLOCKED_EXPIRY_HOURS=48
+```
+
+Owner projects, which replace realtime goals while the switch is on:
+
+```dotenv
+# Off by default. true turns on owner projects; set false and restart the gateway to roll back.
+JOSHU_OWNER_PROJECTS=false
+
+# Optional state folder of task files, project names, and the owner message record.
+JOSHU_OWNER_PROJECTS_STATE_DIR=
+
+# Optional port of the local listener of Hermes platform joshu_sms (default 8789).
+JOSHU_OWNER_SMS_PLATFORM_PORT=
 ```
 
 The router uses the existing Day 0/OpenRouter credential path. If it is not

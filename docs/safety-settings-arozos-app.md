@@ -47,16 +47,16 @@ See [`hitl-camofox-notes.md` — Browser backend](hitl-camofox-notes.md#browser-
 
 ### Status bar
 
-Live summary: gate active/off, owner SMS configured, Slack chat configured, **Hermes gateway** running/stopped.
+Live summary: approvals ("On, by SMS", "On, but no way to ask you", or "Off"), owner SMS configured, Slack chat configured, **Hermes gateway** running/stopped. "On, but no way to ask you" shows on a box with the action guard on and no owner SMS: the actions that need approval do not run there.
 
 ### Action guard (HITL)
 
 | Control | Description |
 |---------|-------------|
-| Enable action guard | Master switch (`policy.json` / `JOSHU_ACTION_GUARD_ENABLED`) |
+| Enable action guard | Master switch (`policy.json` / `JOSHU_ACTION_GUARD_ENABLED`). Without either, on for a self-hosted box and off for a managed box |
 | Gate mode | `external_writes` (default) or `allowlist` |
 | Approval timeout | 5 / 15 / 30 / 60 minutes |
-| Gate browser writes | Hermes browser **click/type/press** in the shared browser when enabled (default **off**). Requires the Hermes CDP browser guards patch (`scripts/patch-hermes-browser-cdp-guards.mjs`) + gateway restart — see [`agent-safety.md` — Browser write gate](agent-safety.md#browser-write-gate) |
+| Gate browser writes | Each Hermes **`browser_exec`** call in the shared browser when enabled (default **off**), because the guard cannot tell whether a script only reads a page. The `pre_tool_call` hook of the Joshu Hermes plugin `joshu-runtime-guard` asks for approval. Restart the gateway after a change. See [`agent-safety.md` — Browser write gate](agent-safety.md#browser-write-gate) |
 | Bypass owner-only mail | Skip gate for sends to `primaryWorkEmail` only |
 | LLM classifier | Optional soft classifier for ambiguous actions + threshold |
 
@@ -106,7 +106,7 @@ The tokens and the configuration token stay in the memory of the run and in `loc
 
 On **Save** with new Slack tokens, Joshu checks each new token with Slack first. A token that Slack rejects shows an error, and Save changes nothing. Then Joshu saves the tokens and finds the Slack user of the owner. Save answers at once; the companion sends the first DM after the background restart of the Hermes gateway.
 
-**Pairing code**: if no owner address matches a Slack user, `SLACK_ALLOWED_USERS` stays empty. The owner sends the companion a DM in Slack, and the companion answers with a pairing code. The owner enters the code under **Pairing code**. Joshu runs `hermes pairing approve slack <code>`, adds the user to `SLACK_ALLOWED_USERS`, and the companion sends a DM. A Joshu patch of Hermes (`scripts/patch-hermes-pairing-reply.py`) makes the pairing reply point to the Safety app.
+**Pairing code**: if no owner address matches a Slack user, `SLACK_ALLOWED_USERS` stays empty. The owner sends the companion a DM in Slack, and the companion answers with a pairing code. The owner enters the code under **Pairing code**. Joshu runs `hermes pairing approve slack <code>`, adds the user to `SLACK_ALLOWED_USERS`, and the companion sends a DM. A locale overlay of Hermes (`$HERMES_HOME/locales/en.yaml`, written by `syncHermesLocaleOverlay` in `src/hermesApi.ts`) makes the pairing reply point to the Safety app.
 
 **The box manifest** comes from `hermes slack manifest --agent-view` (`buildBoxSlackManifest` in `src/hermesSlackSetup.ts`): `agent_view` (a normal DM in the Slack Messages tab), the name of the companion in every name and description, only the slash commands `/new` and `/stop`, scope `users:read.email`, and the OAuth redirect URL of the box. A manifest cannot set the app icon: the card links to the portrait of the companion and to the settings page of the box Slack app.
 
@@ -116,7 +116,7 @@ When Slack or Telegram settings change, Save syncs `SLACK_*` / `TELEGRAM_*` into
 
 - **Save** — writes policy file, optional owner-channel `gateMode`, and local-env; restarts the Hermes gateway in the background when messaging changed
 - **Restart gateway** — sync messaging env and restart Hermes (picks up Slack/Telegram tokens)
-- **Test approval** — sends a test HITL notification by SMS. Reply **Y** or **N** to approve or deny.
+- **Test approval** — sends a test approval request by SMS. Reply **YES** or **NO** with its number, for example **YES 5**.
 - **Refresh** — reload from server
 
 ---

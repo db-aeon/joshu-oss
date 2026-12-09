@@ -26,6 +26,8 @@ type OutsiderSendLine = {
   reply_to_message_id?: string;
   subject_key?: string;
   recipients: string[];
+  /** The task of the owner whose worker sent the email (change owner-email-companion-turn). */
+  owner_task_id?: string;
 };
 type OwnerOkQuestionLine = { kind: "owner_ok_question"; at: string; thread_id: string };
 type RecordLine = StartLine | OutsiderSendLine | OwnerOkQuestionLine;
@@ -101,6 +103,7 @@ export function appendOutsiderSend(
     replyToMessageId?: string;
     subject?: string;
     recipients: string[];
+    ownerTaskId?: string;
   },
   now = new Date(),
 ): void {
@@ -113,7 +116,30 @@ export function appendOutsiderSend(
     ...(input.replyToMessageId ? { reply_to_message_id: input.replyToMessageId } : {}),
     ...(subjectKey(input.subject) ? { subject_key: subjectKey(input.subject) } : {}),
     recipients: input.recipients.map((r) => r.toLowerCase()),
+    ...(input.ownerTaskId ? { owner_task_id: input.ownerTaskId } : {}),
   });
+}
+
+/**
+ * The task of the owner that wrote to an outsider on this thread, or null (change
+ * owner-email-companion-turn, design decision 5). A send counts when its thread id is the thread, or
+ * when its message id or the message it replied to is a message of the thread (a send without a mail
+ * mirror has no thread id when it leaves). The latest such send wins.
+ */
+export function ownerTaskForThread(
+  record: OutsiderSendRecord,
+  thread: { threadId?: string; messageIds?: string[] },
+): string | null {
+  const ids = new Set((thread.messageIds ?? []).filter(Boolean));
+  for (let i = record.sends.length - 1; i >= 0; i -= 1) {
+    const send = record.sends[i]!;
+    if (!send.owner_task_id) continue;
+    const sameThread = Boolean(thread.threadId && send.thread_id === thread.threadId);
+    const ownMessage = Boolean(send.message_id && ids.has(send.message_id));
+    const repliedTo = Boolean(send.reply_to_message_id && ids.has(send.reply_to_message_id));
+    if (sameThread || ownMessage || repliedTo) return send.owner_task_id;
+  }
+  return null;
 }
 
 export function appendOwnerOkQuestion(filesRoot: string, threadId: string, now = new Date()): void {

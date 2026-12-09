@@ -97,12 +97,15 @@ export function wrapUpApplies(
   return !/\?\s*$/.test(lastAssistantText?.trim() ?? "");
 }
 
-/** Short spoken line for a wrap-up; `jobPending` = a live answer is still coming. */
-export function wrapUpLine(kind: WrapUpKind, jobPending: boolean): string {
+/**
+ * Short spoken line for a wrap-up; `jobPending` = a live answer is still coming.
+ * `verb` follows the channel choice of the owner ("text" or "email").
+ */
+export function wrapUpLine(kind: WrapUpKind, jobPending: boolean, verb: "text" | "email" = "text"): string {
   if (jobPending) {
     return kind === "waiting"
       ? "Still on it."
-      : "No problem — I'll text you the answer as soon as it's ready.";
+      : `No problem — I'll ${verb} you the answer as soon as it's ready.`;
   }
   return "Sounds good. Talk soon.";
 }

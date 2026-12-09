@@ -45,6 +45,8 @@ done
 log() {
   local line="[gbrain-ensure-indexed] $*"
   echo "${line}"
+  # vps-start.sh already sends stdout to the log file; append only when stdout goes elsewhere.
+  [[ /dev/stdout -ef "${GBRAIN_LOG_FILE}" ]] && return 0
   mkdir -p "$(dirname "${GBRAIN_LOG_FILE}")"
   printf '%s\n' "${line}" >>"${GBRAIN_LOG_FILE}"
 }
@@ -118,6 +120,16 @@ run_full_sync() {
 
 if [[ -f "${SYNC_PAUSE_FILE}" ]]; then
   log "sync paused (${SYNC_PAUSE_FILE}); skipping mode=${MODE}"
+  exit 0
+fi
+
+# start-gbrain.sh marks a gbrain upgrade as pending when a quick boot opened the
+# brain with a new gbrain version. The full sync + embed then runs here once, in
+# the background, so the boot does not wait for it.
+UPGRADE_PENDING="${GBRAIN_HOME}/.joshu-gbrain-upgrade-pending"
+if [[ -f "${UPGRADE_PENDING}" && "${MODE}" != "check" ]]; then
+  log "gbrain upgrade to $(cat "${UPGRADE_PENDING}") pending; running the one-time full sync + embed"
+  run_full_sync
   exit 0
 fi
 

@@ -37,6 +37,12 @@ Precedence: settings file `ownerCaller` → `TWILIO_OWNER_CALLER` in `instance.e
 
 Existing boxes that never had `TWILIO_OWNER_CALLER`: open **Telephone** and save a mobile. Action-guard SMS stays off until this is set *and* Twilio SMS is wired.
 
+### How Joshu reaches you
+
+The channel order: the channels (`sms`, `email`, `call`, `slack`, `telegram`) that Joshu tries, in that order, when it has a result or a question of a task that has no named channel and no direct channel of the owner to go back to. The app shows it as a numbered list with Up, Down, and Remove buttons, an add-back button for each removed channel, and a "Not set up" mark. Saved as `ownerChannelOrder` in the same `settings.json`; without the field the order is `sms`, `email`, `slack`, `telegram`, with `email` first when the channel choice is `email`. The owner also changes it by asking the companion ("email me first, then text"), which calls connectors MCP tool `owner_channel_order_set`.
+
+The channel choice: whether Joshu texts or emails the owner when Joshu starts a message (reminders, nudges, results, and links during a call). It is the first of `sms` and `email` in the channel order, and a save of the choice moves that channel to the front of a saved order. Saved as `ownerChannelChoice` (`sms` or `email`) in the same `settings.json`; without the field the box texts. The owner sets it here, in Welcome **Schedule & email** (shown when a mobile is given), or by asking the companion ("stop texting me"), which calls connectors MCP tool `owner_channel_set`. Email needs the companion mailbox and a work email; SMS needs the owner mobile. Approval requests and replies to the owner's own texts stay on SMS for both choices. Details: [theory of operation, "Channel choice"](technical-reference/owner-projects.md#channel-choice).
+
 **Save from a phone call.** On a box without an owner mobile, when the owner calls the box and unlocks the call with the passphrase or the PIN, the voice agent offers one time to save the number of the call as the owner mobile. On a clear yes, the box saves the caller ID as `ownerCaller` and closes the owner-mobile setup card. A blocked or hidden caller ID gets no offer. The save never replaces an owner mobile, sends no SMS, and does not turn on **Skip the passphrase from my phone**. Code: [`ownerMobileOffer.ts`](../packages/voice-realtime/src/ownerMobileOffer.ts).
 
 ### Think passphrase
@@ -72,21 +78,20 @@ Both are checked by the call gate before any model joins the call ([voice-realti
 |--------|------|-------|
 | `GET` | `/joshu/api/telephone` | Desktop session. Status: box number, owner mobile, configured flags (`thinkPasswordConfigured`, `pinConfigured`), sources. Never the passphrase |
 | `POST` | `/joshu/api/telephone/passphrase` | Desktop session. Returns `{ thinkPassword }` for button Show, with `Cache-Control: no-store` |
-| `PUT` | `/joshu/api/telephone` | Desktop session. Returns the status without the passphrase. Body: `{ thinkPassword?: string, phoneNumber?: string, ownerCaller?: string, pin?: string, trustVerifiedCallerId?: boolean }` — empty `ownerCaller` clears the settings-file override; empty `pin` removes the PIN |
+| `PUT` | `/joshu/api/telephone` | Desktop session. Returns the status without the passphrase. Body: `{ thinkPassword?: string, phoneNumber?: string, ownerCaller?: string, pin?: string, trustVerifiedCallerId?: boolean, ownerChannelChoice?: "sms" \| "email", ownerChannelOrder?: string[] }` — empty `ownerCaller` clears the settings-file override; empty `pin` removes the PIN; `ownerChannelChoice` is checked as for `owner_channel_set`; `ownerChannelOrder` is checked as for `owner_channel_order_set`, before anything is written |
+| `GET` / `PUT` | `/api/owner-channel` | Localhost only (the connectors MCP tools `owner_channel_get` and `owner_channel_set`); Caddy gets 403. `PUT` body: `{ ownerChannelChoice: "sms" \| "email" }`; 400 when the box has no owner mobile (sms) or cannot email the owner (email) |
+| `GET` / `PUT` | `/api/owner-channel/order` | Localhost only (the connectors MCP tools `owner_channel_order_get` and `owner_channel_order_set`); Caddy gets 403. `PUT` body: `{ order: ["email", "sms", ...] }`; 400 for an unknown channel or an empty list; repeats are dropped. Both return the order, the channel choice, and `channelSetup` (whether each channel is set up) |
 | `POST` | `/joshu/api/telephone/owner-mobile/from-call` | Voice service only (loopback and service key). Body: `{ callSid, caller }`. Saves `caller` as `ownerCaller` when the box has no owner mobile: 200 `saved`, 409 `already_set`, 400 `invalid` (not a mobile, or the box number). |
 
 A request without a desktop session (the ArozOS login of the owner) gets `401 desktop_session_required`. A direct localhost request also passes, as on the other routes that check a desktop session. Gates: [box-api-edge-security.md](vps-sandbox/box-api-edge-security.md).
 
 ---
 
-## Dev / hotpatch
+## Dev
 
 ```bash
 npm run dev:telephone      # Vite :3012
 npm run build:telephone
-bash scripts/hotpatch-telephone.sh root@your-box.example.com
-# optional: also write TWILIO_PHONE_NUMBER into instance.env
-bash scripts/hotpatch-telephone.sh root@your-box.example.com +15551234567
 ```
 
-After hotpatch, hard-refresh the ArozOS desktop and open **Telephone**.
+A change reaches a live box with a release. After the update, hard-refresh the ArozOS desktop and open **Telephone**.

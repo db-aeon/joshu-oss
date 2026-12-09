@@ -27,9 +27,48 @@ and related web shell adjustments (~280 lines across 8 files).
 |--|--|
 | **Upstream** | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) |
 | **Pin** | See `hermesRef` in `deploy/RELEASE.json` |
-| **Joshu changes** | `scripts/hermes-*.patch`, applied by `scripts/apply-hermes-*.sh` |
+| **In the image** | Copied from the upstream image `nousresearch/hermes-agent` of the pin (`HERMES_UPSTREAM_IMAGE` in `deploy/Dockerfile`, pinned by digest), with the tools of that image in `/opt/hermes/tools`: Python 3.14, uv, Node 26, and ripgrep. The ffmpeg and Chromium of those tools are links to the ffmpeg and Chromium of the image, and the build leaves out `uv-cache` and `apps/desktop` |
+| **Local install** | `scripts/update-hermes-agent.sh`: `uv sync --frozen` on Python 3.14 from the `uv.lock` of Hermes |
+| **Joshu changes** | `scripts/patch-hermes-*.py`, applied by `scripts/apply-hermes-patches.sh` |
 
-See [hermes-integration.md](hermes-integration.md) for the patch inventory.
+See [hermes-integration.md](hermes-integration.md#hermes-patches-hooks-and-config) for the patch inventory.
+
+---
+
+## Hindsight (memory)
+
+| | |
+|--|--|
+| **Upstream** | [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight) |
+| **Hindsight server** | `hindsight-api-slim` from PyPI, version `HINDSIGHT_API_VERSION` in `deploy/Dockerfile`, in `/opt/hindsight/venv`. The build installs `litellm` at the version `LITELLM_VERSION` and then removes it and `claude-agent-sdk`, because a box does not use them |
+| **Hindsight plugin** | `hindsight-integrations/hermes` at the commit `HINDSIGHT_PLUGIN_REF` in `deploy/Dockerfile`, in `/opt/hermes-plugins/hindsight` |
+| **Joshu changes** | None. Joshu writes the plugin config and the server environment. |
+
+See [hermes-integration.md](hermes-integration.md#hindsight-memory).
+
+---
+
+## Langfuse plugin of Hermes (traces)
+
+| | |
+|--|--|
+| **Upstream** | [NousResearch/hermes-official-plugins](https://github.com/NousResearch/hermes-official-plugins), folder `langfuse` (MIT) |
+| **Version** | Plugin 2.0.0 at the commit `LANGFUSE_PLUGIN_REF` in `deploy/Dockerfile`, the commit that `plugin-catalog/langfuse.yaml` of the Hermes pin names, in `/opt/hermes-plugins/langfuse`. Dependency `langfuse==4.15.2` in the Hermes environment. |
+| **Joshu changes** | None. A box with its own Langfuse keys enables it with `JOSHU_HERMES_PLUGIN_NAMES=langfuse`; fleet boxes use `joshu-langfuse-relay` instead. |
+
+See [hermes-integration.md](hermes-integration.md#langfuse-observability).
+
+---
+
+## pi (skill harness)
+
+| | |
+|--|--|
+| **Upstream** | [earendil-works/pi](https://github.com/earendil-works/pi), package `@earendil-works/pi-coding-agent` (MIT) |
+| **Version** | The version in `deploy/pi/package.json` (lock file `deploy/pi/package-lock.json`), in `/opt/pi`. The subagent extension is the example that the package ships (`examples/extensions/subagent`). |
+| **Joshu changes** | None. Plugin `joshu-skill-harness` starts pi for skills with a harness flag. |
+
+See [technical-reference/skill-harness.md](technical-reference/skill-harness.md).
 
 ---
 
@@ -42,6 +81,18 @@ See [hermes-integration.md](hermes-integration.md) for the patch inventory.
 | **License** | MIT (upstream Excalidraw) + fork modifications |
 
 See [excalidraw-sandbox.md](excalidraw-sandbox.md). Markdown **file** editing is **jNotes** ([jnotes-arozos-app.md](jnotes-arozos-app.md)); jWhiteboard may still import `.md` onto the canvas.
+
+---
+
+## ONLYOFFICE Docs Community (Office app)
+
+| | |
+|--|--|
+| **Upstream** | [ONLYOFFICE/DocumentServer](https://github.com/ONLYOFFICE/DocumentServer), tag `v10.0.0` |
+| **In the image** | Debian package `onlyoffice-documentserver` 10.0.0, installed unchanged (`deploy/Dockerfile`, `ONLYOFFICE_VERSION`) |
+| **License** | AGPL v3. No trademark rights are granted; the editor keeps the ONLYOFFICE name and logo |
+
+See [office-arozos-app.md](office-arozos-app.md) and [technical-reference/office-editor.md](technical-reference/office-editor.md).
 
 ---
 
@@ -99,6 +150,9 @@ Applied automatically via `npm run prepare`.
 | **Joshu brand pack** (paper-shell, icons) | **JDL** — private `joshu-design` repo; not in public OSS tree |
 | **Tango PNG library** | Public domain |
 | **`arozos/icons/telephone.png`** (Telephone app) | **CC BY-SA 3.0 US** — `call-start` from the [GNOME icon theme](https://github.com/GNOME/adwaita-icon-theme), © GNOME Project ([source](https://commons.wikimedia.org/wiki/File:Gnome-call-start.svg)). Tango has no handset glyph. |
+| **Inter** and **JetBrains Mono** fonts (jChat, `apps/hermes-chat`) | **SIL Open Font License 1.1**. The font files come from the npm packages `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`, and the box serves them with the jChat window. |
+| **shadcn/ui** components (jChat, `apps/hermes-chat/src/components/ui/`) | **MIT**. Copied from the shadcn/ui registry and changed to the box UI tokens. Each file names its source. |
+| **Beautiful UI** (jChat step card, `apps/hermes-chat/src/parts.tsx`) | **MIT**, © 2026 Shane Levine. The step card follows the row pattern of the component Tool Chips; the code is written for jChat. |
 | **Newsreader**, **Work Sans**, and **Silkscreen** fonts (Research reports, `src/research/fonts.ts`) | **SIL Open Font License 1.1**. The Latin font files come from the npm packages `@fontsource-variable/newsreader`, `@fontsource/work-sans`, and `@fontsource/silkscreen`, and each Research report embeds them. |
 
 ---

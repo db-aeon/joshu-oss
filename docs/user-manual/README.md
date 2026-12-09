@@ -16,7 +16,8 @@ The manual is for a box that you run yourself. You install the box on your own s
 8. [How to use Multiplayer](08-multiplayer.md): let your companion work together with the companions of your team or your family.
 9. [Your desktop apps](09-desktop-apps.md): a short tour of each app.
 10. [Research reports](10-research-reports.md): ask your companion for a report on what was published about a topic.
-11. [Help and common questions](11-help.md).
+11. [Pictures, video, and sound](11-pictures-video-and-sound.md): ask your companion for a picture, a video, a voiceover, or music, and make a video ad step by step on a whiteboard.
+12. [Help and common questions](12-help.md).
 
 ## Five things to try first
 

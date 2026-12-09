@@ -8,14 +8,18 @@ import type {
   CwmWorkspace,
 } from "@joshu/whiteboard-cwm";
 
-interface CwmElementData {
+export interface CwmElementData {
   readonly objectId?: string;
   readonly regionId?: string;
   readonly proposalId?: string;
-  readonly role: "card" | "text" | "region" | "removal" | "action_note";
+  readonly role: "card" | "text" | "region" | "removal" | "action_note" | "media";
   readonly preview: boolean;
   readonly previewText?: string;
   readonly finalElementId?: string;
+  /** Set on the elements that the media drawing code makes for a media card or a storyboard row. */
+  readonly itemKind?: "media" | "scene";
+  /** The storyboard row of a media card, when it has one. */
+  readonly sceneId?: string;
 }
 
 export interface NormalizeOperationsOptions {
@@ -23,12 +27,12 @@ export interface NormalizeOperationsOptions {
   readonly bindingsByObjectId?: Readonly<Record<string, readonly string[]>>;
 }
 
-const metadata = (element: ExcalidrawElement): CwmElementData | null => {
+export const metadata = (element: ExcalidrawElement): CwmElementData | null => {
   const value = (element.customData as { cwm?: unknown } | undefined)?.cwm;
   return typeof value === "object" && value !== null ? (value as CwmElementData) : null;
 };
 
-function stableHash(value: string): string {
+export function stableHash(value: string): string {
   let first = 0x811c9dc5;
   let second = 0x9e3779b9;
   for (let index = 0; index < value.length; index += 1) {
@@ -39,7 +43,7 @@ function stableHash(value: string): string {
   return `${(first >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
 }
 
-function stableElementId(workspaceId: string, entityId: string, role: string): string {
+export function stableElementId(workspaceId: string, entityId: string, role: string): string {
   return `cwm-${role}-${stableHash(`${workspaceId}:${entityId}:${role}`)}`;
 }
 
@@ -165,9 +169,9 @@ export function normalizeSemanticOperations(
   });
 }
 
-function elementBase(
+export function elementBase(
   id: string,
-  type: "rectangle" | "text",
+  type: "rectangle" | "text" | "image",
   geometry: { x: number; y: number; width: number; height: number },
   data: CwmElementData,
 ): Record<string, unknown> {
@@ -204,7 +208,7 @@ const CARD_FONT_SIZE = 18;
 const CARD_FONT_FAMILY = 1;
 const CARD_LINE_HEIGHT = 1.25;
 /** Match Excalidraw BOUND_TEXT_PADDING so bound sticky text sits correctly. */
-const BOUND_TEXT_PADDING = 5;
+export const BOUND_TEXT_PADDING = 5;
 const CARD_MIN_WIDTH = 240;
 const CARD_MIN_HEIGHT = 90;
 const CARD_PACK_COLS = 2;
@@ -218,7 +222,7 @@ const CARD_PACK_ORIGIN_Y = 80;
  * Soft-wrap without canvas metrics so materialization works in Node tests and
  * still produces readable Excalidraw bound text on the canvas.
  */
-function wrapPlainText(text: string, maxWidthPx: number, fontSize: number): string {
+export function wrapPlainText(text: string, maxWidthPx: number, fontSize: number): string {
   const avgCharWidth = fontSize * 0.55;
   const maxChars = Math.max(12, Math.floor(maxWidthPx / avgCharWidth));
   const lines: string[] = [];
@@ -239,7 +243,7 @@ function wrapPlainText(text: string, maxWidthPx: number, fontSize: number): stri
   return lines.join("\n");
 }
 
-function measureWrappedTextHeight(wrapped: string, fontSize: number, lineHeight: number): number {
+export function measureWrappedTextHeight(wrapped: string, fontSize: number, lineHeight: number): number {
   const lineCount = Math.max(1, wrapped.split("\n").length);
   return Math.ceil(lineCount * fontSize * lineHeight);
 }

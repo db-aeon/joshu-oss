@@ -43,7 +43,7 @@ export type OnboardingPromptDefinition = {
   why: string;
   steps: string[];
   mistakes: string[];
-  /** Required setup steps only: the one sentence of the setup mention. */
+  /** The one sentence of the setup mention. Required for a required setup step, optional for a setup tip. */
   mention?: string;
 };
 
@@ -106,7 +106,7 @@ export function parsePrompt(raw: unknown): OnboardingPromptDefinition | null {
     why,
     steps,
     mistakes: textList(o.mistakes),
-    ...(type === "required" ? { mention } : {}),
+    ...(mention ? { mention } : {}),
   };
 }
 

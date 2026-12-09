@@ -3,7 +3,8 @@
  * Precedence: `.joshu/telephone/settings.json` → `/etc/joshu/instance.env` → process.env.
  */
 import { provisionEnvTrim } from "../provisionInstanceEnv.js";
-import { readTelephoneSettingsFile } from "./store.js";
+import { isDirectChannel, type DirectChannel } from "../ownerTasks/types.js";
+import { readTelephoneSettingsFile, type OwnerChannelChoice, type TelephoneSettings } from "./store.js";
 
 function stripWrappingQuotes(raw: string): string {
   return raw.replace(/^["']|["']$/g, "").trim();
@@ -67,6 +68,37 @@ export function resolveOwnerCaller(projectRoot = process.cwd()): string {
   return normalizeOwnerMobile(process.env.TWILIO_OWNER_CALLER?.trim() ?? "");
 }
 
+/** The channel order of a box without a saved order (change owner-direct-channels, decision 4). */
+export const DEFAULT_OWNER_CHANNEL_ORDER: readonly DirectChannel[] = ["sms", "email", "slack", "telegram"];
+
+/**
+ * The channel order of the owner from the Telephone settings: the saved order with unknown and
+ * repeated channels dropped, or the default order, with `email` first when the saved channel choice
+ * is `email`. A channel that is not set up stays in the order; the owner outbox skips it.
+ */
+export function channelOrderOf(settings: Pick<TelephoneSettings, "ownerChannelOrder" | "ownerChannelChoice">): DirectChannel[] {
+  const saved = Array.isArray(settings.ownerChannelOrder) ? settings.ownerChannelOrder.filter(isDirectChannel) : [];
+  const unique = [...new Set(saved)];
+  if (unique.length) return unique;
+  const order = [...DEFAULT_OWNER_CHANNEL_ORDER];
+  return settings.ownerChannelChoice === "email" ? ["email", ...order.filter((c) => c !== "email")] : order;
+}
+
+export function resolveOwnerChannelOrder(projectRoot = process.cwd()): DirectChannel[] {
+  return channelOrderOf(readTelephoneSettingsFile(projectRoot));
+}
+
+/** The channel choice of an order: the first of `sms` and `email` in it (`sms` when neither is in it). */
+export function channelChoiceOf(order: readonly DirectChannel[]): OwnerChannelChoice {
+  const first = order.find((c) => c === "sms" || c === "email");
+  return first === "email" ? "email" : "sms";
+}
+
+/** Channel choice of the owner: the first of `sms` and `email` in the channel order. */
+export function resolveOwnerChannelChoice(projectRoot = process.cwd()): OwnerChannelChoice {
+  return channelChoiceOf(resolveOwnerChannelOrder(projectRoot));
+}
+
 export type TelephoneStatus = {
   phoneNumber: string;
   phoneNumberDisplay: string;
@@ -80,6 +112,10 @@ export type TelephoneStatus = {
   pinConfigured: boolean;
   pinLength: number;
   trustVerifiedCallerId: boolean;
+  /** Channel choice of the owner: the first of `sms` and `email` in the channel order. */
+  ownerChannelChoice: OwnerChannelChoice;
+  /** Channel order of the owner, with the default when none is saved. */
+  ownerChannelOrder: DirectChannel[];
   sources: {
     phoneNumber: "settings-file" | "env" | "unset";
     thinkPassword: "settings-file" | "env" | "unset";
@@ -132,6 +168,8 @@ export function readTelephoneStatus(projectRoot = process.cwd()): TelephoneStatu
     pinConfigured: Boolean(file.pinHash),
     pinLength: file.pinHash ? file.pinLength ?? 0 : 0,
     trustVerifiedCallerId: file.trustVerifiedCallerId === true,
+    ownerChannelChoice: channelChoiceOf(channelOrderOf(file)),
+    ownerChannelOrder: channelOrderOf(file),
     sources: { phoneNumber: phoneSource, thinkPassword: passSource, ownerCaller: ownerSource },
   };
 }

@@ -465,12 +465,12 @@ rect.c-bg-rect { fill: var(--bg); }
           <path data-edge-from="connectors" data-edge-to="joshuapi" data-edge-label="on or off" data-edge-key="6" data-edge-id="owner-switch" data-composition-points="170,140;300,140" data-composition-crossover="halo" data-composition-independent="true" d="M 170 140 L 300 140" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 300 339 L 284 339 Q 276 339 276 347 L 276 458 Q 276 466 268 466 L 133 466 Q 125 466 125 474 L 125 490" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="hermes" data-edge-to="browser" data-edge-label="fallback" data-edge-key="7" data-edge-id="hermes-fallback" data-composition-points="300,339;276,339;276,466;125,466;125,490" data-composition-crossover="halo" data-composition-independent="true" d="M 300 339 L 284 339 Q 276 339 276 347 L 276 458 Q 276 466 268 466 L 133 466 Q 125 466 125 474 L 125 490" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 300 339 L 211.4 339 Q 203.4 339 203.4 347 L 203.4 458 Q 203.4 466 195.4 466 L 133 466 Q 125 466 125 474 L 125 490" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hermes" data-edge-to="browser" data-edge-label="fallback" data-edge-key="7" data-edge-id="hermes-fallback" data-composition-points="300,339;203.4,339;203.4,466;125,466;125,490" data-composition-crossover="halo" data-composition-independent="true" d="M 300 339 L 211.4 339 Q 203.4 339 203.4 347 L 203.4 458 Q 203.4 466 195.4 466 L 133 466 Q 125 466 125 474 L 125 490" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:8">
           <path data-graph-role="automatic-crossover-underlay" d="M 385 364 L 385 490" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="hermes" data-edge-to="media" data-edge-label="image_generate" data-edge-key="8" data-edge-id="hermes-media" data-composition-points="385,364;385,490" data-composition-crossover="halo" data-composition-independent="true" d="M 385 364 L 385 490" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-edge-from="hermes" data-edge-to="media" data-edge-label="image_generate, media_make" data-edge-key="8" data-edge-id="hermes-media" data-composition-points="385,364;385,490" data-composition-crossover="halo" data-composition-independent="true" d="M 385 364 L 385 490" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <path data-edge-from="media" data-edge-to="client" data-edge-label="POST /api/router/media" data-edge-key="9" data-edge-id="media-to-client" data-composition-points="385,550;385,610;970,610;970,550" d="M 385 550 L 385 602 Q 385 610 393 610 L 962 610 Q 970 610 970 602 L 970 550" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         <g data-graph-role="automatic-crossover" style="--step:10">
@@ -579,15 +579,15 @@ rect.c-bg-rect { fill: var(--bg); }
         <text x="125" y="534" class="t-muted" font-size="9" text-anchor="middle">when Data Bodega has no data</text>
         </g>
 
-        <g id="node-media" data-node-id="media" data-node-label="joshu-media plugin" tabindex="0" role="button" aria-label="Focus joshu-media plugin, image and video provider joshu, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="image and video provider joshu" data-node-context="Architecture component">
-          <title>joshu-media plugin · image and video provider joshu · Architecture component</title>
+        <g id="node-media" data-node-id="media" data-node-label="joshu-media plugin" tabindex="0" role="button" aria-label="Focus joshu-media plugin, providers joshu, media_make, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="providers joshu, media_make" data-node-context="Architecture component">
+          <title>joshu-media plugin · providers joshu, media_make · Architecture component</title>
           <rect x="300" y="490" width="170" height="60" rx="6" class="c-mask"/>
           <rect x="300" y="490" width="170" height="60" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(306 496) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="385" y="518" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">joshu-media plugin</text>
-        <text x="385" y="534" class="t-muted" font-size="9" text-anchor="middle">image and video provider joshu</text>
+        <text x="385" y="534" class="t-muted" font-size="9" text-anchor="middle">providers joshu, media_make</text>
         </g>
 
         <g id="node-supervisor" data-node-id="supervisor" data-node-label="MCP supervisor" tabindex="0" role="button" aria-label="Focus MCP supervisor, probes /health, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="probes /health" data-node-context="Architecture component">
@@ -642,12 +642,12 @@ rect.c-bg-rect { fill: var(--bg); }
           <text x="235" y="130" class="t-edge-default" font-size="8" text-anchor="middle">on or off</text>
         </g>
         <g data-edge-from="hermes" data-edge-to="browser" data-edge-label="fallback" data-edge-key="7" data-edge-id="hermes-fallback">
-          <rect x="251.8" y="382.5" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="276" y="392.5" class="t-edge-dashed" font-size="8" text-anchor="middle">fallback</text>
+          <rect x="179.20000000000002" y="382.5" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="203.4" y="392.5" class="t-edge-dashed" font-size="8" text-anchor="middle">fallback</text>
         </g>
-        <g data-edge-from="hermes" data-edge-to="media" data-edge-label="image_generate" data-edge-key="8" data-edge-id="hermes-media">
-          <rect x="301.79999999999995" y="420" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="340.4" y="430" class="t-edge-default" font-size="8" text-anchor="middle">image_generate</text>
+        <g data-edge-from="hermes" data-edge-to="media" data-edge-label="image_generate, media_make" data-edge-key="8" data-edge-id="hermes-media">
+          <rect x="244.20000000000002" y="420" width="134.8" height="14" rx="3" class="c-mask"/>
+          <text x="311.6" y="430" class="t-edge-default" font-size="8" text-anchor="middle">image_generate, media_make</text>
         </g>
         <g data-edge-from="media" data-edge-to="client" data-edge-label="POST /api/router/media" data-edge-key="9" data-edge-id="media-to-client">
           <rect x="619.7" y="590" width="115.6" height="14" rx="3" class="c-mask"/>

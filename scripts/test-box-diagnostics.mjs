@@ -167,6 +167,26 @@ const probeNoYaml = JSON.parse(
   }),
 );
 assert.deepEqual(probeNoYaml.config, expectedConfig, "the probe reads config.yaml with the Hermes Python");
+// The Hermes venv of v0.23.5 and later has ruamel.yaml and no PyYAML (issue #377). The fake Hermes
+// Python runs the real script with python3 -S (no PyYAML) and a stub ruamel.yaml whose safe loader
+// reads JSON, which is also YAML.
+const stubDir = join(home, "stub-ruamel");
+mkdirSync(join(stubDir, "ruamel", "yaml"), { recursive: true });
+writeFileSync(join(stubDir, "ruamel", "__init__.py"), "");
+writeFileSync(
+  join(stubDir, "ruamel", "yaml", "__init__.py"),
+  'import json\nclass YAML:\n    def __init__(self, typ=None, pure=False):\n        assert typ == "safe"\n    def load(self, stream):\n        return json.load(stream)\n',
+);
+const ruamelHermesPython = join(home, "ruamel-hermes-python");
+writeFileSync(ruamelHermesPython, `#!/bin/sh\nPYTHONPATH="${stubDir}" exec python3 -S "$@"\n`, { mode: 0o755 });
+writeFileSync(join(home, "config.yaml"), JSON.stringify({ model: { default: "m1", api_key: "sk-secret" }, toolsets: ["web", "mcp-fal"] }));
+const probeRuamel = JSON.parse(
+  execFileSync("python3", ["-S", "-c", DIAGNOSTICS_PROBE, "hermes_config"], {
+    env: { ...process.env, HERMES_HOME: home, JOSHU_HERMES_PYTHON: ruamelHermesPython },
+    encoding: "utf8",
+  }),
+);
+assert.deepEqual(probeRuamel.config, expectedConfig, "the probe reads config.yaml with ruamel.yaml when the Hermes venv has no PyYAML");
 
 // Single-container mode (change single-container-mode): no docker. The probe runs in the
 // container, the logs are files with a timestamp on each line, and the services are processes.
@@ -216,6 +236,7 @@ assert.deepEqual(probeNoYaml.config, expectedConfig, "the probe reads config.yam
         { query: "health" },
         { query: "logs", args: { source: "voice-realtime", grep: "rotation" } },
         { query: "logs", args: { source: "cloudflared" } },
+        { query: "logs", args: { source: "office" } },
       ],
     },
     single,
@@ -232,6 +253,7 @@ assert.deepEqual(probeNoYaml.config, expectedConfig, "the probe reads config.yam
   assert.equal(byQuery[6].status, 200);
   assert.deepEqual(byQuery[7].lines, [`${stamp(20)} before the rotation`, `${stamp(2)} after the rotation`], "the answer joins .log.1 and .log");
   assert.deepEqual(byQuery[8], { source: "cloudflared", lines: [] }, "cloudflared is a log source");
+  assert.deepEqual(byQuery[9], { source: "office", lines: [] }, "the office editor is a log source");
 
   assert.deepEqual(linesSince(["2026-11-15T10:00:00Z a", "2026-11-15T12:00:00Z b"], "30m", Date.parse("2026-11-15T12:10:00Z")), ["2026-11-15T12:00:00Z b"]);
   assert.deepEqual(linesSince(["no timestamp"], "24h", Date.now()), []);
@@ -243,6 +265,10 @@ assert.deepEqual(probeNoYaml.config, expectedConfig, "the probe reads config.yam
   assert.equal(serviceOfProcess(62, "node dist/index.js", "/opt/joshu/packages/voice-realtime"), "voice-realtime");
   assert.equal(serviceOfProcess(63, "node dist/index.js", "/opt/joshu/packages/instance-agent"), "instance-agent");
   assert.equal(serviceOfProcess(64, "node dist/index.js", "/opt/joshu"), null);
+  assert.equal(serviceOfProcess(65, "./docservice", "/var/www/onlyoffice/documentserver/server/DocService"), "office");
+  assert.equal(serviceOfProcess(66, "./converter", null), "office");
+  assert.equal(serviceOfProcess(67, "nginx: master process nginx -g daemon off;", null), "office");
+  assert.equal(serviceOfProcess(68, "nginx: worker process", null), null, "only the nginx master stands for the office editor");
 }
 
 console.log("test-box-diagnostics: ok");

@@ -25,7 +25,7 @@ SOURCE = Path(__file__).resolve().parent.parent / "src" / "releaseFacts.ts"
 # Runs inside the Hermes checkout. argv[1]: the toolsets of the job as JSON.
 CHILD = r'''
 import json, os, sys
-import yaml
+from hermes_cli.config import load_config
 from cron.scheduler import _resolve_cron_enabled_toolsets
 from run_agent import AIAgent
 from tools.file_tools import write_file_tool
@@ -33,13 +33,16 @@ from tools.memory_tool import memory_tool
 
 home = os.environ["HERMES_HOME"]
 memory_file = os.path.join(home, "memories", "MEMORY.md")
-cfg = yaml.safe_load(open(os.path.join(home, "config.yaml"), encoding="utf-8"))
+# Hermes v0.23 has no PyYAML (it reads YAML with ruamel.yaml); load the config as Hermes does.
+cfg = load_config()
 toolsets = _resolve_cron_enabled_toolsets({"enabled_toolsets": json.loads(sys.argv[1])}, cfg)
 # The same arguments as the AIAgent of a cron job in cron/scheduler.py (run_job).
 agent = AIAgent(model="test/model", api_key="test", base_url="http://127.0.0.1:9/v1", provider="openrouter",
                 enabled_toolsets=toolsets, skip_memory=True, platform="cron", quiet_mode=True)
 denied = json.loads(write_file_tool(memory_file, "x"))
-replaced = json.loads(memory_tool(action="replace", target="memory", old_text="need the browser",
+# Hermes v0.23 calls the action patch (it was replace); old_text is the whole entry, as the prompt says.
+replaced = json.loads(memory_tool(action="patch", target="memory",
+                                  old_text="Calendar events need the browser on calendar.google.com.",
                                   content="Calendar tools write every calendar account.", store=agent._memory_store))
 print(json.dumps({
     "toolsets": toolsets,

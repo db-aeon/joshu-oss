@@ -12,6 +12,7 @@ How the Joshu box stack runs on a host: the processes, paths, variables, and boo
 | Hindsight API (`:8888`) + local Postgres | `joshu-stack` | **Use durable volume** for Postgres data |
 | Hermes gateway (child of Joshu, `api_server` on `:8642`) | `joshu-stack` | Started by Joshu (`HERMES_API_AUTO_START`) |
 | Twilio WSS on Joshu upgrade handler | `joshu-stack` + `voice-realtime` | OpenAI Realtime or Gemini Live S2S on `:8792` (profile `voice-rt`) |
+| Office editor: ONLYOFFICE docservice on `127.0.0.1:8000`, its converter, and its nginx on `127.0.0.1:8793` | `joshu-stack` (single-container mode only) | Started by `vps-start.sh` with `scripts/lib/office-editor.sh`, without supervisord. Caddy serves it under `/onlyoffice/`. `JOSHU_OFFICE_EDITOR=0` turns it off. See [`office-arozos-app.md`](../office-arozos-app.md) |
 | — | `caddy` | TLS + routing for `customer.example.com` |
 | — | `instance-agent` | Control-plane heartbeats and updates (profile `fleet`) |
 
@@ -53,6 +54,8 @@ In single-container mode (`JOSHU_DATA_ROOT` set, a host with no Docker), the sam
 | `JOSHU_DATA_ROOT` | Unset on a Compose host. Set to the persistent disk (for example `/data`) to start in single-container mode |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Single-container mode only: the token of the Cloudflare Tunnel of the box hostname |
 | `JOSHU_STATE_DIR` | `/var/lib/arozos/joshu-state` (set in the sandbox image). Without it, Joshu keeps its state in `<projectRoot>/.joshu`, which is in the writable layer of the container on a box |
+| `JOSHU_OWNER_PROJECTS` | Unset or `false` (default). `true` turns on owner projects: tasks on project boards, platforms `joshu_sms`, `joshu_email`, and `joshu_inbox`, and the owner outbox of tasks. See [`owner-projects.md`](../technical-reference/owner-projects.md#switch-migration-and-rollback) |
+| `JOSHU_OWNER_PROJECTS_STATE_DIR` | Unset: the task files, the project names, and the owner message record are in `owner-projects/` of the Joshu state folder |
 | `TWILIO_*` | Injected per customer via instance-agent / env file |
 
 ## Boot sequence
@@ -67,7 +70,7 @@ Order is preserved in `deploy/scripts/vps-start.sh`:
 6. Start ArozOS (under `supervisord` or separate container in Compose)
 7. Instance-agent registers with control plane (VPS-only)
 
-In single-container mode, Caddy, `cloudflared`, the voice service, and the instance agent start in step 1, right after the env files and the box-secrets file load. They do not wait for the Joshu API. The start script also writes the output of the stack and of each of these processes to `<data root>/logs/<service>.log`, with a UTC timestamp on each line, because a host with no Docker has no `docker logs`. A file over 20 MB moves to `<service>.log.1`.
+In single-container mode, Caddy, `cloudflared`, the office editor, the voice service, and the instance agent start in step 1, right after the env files and the box-secrets file load. They do not wait for the Joshu API. The start script also writes the output of the stack and of each of these processes to `<data root>/logs/<service>.log`, with a UTC timestamp on each line, because a host with no Docker has no `docker logs`. A file over 20 MB moves to `<service>.log.1`. Before it loads the instance config, the start script adds the office editor secret `JOSHU_OFFICE_JWT_SECRET` to it when the key is missing, so the Joshu API and the office editor read the same secret.
 
 In single-container mode the start script is process 1 of the container, and it can restart the box in place: on SIGUSR1 it stops every process under it and starts itself again with the environment that the container started with. The instance agent uses it for `restart`, `rotate_secrets`, and `set_aroz_password`, because it has no Docker to recreate a container. See [`instance-agent-protocol.md`](instance-agent-protocol.md), section "Restart of the box in place".
 
@@ -101,6 +104,7 @@ Design decisions (2026-10):
 - ArozOS: build from `vendor/arozos` → `/opt/arozos-template`
 - Joshu: `npm run build:deploy` (includes `copy-runtime-assets.mjs` → `dist/`), app bundles → template subservices
 - Shared browser: `browser/chromium/` (supervisor, entrypoint, local proxy) → `/opt/browser/`
+- Skill harness: pi at the version of `deploy/pi/package.json` → `/opt/pi/` (plugin `joshu-skill-harness`)
 
 Build locally:
 

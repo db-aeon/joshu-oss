@@ -5,6 +5,12 @@ metadata:
   hermes:
     category: writing
     version: "1.0.0"
+  joshu:
+    harness: pi
+    model: openrouter/deepseek/deepseek-v4.1-flash-1017
+    tools: [read, write, edit, subagent]
+    agents:
+      reviewer: openrouter/anthropic/claude-haiku-5.5
 ---
 
 # Technical Writing Process & Qualification Skill

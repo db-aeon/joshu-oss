@@ -1,0 +1,520 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How a saved login gets into the vault and into a sign-in page",
+    "output": ".archify/technical-reference/saved-logins.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "7b9dcb35fea10c72962da6978bae61c4c856d295"
+    }
+  },
+  "components": [
+    {
+      "id": "handoffPage",
+      "type": "frontend",
+      "label": "Browser handoff page",
+      "sublabel": "question: Save or Not now",
+      "pos": [
+        40,
+        70
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/handoff-save-offer.js",
+          "line": 21,
+          "end_line": 83,
+          "label": "question and two buttons"
+        },
+        {
+          "path": "public/handoff.js",
+          "line": 202,
+          "end_line": 215,
+          "label": "wiring to the two routes"
+        }
+      ]
+    },
+    {
+      "id": "loginsScreen",
+      "type": "frontend",
+      "label": "Logins screen",
+      "sublabel": "jWeb: list, add, import",
+      "pos": [
+        330,
+        70
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/jweb-logins.js",
+          "line": 96,
+          "end_line": 130,
+          "label": "list and Remove"
+        },
+        {
+          "path": "public/jweb-logins.js",
+          "line": 258,
+          "end_line": 309,
+          "label": "import of ticked rows"
+        },
+        {
+          "path": "public/index.html",
+          "line": 166,
+          "end_line": 249,
+          "label": "panel"
+        }
+      ]
+    },
+    {
+      "id": "handoffRoutes",
+      "type": "backend",
+      "label": "Handoff routes",
+      "sublabel": "fill-form, save-login",
+      "pos": [
+        40,
+        240
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "page session",
+      "sources": [
+        {
+          "path": "src/browserHandoff/routes.ts",
+          "line": 601,
+          "end_line": 620,
+          "label": "offer after a fill"
+        },
+        {
+          "path": "src/browserHandoff/routes.ts",
+          "line": 627,
+          "end_line": 669,
+          "label": "POST save-login"
+        },
+        {
+          "path": "src/browserHandoff/routes.ts",
+          "line": 671,
+          "end_line": 680,
+          "label": "POST save-login/decline"
+        }
+      ]
+    },
+    {
+      "id": "loginsRoutes",
+      "type": "backend",
+      "label": "Logins routes",
+      "sublabel": "/api/logins",
+      "pos": [
+        330,
+        240
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "desktop session",
+      "sources": [
+        {
+          "path": "src/savedLoginsRoutes.ts",
+          "line": 36,
+          "end_line": 39,
+          "label": "owner check"
+        },
+        {
+          "path": "src/savedLoginsRoutes.ts",
+          "line": 81,
+          "end_line": 117,
+          "label": "list and add"
+        },
+        {
+          "path": "src/savedLoginsRoutes.ts",
+          "line": 207,
+          "end_line": 219,
+          "label": "remove"
+        }
+      ]
+    },
+    {
+      "id": "importStore",
+      "type": "backend",
+      "label": "Import store",
+      "sublabel": "rows in memory, 10 minutes",
+      "pos": [
+        640,
+        240
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/savedLoginsImport.ts",
+          "line": 81,
+          "end_line": 101,
+          "label": "three columns of the file"
+        },
+        {
+          "path": "src/savedLoginsImport.ts",
+          "line": 118,
+          "end_line": 167,
+          "label": "one-time token"
+        },
+        {
+          "path": "src/savedLoginsRoutes.ts",
+          "line": 119,
+          "end_line": 205,
+          "label": "upload, import, cancel"
+        }
+      ]
+    },
+    {
+      "id": "saveOffer",
+      "type": "backend",
+      "label": "Save offer store",
+      "sublabel": "login in memory, 10 minutes",
+      "pos": [
+        40,
+        410
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/browserHandoff/saveOffer.ts",
+          "line": 128,
+          "end_line": 173,
+          "label": "which fill is a sign-in"
+        },
+        {
+          "path": "src/browserHandoff/saveOffer.ts",
+          "line": 175,
+          "end_line": 204,
+          "label": "take, decline, drop"
+        }
+      ]
+    },
+    {
+      "id": "vaultModule",
+      "type": "backend",
+      "label": "Vault module",
+      "sublabel": "starts the helper",
+      "pos": [
+        330,
+        410
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/savedLogins.ts",
+          "line": 70,
+          "end_line": 95,
+          "label": "login on standard input"
+        },
+        {
+          "path": "src/savedLogins.ts",
+          "line": 113,
+          "end_line": 136,
+          "label": "saveLogins"
+        },
+        {
+          "path": "src/savedLogins.ts",
+          "line": 153,
+          "end_line": 177,
+          "label": "https origin of an address"
+        }
+      ]
+    },
+    {
+      "id": "helper",
+      "type": "backend",
+      "label": "Vault helper",
+      "sublabel": "list, add, remove",
+      "pos": [
+        330,
+        580
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "Python of Hermes",
+      "sources": [
+        {
+          "path": "scripts/hermes-vault-bridge.py",
+          "line": 73,
+          "end_line": 110,
+          "label": "add, then remove the earlier login"
+        },
+        {
+          "path": "scripts/hermes-vault-bridge.py",
+          "line": 122,
+          "end_line": 158,
+          "label": "one command for each run"
+        }
+      ]
+    },
+    {
+      "id": "vault",
+      "type": "database",
+      "label": "Vault of Hermes",
+      "sublabel": "vault.json.enc, vault.key",
+      "pos": [
+        640,
+        580
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "scripts/hermes-vault-bridge.py",
+          "line": 132,
+          "end_line": 144,
+          "label": "vault store of Hermes"
+        }
+      ]
+    },
+    {
+      "id": "companion",
+      "type": "backend",
+      "label": "Companion or worker",
+      "sublabel": "tool browser_vault",
+      "pos": [
+        930,
+        580
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "Hermes",
+      "sources": [
+        {
+          "path": "integrations/hermes/skills/browser/joshu-browser-handoff/SKILL.md",
+          "line": 60,
+          "end_line": 87,
+          "label": "when to list and fill"
+        }
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "Browser guard",
+      "sublabel": "pre_tool_call hook",
+      "pos": [
+        930,
+        410
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-runtime-guard/browser_guard.py",
+          "line": 330,
+          "end_line": 345,
+          "label": "guard of browser_vault"
+        }
+      ],
+      "tag": "Hermes plugin"
+    },
+    {
+      "id": "signInPage",
+      "type": "cloud",
+      "label": "Sign-in page",
+      "sublabel": "shared or worker browser",
+      "pos": [
+        930,
+        240
+      ],
+      "size": [
+        180,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Owner",
+      "wraps": [
+        "handoffPage",
+        "loginsScreen"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Joshu server",
+      "wraps": [
+        "handoffRoutes",
+        "loginsRoutes",
+        "importStore",
+        "saveOffer",
+        "vaultModule"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Hermes",
+      "wraps": [
+        "helper",
+        "vault",
+        "companion"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "page-routes",
+      "from": "handoffPage",
+      "to": "handoffRoutes",
+      "label": "typed values, then Save"
+    },
+    {
+      "id": "routes-offer",
+      "from": "handoffRoutes",
+      "to": "saveOffer",
+      "label": "keeps one login"
+    },
+    {
+      "id": "routes-module",
+      "from": "handoffRoutes",
+      "to": "vaultModule",
+      "label": "on Save",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "screen-routes",
+      "from": "loginsScreen",
+      "to": "loginsRoutes",
+      "label": "list, add, remove, file"
+    },
+    {
+      "id": "routes-import",
+      "from": "loginsRoutes",
+      "to": "importStore",
+      "label": "rows under a token"
+    },
+    {
+      "id": "logins-module",
+      "from": "loginsRoutes",
+      "to": "vaultModule",
+      "label": "add, list, remove"
+    },
+    {
+      "id": "module-helper",
+      "from": "vaultModule",
+      "to": "helper",
+      "label": "JSON on standard input",
+      "variant": "emphasis"
+    },
+    {
+      "id": "helper-vault",
+      "from": "helper",
+      "to": "vault",
+      "label": "add_item, remove_item"
+    },
+    {
+      "id": "companion-vault",
+      "from": "companion",
+      "to": "vault",
+      "label": "list, fill"
+    },
+    {
+      "id": "companion-guard",
+      "from": "companion",
+      "to": "guard",
+      "label": "each call"
+    },
+    {
+      "id": "guard-page",
+      "from": "guard",
+      "to": "signInPage",
+      "label": "wakes the browser"
+    },
+    {
+      "id": "companion-page",
+      "from": "companion",
+      "to": "signInPage",
+      "label": "fill over CDP",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          1160,
+          612
+        ],
+        [
+          1160,
+          272
+        ]
+      ],
+      "labelAt": [
+        1160,
+        440
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Three ways to save a login",
+      "items": [
+        "Save on the browser handoff page, after the owner types the login",
+        "Add in the logins screen of jWeb",
+        "Import of ticked rows of the Chrome passwords file"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Where a password is",
+      "items": [
+        "In memory of the Joshu server for 10 minutes at most",
+        "On standard input of the helper, never in an argument",
+        "In the encrypted vault file of Hermes",
+        "No route and no tool result returns it"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "What Hermes does",
+      "items": [
+        "Checks that the page has the origin of the saved login",
+        "Fills the fields from inside its own process",
+        "Redacts the password from later results"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Who may change the vault",
+      "items": [
+        "The owner, with a desktop session or a browser handoff page",
+        "Not the companion: the routes refuse a call from the box",
+        "The hook refuses the action save_login"
+      ]
+    }
+  ]
+}

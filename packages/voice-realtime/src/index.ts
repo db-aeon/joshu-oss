@@ -29,6 +29,7 @@ import { createGateRouter, msSinceGateStart } from "./gate/routes.js";
 import { redeemUnlockToken } from "./gate/unlockToken.js";
 import { safeEqualToken } from "./safeEqual.js";
 import { TwilioRealtimeSession } from "./twilioRealtimeSession.js";
+import { watchOwnerProjectsSwitch } from "./ownerProjects.js";
 
 const app = express();
 
@@ -310,6 +311,8 @@ server.listen(PORT, HOST, () => {
   );
   console.info(`[voice-realtime]   hermes   ${HERMES_API_BASE_URL}/v1/chat/completions`);
   console.info(`[voice-realtime]   secret   ${MEDIA_STREAM_SECRET ? `set (${MEDIA_STREAM_SECRET.length} chars)` : "MISSING"}`);
+  // Switch JOSHU_OWNER_PROJECTS of the box (change owner-projects), read from Joshu each minute.
+  watchOwnerProjectsSwitch();
   if (web) {
     console.info("[voice-realtime]   browser  WSS /voice-rt/media?token=… (browser_start + PCM24k)");
   }

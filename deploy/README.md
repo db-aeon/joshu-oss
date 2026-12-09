@@ -115,7 +115,7 @@ See [Hermes skills denylist (after upgrade)](#hermes-skills-denylist-after-upgra
 curl -fsS http://127.0.0.1:8795/health
 ```
 
-If summary sends fail with `Unknown tool: mcp_joshu_connectors_*`, see [`docs/connectors.md`](../docs/connectors.md#troubleshooting-unknown-tool-mcp_joshu_connectors_).
+If summary sends fail with `Unknown tool: mcp__joshu_connectors__*`, see [`docs/connectors.md`](../docs/connectors.md#troubleshooting-unknown-tool-mcp__joshu_connectors__).
 
 **gbrain MCP HTTP watchdog:** `vps-start.sh` restarts `:8794` when `session_ready` drops (60s poll). **Empty-index watchdog:** every **`GBRAIN_EMPTY_INDEX_WATCHDOG_SEC`** (default 300s) runs `ensure-gbrain-indexed.sh --check-only` and auto-recovers when disk has `.md` but the index is empty.
 
@@ -145,7 +145,7 @@ The release images are the only source of code on a box:
 | `instance-agent` (profile `fleet`) | agent image (`JOSHU_INSTANCE_AGENT_IMAGE_REF`) |
 | `voice-realtime` (profile `voice-rt`) | voice image (`JOSHU_VOICE_IMAGE_REF`) |
 
-The host keeps only configuration (`/etc/joshu`), the Docker volumes, the host bundle, the hotfix overlay, and backups. Compose mounts **no host code** into `joshu-stack`. The one exception is the hotfix overlay `/opt/joshu/hotfix/scripts/`: at boot, `vps-start.sh` copies those files over the image scripts (`bash scripts/hotpatch-boot.sh root@host <path>`). Each upgrade empties the hotfix overlay.
+The host keeps only configuration (`/etc/joshu`), the Docker volumes, the host bundle, the hotfix overlay, and backups. Compose mounts **no host code** into `joshu-stack`. The one exception is the hotfix overlay `/opt/joshu/hotfix/scripts/`: at boot, `vps-start.sh` copies those files over the image scripts. Each upgrade empties the hotfix overlay. Single-container mode has no hotfix overlay.
 
 A host with no Docker runs the sandbox image as its only container in single-container mode (`JOSHU_DATA_ROOT` set). The stack container then also runs Caddy on plain HTTP port 8080, `cloudflared`, the voice service, and the instance agent from the same image, and it keeps the owner data and `/etc/joshu` under the data root. See [`docs/self-host.md`](../docs/self-host.md), section "Run a box".
 
@@ -154,8 +154,8 @@ The host bundle is in the sandbox image at `/opt/joshu/.image/host/`: `deploy/do
 | You changed | Update path |
 | --- | --- |
 | Anything in the image (`src/`, skills, `factory/`, ArozOS overlays, `public/`, templates, Hermes plugins, `deploy/Dockerfile`) | New release images → upgrade (below) |
-| One boot or bridge script, urgent | `bash scripts/hotpatch-boot.sh root@host <path>` (hotfix overlay), then the next release |
-| New Hermes crons (e.g. proactive tick) | **`bash scripts/repair-fleet-ea-cron-timezone.sh`** after upgrade — crons are not in the image |
+| One boot or bridge script, urgent (Compose host only) | Copy the file to `/opt/joshu/hotfix/scripts/<path>` on the host and restart `joshu-stack`, then ship the next release |
+| EA cron jobs (EA morning, EA evening, EA weekly) | `bash scripts/repair-fleet-ea-cron-timezone.sh` after the upgrade. The cron jobs are not in the image. The start of the Joshu API installs the proactive and onboarding cron jobs itself. |
 
 On a Compose host, upgrade one box over SSH (also the first upgrade of a box that still has a git clone at `/opt/joshu`). A box in single-container mode updates by a new container from the new image instead ([`docs/self-host.md`](../docs/self-host.md), section "Update the box"):
 
@@ -163,7 +163,7 @@ On a Compose host, upgrade one box over SSH (also the first upgrade of a box tha
 bash scripts/upgrade-fleet-box-image.sh root@host <version>
 ```
 
-The script pulls the three images, moves an old clone at `/opt/joshu` aside (and removes credentials from its git remote URLs), writes the host bundle, empties the hotfix overlay, writes the release pins to `instance.env`, and recreates the services. Fleet boxes with the instance agent get the same steps from a control plane release update — see [instance-agent-protocol.md](../docs/vps-sandbox/instance-agent-protocol.md). Read-only check of a box: `bash scripts/audit-box-runtime-drift.sh <slug>`.
+The script pulls the three images, moves an old clone at `/opt/joshu` aside (and removes credentials from its git remote URLs), writes the host bundle, empties the hotfix overlay, writes the release pins to `instance.env`, and recreates the services. Fleet boxes with the instance agent get the same steps from a control plane release update — see [instance-agent-protocol.md](../docs/vps-sandbox/instance-agent-protocol.md). A box in single-container mode on an Agent37 sandbox gets a release update as a rebuild of the sandbox from the new image (`scripts/lib/agent37-box.mjs`). For a read-only check of such a box, run `bash scripts/audit-box-runtime-drift.sh <slug>`. It runs its commands through the sandbox exec API (`scripts/box-exec.mjs`).
 
 ## Smoke checks
 

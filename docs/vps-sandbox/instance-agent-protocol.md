@@ -99,7 +99,7 @@ The column "Agent behavior" tells what the agent does on a Compose host, which i
 | --- | --- | --- |
 | `update` | `{ imageRef, version, voiceImageRef?, instanceAgentImageRef?, hermesRef?, requiresSnap? }` | Two steps (see [Release update steps](#release-update-steps)): prepare (host bundle + agent image, restart the agent), then apply (optional GCS snap, patch `instance.env`, `pull` + `up -d --force-recreate` for `joshu-stack`, and for `voice-realtime` when `JOSHU_VOICE_MODE=realtime_s2s`; wait for `/joshu/api/instance/health`). The agent ignores the old fields `hostGitRequired`, `repoRef`, and `syncDistFromImage`. |
 | `rollback` | `{ imageRef, version? }` | Same as `update` (restores `rollbackImageRef` from control plane) |
-| `restart` | `{ services?: string[] }` | `docker compose restart` subset or all |
+| `restart` | `{ services?: string[] }` | `docker compose restart` subset or all. When the stack container restarts (no services named, or `joshu-stack` among them), the agent waits for health before it acknowledges the command (section "Health wait after a command") |
 | `rotate_secrets` | `{ secrets: { KEY: "value" } }` | Patch `/etc/joshu/instance.env` via `scripts/patch-instance-env.mjs`, copy the Joshu state of the running stack into its volume (see [Release update steps](#release-update-steps)), recreate `joshu-stack` (+ `voice-realtime` when S2S enabled), wait for health. `dist/` comes only from the sandbox image, so a recreate cannot load a mixed `dist/`. |
 | `sync_companion_identity` | `{ joshuName?, joshuImageUrl?, joshuAvatarUrl?, joshuVoiceId?, ownerDisplayName?, ownerEmail?, companionSoulMd? }` | Write `instance.env` + `/etc/joshu/secrets/companion-soul.md`, then `POST /joshu/api/instance/sync-companion-identity` (localhost, `forceSoul: true`); when `joshuVoiceId` is set and voice S2S is enabled, **`force-recreate voice-realtime`** so the new timbre loads. **`formatEnvValue()`** quotes values with spaces (e.g. `JOSHU_OWNER_NAME="Susan Paley"`) so `source instance.env` does not fail |
 | `send_owner_email` | `{ sendId, flowKey, to, subject, bodyPlain, llmModel?, generatedAt? }` | `POST /joshu/api/instance/send-owner-email` (localhost-only). Sends via the box Nylas agent mailbox (`{slug}@joshu.me`) with companion HTML signature; **bypasses action guard**. Recipient must match box owner email. Subject + body go through [telephone placeholder substitution](#owner-email-placeholders) first. Ack may include `result: { messageId, from, placeholders }`. |
@@ -112,7 +112,7 @@ Public desktop is **502 / connection refused for ~2 minutes** while the stack re
 **`rotate_secrets` caveats (2026-09):**
 
 - **`instance.env` bind-mount:** compose must mount **`/etc/joshu` directory**, not `/etc/joshu/instance.env` as a single file. A file bind can leave the agent writing a stale inode while `docker compose --env-file` reads the host file — CP job shows success but running stack keeps old secrets. SSH fallback: `scripts/rotate-exposed-vendor-keys.ts` or `scripts/apply-rotate-secrets-from-job.ts`.
-- **`releaseVersion` mismatch:** agent compares heartbeat `releaseVersion` to `JOSHU_RELEASE_VERSION` in its boot env. If the container was not recreated after `instance.env` changed, health wait can time out (600s). Recreate **instance-agent** after patching env on the host.
+- **`releaseVersion` mismatch:** agent compares heartbeat `releaseVersion` to `JOSHU_RELEASE_VERSION` in its boot env. If the container was not recreated after `instance.env` changed, health wait can time out (1500s). Recreate **instance-agent** after patching env on the host.
 
 **`ao.db` visibility:** instance-agent has docker.sock + `/opt/joshu`, not `/var/lib/docker`. [`scripts/arozos-reset-password.sh`](../../scripts/arozos-reset-password.sh) is part of the host bundle (`/opt/joshu/scripts/` on the host), because it mounts its Go source into a container through the Docker socket. It must mount the **named volume** (`deploy_joshu_arozos` or `joshu_arozos`) at `/aroz` and write `/aroz/system/ao.db`. Using `docker volume inspect` host paths inside the agent fails with `ao.db not found` (first confirm **2026-08-18** — CP queued the job, hash never written, old login still valid). SSH on the VPS may still pass `AO_DB=` to that host path.
 
@@ -170,7 +170,41 @@ A box that still has a git clone at `/opt/joshu` runs an older agent that uses g
 
 Before queuing an `update`, the control plane stores the previous `deployedImageRef` on `Instance.rollbackImageRef`. If the update job acks `failed`, a `rollback` command is auto-queued with that image tag.
 
-**Agent behavior:** Rollback runs the same two steps as `update` with the rollback image, and skips the GCS pre-update snapshot. The rollback release must have a host bundle and an agent image; a rollback to an older release needs SSH. Post-recreate health wait defaults to **600s** (`INSTANCE_AGENT_HEALTH_WAIT_MS`) because Hermes MCP boot can exceed 5 minutes.
+**Agent behavior:** Rollback runs the same two steps as `update` with the rollback image, and skips the GCS pre-update snapshot. The rollback release must have a host bundle and an agent image; a rollback to an older release needs SSH. Post-recreate health wait defaults to **1500s** (`INSTANCE_AGENT_HEALTH_WAIT_MS`), because Hermes MCP boot can exceed 5 minutes, and the first start on a new Hermes pin also migrates the Hermes databases and the Hindsight database.
+
+### Rollback of a box on a sandbox
+
+A box on a sandbox has no Docker, and its agent refuses `rollback` (section "Single-container mode" below). The operator rolls such a box back by a rebuild of the sandbox from the image of the older release:
+
+```bash
+node scripts/deploy-release.mjs rollback <version> --box <slug> --dry-run
+node scripts/deploy-release.mjs rollback <version> --box <slug>
+```
+
+The script needs the same environment as the canary stage (`AGENT37_API_KEY`, `GHCR_READ_USER`, `GHCR_READ_TOKEN`) and a checkout with tag `v<version>`, because it reads `hermesRef` of `deploy/RELEASE.json` at that tag and at the current checkout. It works in this order:
+
+1. When the older release names another Hermes pin, the script writes a restore request into the box: the file `/var/lib/arozos/joshu-state/hermes-restore-request` with the Hermes commit of the older release.
+2. It writes the release pins, points the box template at the image of the older release, and rebuilds the sandbox. The data root stays.
+3. At the first start on the older image, `deploy/scripts/vps-start.sh` restores the Hermes upgrade backup of that Hermes commit before the Hindsight server and the Hermes gateway start, and it deletes the restore request. The restore brings back `state.db`, the Kanban databases, `cron/jobs.json`, `config.yaml`, and the Hindsight database.
+4. The script waits until the box reports the older release and is healthy.
+
+The Hermes upgrade backups are in `/var/lib/arozos/joshu-state/hermes-upgrade-backups/<Hermes commit>/`. The box saves one at the first start on a new Hermes pin and keeps the two newest. Check that the backup of the target Hermes commit is there before a rollback. Without it, the box ignores the restore request and logs a warning, and the older Hermes starts on databases that a newer Hermes migrated. What the box wrote between the upgrade and the rollback is lost. For a manual rollback, write the restore request with the Hermes commit of the older release before the rebuild. Design: [`hermes-integration.md`](../hermes-integration.md#hermes-upgrade-backup-and-rollback).
+
+### Health wait after a command
+
+After a release update, a rollback, a `rotate_secrets`, a restart in place, or a `restart` that restarts the stack container, the agent polls the health route of the Joshu API until the stack is up, at most `INSTANCE_AGENT_HEALTH_WAIT_MS`. A `restart` of other services only does not wait. The loop is `waitUntilReady` and the rule is `postUpdateHealth`, both in `packages/instance-agent/src/healthWait.ts`:
+
+1. The health route must answer with a release. While it gives no answer that the agent can read, or an answer with no `releaseVersion`, the agent logs `waiting for the health route of the Joshu API...` and polls again. The agent never counts a missing answer as a healthy box.
+2. The answer must report the expected release, in `releaseVersion` or in component `dist`.
+3. Component `dist` must not report a fault for another release.
+4. Hermes must be up, or the grace period for Hermes (`INSTANCE_AGENT_HERMES_GRACE_MS`, default 180 seconds) must still run.
+5. The components `camofox` and `connectorsMcp` must not report a fault.
+
+The agent acknowledges the command as succeeded after the rule passes, and as failed when the wait ends first. So the control plane shows a `restart`, a `rotate_secrets`, or a `set_aroz_password` on a sandbox as `running` for the minutes that the box needs to start. After a `rotate_secrets` on a Compose host, the agent recreates the voice service also when the wait failed, so the voice service has the new secrets. The agent sends no heartbeat during the wait and runs the commands of one heartbeat one after the other, so a command that waits for more than 5 minutes behind another command is skipped as stale. Releases up to 0.1.68 acknowledged these commands some seconds after the restart, while the box was down.
+
+### Snapshot before an update
+
+Before a release update, the agent asks the Joshu API of the running release for a snapshot, and a failed snapshot fails the update. The snapshot code computes the checksum of the archive in chunks (`sha256File` in `packages/box-state/src/snapshot.ts`), so the size of the archive has no limit. Releases up to 0.1.68 read the whole archive in one call, which fails in Node.js for a file of more than 2 GiB.
 
 ### GHCR pull auth (instance-agent)
 
@@ -198,7 +232,7 @@ In single-container mode (`JOSHU_DATA_ROOT` set, a host with no Docker, see [`ru
 - It sends no `runtimeDrift` in the heartbeat, because the drift check reads `docker inspect`.
 - It runs the commands that need no Docker as on a Compose host: `desktop_login`, `send_owner_email`, `sync_companion_identity`, and `diagnostics`.
 - It runs `restart`, `rotate_secrets`, and `set_aroz_password` with a restart of the box in place (see below).
-- It answers `update`, `rollback`, and `deprovision` with error `unsupported_in_single_container_mode` and changes nothing on the box. These commands need the API of the host of the sandbox, which the box has no key for. The operator updates such a box by a rebuild of the sandbox from the new image, with `scripts/deploy-release.mjs` in the canary stage and in the fleet stage.
+- It answers `update`, `rollback`, and `deprovision` with error `unsupported_in_single_container_mode` and changes nothing on the box. These commands need the API of the host of the sandbox, which the box has no key for. The operator updates such a box by a rebuild of the sandbox from the new image, with `scripts/deploy-release.mjs` in the canary stage and in the fleet stage, and rolls it back with stage `rollback` (section "Rollback of a box on a sandbox" above).
 - It answers the `diagnostics` command with no Docker. It runs the read-only probe directly. For query `logs` with a service source (`joshu-stack`, `voice-realtime`, `instance-agent`, `caddy`, `cloudflared`), it reads `<data root>/logs/<service>.log.1` and then `<data root>/logs/<service>.log`, which the start script writes with a UTC timestamp on each line. For query `containers`, it answers `{"containers": [], "singleContainer": true, "processes": [...]}` with the service processes that run.
 
 ### Restart of the box in place
@@ -209,9 +243,9 @@ A box on a sandbox has no Docker, so the agent cannot recreate a container for `
 2. The agent writes the command to `/etc/joshu/secrets/pending-restart-command.json` and sends SIGUSR1 to process 1. `/etc/joshu` is a link to the data root, so both files survive the restart.
 3. The start script stops every process under it: SIGTERM, up to 30 seconds, then SIGKILL. Then it starts itself again (`exec`) with the environment that the container started with, so the new start reads the instance config again. Process 1 keeps its process id, so the container does not stop.
 4. Before ArozOS starts, the new start writes a pending password into the ArozOS database with the helper `/opt/joshu-tools/arozos-reset-password`, which also rotates the session key, so the old desktop sessions end. It writes the result to `/etc/joshu/secrets/aroz-password-result.json` and removes the pending password.
-5. The new agent finds the pending command, waits until the box is healthy (up to `INSTANCE_AGENT_HEALTH_WAIT_MS`, default 600 seconds), reads the password result for `set_aroz_password`, and acknowledges the command.
+5. The new agent finds the pending command, waits until the box is healthy (up to `INSTANCE_AGENT_HEALTH_WAIT_MS`, default 1500 seconds), reads the password result for `set_aroz_password`, and acknowledges the command.
 
-The start script makes `/run/joshu-restart-ready` when it can restart in place: it is process 1 and has the SIGUSR1 handler. The agent checks the file before it changes anything; without it, the agent refuses the command and the box keeps its state. Bash runs the handler when the current step of the start script ends. When the agent still runs 600 seconds after the signal, it cancels: it removes the pending files and acknowledges the command as failed, and the handler ignores a late signal with no pending command. The start script writes the time of each start to `/run/joshu-started-at`, so an agent that started again before the restart (after a crash) waits for it and does not acknowledge the command early. The agent sends no heartbeat between the signal and the health of the new start, and it runs the restart commands of one poll after the others. A `restart` restarts the whole box; field `services` of the payload does not apply. Code: `packages/instance-agent/src/inPlaceRestart.ts` and `scripts/lib/restart-in-place.sh`.
+The start script makes `/run/joshu-restart-ready` when it can restart in place: it is process 1 and has the SIGUSR1 handler. The agent checks the file before it changes anything; without it, the agent refuses the command and the box keeps its state. Bash runs the handler when the current step of the start script ends. When the agent still runs after the health wait (`HEALTH_WAIT_MS`, 1500 seconds) after the signal, it cancels: it removes the pending files and acknowledges the command as failed, and the handler ignores a late signal with no pending command. The start script writes the time of each start to `/run/joshu-started-at`, so an agent that started again before the restart (after a crash) waits for it and does not acknowledge the command early. The agent sends no heartbeat between the signal and the health of the new start, and it runs the restart commands of one poll after the others. A `restart` restarts the whole box; field `services` of the payload does not apply. Code: `packages/instance-agent/src/inPlaceRestart.ts` and `scripts/lib/restart-in-place.sh`.
 
 ## Joshu instance health API
 

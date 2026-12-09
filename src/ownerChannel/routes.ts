@@ -1,7 +1,7 @@
 import type { Request, Response, Router } from "express";
 import { awaitOwnerApproval } from "../actionGuard/gate.js";
 import { isActionGuardEnabled, loadActionGuardPolicy } from "../actionGuard/policy.js";
-import { createPending, cleanupPending } from "../actionGuard/pending.js";
+import { cancelGuardPrompt, openGuardPrompt } from "../actionGuard/pending.js";
 import {
   ownerChannelStatus,
   readOwnerChannelConfig,
@@ -85,7 +85,7 @@ export function registerOwnerChannelRoutes(router: Router, opts: { projectRoot: 
   router.post("/api/owner-channel/test", async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const policy = loadActionGuardPolicy(projectRoot);
-    const pending = createPending(
+    const pending = await openGuardPrompt(
       "owner_channel:test",
       { note: readString(body.note) || "Test approval from Connectors" },
       policy.approvalTimeoutMs,
@@ -93,18 +93,18 @@ export function registerOwnerChannelRoutes(router: Router, opts: { projectRoot: 
     );
     try {
       await notifyOwnerForApproval(
-        pending.id,
+        pending,
         "owner_channel:test",
         { note: readString(body.note) || "Test approval from Connectors" },
         projectRoot,
       );
       res.json({
         ok: true,
-        pendingId: pending.id,
-        message: "Test sent — reply Y or N by SMS to approve or deny.",
+        pendingId: String(pending.id),
+        message: `Test sent — reply YES ${pending.id} or NO ${pending.id} by SMS.`,
       });
     } catch (err) {
-      cleanupPending(pending.id, projectRoot);
+      await cancelGuardPrompt(pending.id, projectRoot);
       res.status(503).json({
         ok: false,
         error: err instanceof Error && "code" in err ? (err as { code: string }).code : "owner_channel_test_failed",

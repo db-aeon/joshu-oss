@@ -67,7 +67,7 @@ export function parseGeminiThinkingLevel(raw: string): GeminiThinkingLevel | und
   return value === "low" || value === "medium" || value === "high" ? value : undefined;
 }
 
-/** Browser thinking level (empty = model default). */
+/** Browser thinking level. Empty: `low` on a model that needs a level (Extended Thinking), else the model default. */
 export const GEMINI_LIVE_THINKING_LEVEL = parseGeminiThinkingLevel(envTrim("GEMINI_LIVE_THINKING_LEVEL"));
 /** Phone defaults to `low` — background reasoning adds latency a caller hears. */
 export const GEMINI_LIVE_PHONE_THINKING_LEVEL: GeminiThinkingLevel =
@@ -138,6 +138,22 @@ export const WEB_SYSTEM_PROMPT = envTrim(
   buildVoiceSystemPrompt(resolvedIdentity, "web", { nativeAsyncTools: VOICE_NATIVE_ASYNC_TOOLS }),
 );
 
+/**
+ * Voice prompt of a surface for one session. While switch `JOSHU_OWNER_PROJECTS` is on, the native
+ * prompt has the rules of capability voice-scribe. A prompt set in the env wins, as before.
+ */
+export function voiceSystemPromptFor(surface: "web" | "phone", ownerProjects: boolean): string {
+  if (surface === "web") {
+    if (!ownerProjects || envTrim("JOSHU_WEB_VOICE_SYSTEM_PROMPT")) return WEB_SYSTEM_PROMPT;
+  } else if (!ownerProjects || envTrim("TWILIO_PHONE_SYSTEM_PROMPT")) {
+    return PHONE_SYSTEM_PROMPT;
+  }
+  return buildVoiceSystemPrompt(resolvedIdentity, surface, {
+    nativeAsyncTools: VOICE_NATIVE_ASYNC_TOOLS,
+    ownerProjects: true,
+  });
+}
+
 export function geminiLiveConfigured(): boolean {
   return Boolean(resolveGeminiApiKey());
 }
@@ -191,9 +207,11 @@ export const PHONE_SYSTEM_PROMPT = envTrim(
 );
 
 /**
- * Phone `think` time budget (native path). Past it the model says it is still
+ * `think` time budget (native path). Past it the model says it is still
  * working and the answer is spoken when it lands — or, after a hang-up,
- * delivered by Joshu's owner outbox.
+ * delivered by Joshu's owner outbox. While switch `JOSHU_OWNER_PROJECTS` is on,
+ * a think call past the budget becomes a task instead, on the phone and in
+ * jChat (change owner-projects, capability voice-scribe).
  */
 export const VOICE_THINK_BUDGET_MS = 10_000;
 

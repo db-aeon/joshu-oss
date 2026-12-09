@@ -27,7 +27,7 @@ A research report reads like a good news page about your topic. Your companion p
 
 Each theme has a headline and one to three paragraphs that explain what happened. Under the paragraphs, you see the article that covers the theme best, and then the other articles, papers, and posts about it. A theme has a picture when one of its sources has a suitable one. Social posts, for example a Reddit thread or a YouTube video, are in the theme that they are about.
 
-Your companion reads the best pages in full, and each number in a theme comes from a page or a post that the theme links to. In the news themes, your companion leaves out product pages, vendor guides, and lists of top products, because they don't report anything that happened. Your companion reads only public sources, so private groups, paid sites, and pages that need a sign-in are not in the report. If a source could not be reached, the report says so, and the report covers the other sources.
+Your companion reads the best pages in full, and each number in a theme comes from a page or a post that the theme links to. In the news themes, your companion leaves out product pages, vendor guides, and lists of top products, because they don't report anything that happened. Your companion reads only public sources, so private groups, paid sites, and pages that need a sign-in are not in the report. If a source could not be reached, the report says so, and the report covers the other sources. The list "Sources searched" at the end of the report has one line for each result, for example "Returned items: Web, Reddit, TikTok" and "Could not be read: YouTube", so you can see which sources worked.
 
 When your companion finds little about a topic, the report has fewer themes and says so.
 
@@ -124,4 +124,4 @@ To set up a regular update in the app, click **New report**. Type the topics, ch
 - The last30days app is gone. If you watched topics in it, your companion moved them into one regular update with the same schedule, and its first update after the change is a starting update. Your old last30days results stay in the folder `research/last30days` in **joshu's files**.
 - Each update stays in the folder `Research` in **joshu's files**, so you can ask your companion about it later, for example "what happened with the Army humanoid contract last month?"
 
-Next: [Help](11-help.md).
+Next: [Pictures, video, and sound](11-pictures-video-and-sound.md).

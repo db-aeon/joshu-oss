@@ -4,7 +4,7 @@ description: "Resolve setup cards on ea-onboarding: required setup steps (profil
 metadata:
   hermes:
     category: joshu
-    version: "1.0.1"
+    version: "1.0.2"
 ---
 
 # EA Onboarding
@@ -13,7 +13,7 @@ metadata:
 
 Two types of card:
 - **Required setup step** (`type: required`): blocked, block kind `needs_input` (an owner question). Gets the daily nudge and the setup mention.
-- **Setup tip** (`type: tip`): blocked with reason `optional setup tip` and no block kind. No nudge, no setup mention. The owner may ignore it; Joshu closes it when its check passes. Setup tips: `tip-connect-work-account` (shows when no connected Google account has the work email; closes when the work account is connected or when the work mail is not on Google), `tip-voice-pin`, `tip-first-phone-request` (closes after the first owner call), `tip-email-a-request` (closes after the first owner email to the box).
+- **Setup tip** (`type: tip`): blocked with reason `optional setup tip` and no block kind. No nudge. After required setup is done, Joshu asks you once to end a reply with the setup tip sentence (setup mention); do not repeat it later. The owner may ignore it; Joshu closes it when its check passes. Setup tips: `tip-connect-work-account` (shows when no connected Google account has the work email; closes when the work account is connected or when the work mail is not on Google), `tip-voice-pin`, `tip-first-phone-request` (closes after the first owner call), `tip-email-a-request` (closes after the first owner email to the box).
 
 Used when:
 - Proactive resolve runs on an `ea-onboarding` blocked card (`proactive:resolve:<taskId>`)

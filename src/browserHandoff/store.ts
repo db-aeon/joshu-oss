@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 
 import type { CloudBrowserStopReason } from "../cloudBrowser.js";
+import type { WorkerBrowserStopReason } from "../workerBrowsers.js";
 import { resolveJoshuPublicApiBase } from "../ownerChannel/publicUrl.js";
 import { ensureBrowserHandoffDir, handoffRecordPath } from "./paths.js";
 import { mintHandoffToken } from "./token.js";
@@ -24,15 +25,20 @@ export type BrowserHandoffRecord = {
   kanbanTaskId?: string;
   /** Hermes session that minted this handoff (e.g. sms:+1…:epoch). */
   hermesSessionKey?: string;
+  /**
+   * The browser that the handoff shows and locks: the name of the worker browser of the caller.
+   * Not set = the shared browser (change worker-browsers).
+   */
+  browser?: string;
   createdAt: string;
   expiresAt: string;
   /** Last owner interaction on the handoff page (heartbeat, overlay poll, fill). */
   lastOwnerActivityAt?: string;
   /** First owner interaction on the handoff page. Unset = the owner has not opened the link yet. */
   ownerOpenedAt?: string;
-  /** Joshu stopped the shared browser while this handoff was pending or soon after it ended. */
+  /** Joshu stopped the browser of this handoff while it was pending or soon after it ended. */
   browserStoppedAt?: string;
-  browserStopReason?: CloudBrowserStopReason;
+  browserStopReason?: CloudBrowserStopReason | WorkerBrowserStopReason;
   completedAt?: string;
   cancelledAt?: string;
   lastScan?: BrowserHandoffLastScan;
@@ -100,7 +106,7 @@ function handoffOwnerActivityAt(record: BrowserHandoffRecord): number {
  * there when they do), then only while the owner was active recently.
  */
 export function pendingHandoffBlocksCloudBrowser(projectRoot: string): boolean {
-  const pending = getPendingHandoff(projectRoot);
+  const pending = getPendingHandoffForBrowser(projectRoot, "");
   if (!pending) return false;
   if (!pending.ownerOpenedAt) return true;
   return Date.now() - handoffOwnerActivityAt(pending) < handoffOwnerActivityMs();
@@ -149,9 +155,31 @@ export function listHandoffRecords(projectRoot: string): BrowserHandoffRecord[] 
   return out;
 }
 
+/** The first pending handoff of any browser. */
 export function getPendingHandoff(projectRoot: string): BrowserHandoffRecord | null {
   for (const record of listHandoffRecords(projectRoot)) {
     if (record.status === "pending") return record;
+  }
+  return null;
+}
+
+/** Each pending handoff. Two browsers can each have one. */
+export function listPendingHandoffs(projectRoot: string): BrowserHandoffRecord[] {
+  return listHandoffRecords(projectRoot).filter((record) => record.status === "pending");
+}
+
+/** The browser of a handoff: the name of a worker browser, or "" for the shared browser. */
+export function handoffBrowser(record: BrowserHandoffRecord): string {
+  return record.browser?.trim() ?? "";
+}
+
+/**
+ * The pending handoff of one browser. `browser` is the name of a worker browser, and "" is the
+ * shared browser. One browser has at most one pending handoff.
+ */
+export function getPendingHandoffForBrowser(projectRoot: string, browser: string): BrowserHandoffRecord | null {
+  for (const record of listHandoffRecords(projectRoot)) {
+    if (record.status === "pending" && handoffBrowser(record) === browser) return record;
   }
   return null;
 }
@@ -172,11 +200,14 @@ export type CreateHandoffInput = {
   instructions: string;
   kanbanTaskId?: string;
   hermesSessionKey?: string;
+  /** Name of the worker browser of the caller. Leave it out for the shared browser. */
+  browser?: string;
   ttlMs?: number;
 };
 
 export function createHandoff(projectRoot: string, input: CreateHandoffInput): BrowserHandoffRecord {
-  const pending = getPendingHandoff(projectRoot);
+  const browser = input.browser?.trim() ?? "";
+  const pending = getPendingHandoffForBrowser(projectRoot, browser);
   if (pending) {
     throw new Error(`browser_handoff_already_pending:${pending.id}`);
   }
@@ -191,6 +222,7 @@ export function createHandoff(projectRoot: string, input: CreateHandoffInput): B
     instructions: input.instructions.trim(),
     kanbanTaskId: input.kanbanTaskId?.trim() || undefined,
     hermesSessionKey: input.hermesSessionKey?.trim() || undefined,
+    browser: browser || undefined,
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(Math.min(now + ttlMs, now + handoffMaxTtlMs())).toISOString(),
     lastOwnerActivityAt: new Date(now).toISOString(),
@@ -292,14 +324,21 @@ export function handoffUrlForRecord(record: BrowserHandoffRecord): string {
   return buildHandoffUrl(record.id, Date.parse(record.expiresAt));
 }
 
-/** True when agent browser writes/navigate must be blocked. */
-export function isBrowserHandoffLocked(projectRoot: string): {
+/**
+ * True when browser calls for one browser must be refused: a handoff of that browser is pending.
+ * `browser` is the name of a worker browser, and "" is the shared browser. A pending handoff of
+ * one browser does not lock another browser.
+ */
+export function isBrowserHandoffLocked(
+  projectRoot: string,
+  browser = "",
+): {
   locked: boolean;
   handoffId?: string;
   pageUrl?: string;
   instructions?: string;
 } {
-  const pending = getPendingHandoff(projectRoot);
+  const pending = getPendingHandoffForBrowser(projectRoot, browser);
   if (!pending) return { locked: false };
   return {
     locked: true,
@@ -309,9 +348,9 @@ export function isBrowserHandoffLocked(projectRoot: string): {
   };
 }
 
-/** Pinned checkout URL while a handoff is pending (blocks start-URL bootstrap). */
+/** Pinned checkout URL while a handoff of the shared browser is pending (blocks start-URL bootstrap). */
 export function getPendingHandoffPinUrl(projectRoot: string): string | undefined {
-  return getPendingHandoff(projectRoot)?.pageUrl;
+  return getPendingHandoffForBrowser(projectRoot, "")?.pageUrl;
 }
 
 export function markSmsContinuationDelivered(
@@ -342,18 +381,21 @@ function handoffEndedAtMs(record: BrowserHandoffRecord): number {
 }
 
 /**
- * Joshu stopped the shared browser: stamp each handoff whose staged page went with
+ * Joshu stopped a browser: stamp each handoff of that browser whose staged page went with
  * it (pending, or ended within the last hour), so browser_handoff_status can tell
- * the companion the true reason.
+ * the companion the true reason. `browser` is the name of a worker browser, and "" is the
+ * shared browser.
  */
 export function markHandoffsBrowserStopped(
   projectRoot: string,
-  reason: CloudBrowserStopReason,
+  reason: CloudBrowserStopReason | WorkerBrowserStopReason,
   nowMs = Date.now(),
+  browser = "",
 ): BrowserHandoffRecord[] {
   const stamped: BrowserHandoffRecord[] = [];
   for (const record of listHandoffRecords(projectRoot)) {
     if (record.browserStoppedAt) continue;
+    if (handoffBrowser(record) !== browser) continue;
     if (record.status !== "pending") {
       const endedMs = handoffEndedAtMs(record);
       if (!Number.isFinite(endedMs) || nowMs - endedMs > BROWSER_STOP_STAMP_WINDOW_MS) continue;
@@ -370,12 +412,20 @@ export function markHandoffsBrowserStopped(
 }
 
 function browserStopSentence(record: BrowserHandoffRecord): string {
+  const reason = record.browserStopReason;
   const why =
-    record.browserStopReason === "idle"
+    reason === "idle" || reason === "closed"
       ? "because nothing used it, to save cost"
-      : "because the Joshu service restarted";
+      : reason === "owner"
+        ? "because the owner restarted it in jWeb"
+        : reason === "run_ended"
+          ? "because the run that used it ended"
+          : reason === "task_ended"
+            ? "because its Kanban task was done, blocked, or archived"
+            : "because the Joshu service restarted";
+  const which = handoffBrowser(record) ? "the browser of this task" : "the shared browser";
   return (
-    `Joshu stopped the shared browser at ${record.browserStoppedAt} ${why}, so the staged page ` +
+    `Joshu stopped ${which} at ${record.browserStoppedAt} ${why}, so the staged page ` +
     "(for example a cart or a half-filled form) is gone. The website did not cause this."
   );
 }
@@ -388,7 +438,9 @@ export function handoffStatusMessage(record: BrowserHandoffRecord): string {
     case "pending":
       if (record.browserStoppedAt) {
         return (
-          "The owner opened the browser handoff page and then left it idle." +
+          (record.browserStopReason === "owner"
+            ? "The browser handoff did not finish."
+            : "The owner opened the browser handoff page and then left it idle.") +
           stopped +
           " Cancel this browser handoff before you use the browser again." +
           restage

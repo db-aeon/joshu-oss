@@ -15,6 +15,13 @@ export const JOSHU_ESSENTIAL_HERMES_SKILLS = [
   // native-mcp / kanban-worker were folded into hermes-agent + KANBAN_GUIDANCE (Hermes >= 0.20)
   "mcporter",
   "joshu-browser",
+  // Office skills (change office-editor): build, format, and check Word, Excel, and PowerPoint
+  // files. Hermes v0.23 merged them into microsoft-office; older pins have the three skills.
+  // Their render, PDF, and recalculate steps call soffice, the office convert command.
+  "microsoft-office",
+  "docx",
+  "xlsx",
+  "powerpoint",
 ] as const;
 
 function normalizeSkillNames(names: unknown): string[] {
@@ -77,6 +84,24 @@ export async function loadProductEnabledSkills(
     const raw = await readFile(filePath, "utf8");
     const doc = YAML.parse(raw) as { enabled?: unknown } | null;
     return normalizeSkillNames(doc?.enabled);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/**
+ * Load the locked skills from integrations/hermes/skills-enabled.yaml (list `locked`).
+ * Joshu locks each of them with `hermes curator lock`, so the companion and the Hermes
+ * learning step cannot change the box skill (change technical-writing-box-skill).
+ */
+export async function loadProductLockedSkills(
+  filePath = process.env.JOSHU_HERMES_SKILLS_ENABLED_FILE?.trim() || DEFAULT_HERMES_SKILLS_ENABLED_FILE,
+): Promise<string[]> {
+  try {
+    const raw = await readFile(filePath, "utf8");
+    const doc = YAML.parse(raw) as { locked?: unknown } | null;
+    return [...new Set(normalizeSkillNames(doc?.locked))].sort();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;

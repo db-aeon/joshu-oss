@@ -4,12 +4,14 @@
 
 # Debian 13 (trixie), the same release as the sandbox image before change remove-camofox.
 ARG BASE_IMAGE=debian:trixie-slim
+# The upstream Hermes release image of the Hermes pin, by digest (stage hermes_upstream).
+# Stage hermes_staged fails the build when its install stamp names another commit.
+ARG HERMES_UPSTREAM_IMAGE=nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854
 
 FROM ${BASE_IMAGE} AS builder
 
-ARG HERMES_AGENT_REPO=https://github.com/NousResearch/hermes-agent.git
-# v2026.8.3 → Hermes Agent v0.20.0 (synced from deploy/RELEASE.json)
-ARG HERMES_AGENT_REF=3c27eb6234bf91b8ceee9e9071591b31e9b148cb
+# v0.23.5 → Hermes Agent v0.23.5 (synced from deploy/RELEASE.json)
+ARG HERMES_AGENT_REF=a428f5344f777ccafe389c79d5b09384abef1437
 ARG GO_VERSION=1.26.11
 ARG PGVECTOR_REPO=https://github.com/pgvector/pgvector.git
 ARG PGVECTOR_REF=v0.8.1
@@ -24,116 +26,53 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash build-essential ca-certificates curl git postgresql-server-dev-${POSTGRES_VERSION} python3-venv rsync \
     && rm -rf /var/lib/apt/lists/*
 
-# Hermes web (v0.20+) requires Node >=22.22. Install via NodeSource — copying node_modules
-# from node:22-bookworm-slim breaks npm (minipass-fetch "Class extends value undefined").
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -f /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/npx \
-    && node -v | grep -E '^v22\.' \
-    && npm -v
-
 # Go for ArozOS build
 RUN rm -rf /usr/local/go \
     && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | tar -C /usr/local -xz \
     && ln -sf /usr/local/go/bin/go /usr/local/bin/go
 
-# Hermes venv (image build extras)
-# Hermes dashboard: `npm install` in web/ puts the dev tools of the Hermes npm workspace
-# into /opt/hermes-agent/node_modules (about 300 MB: vite, vitest, jsdom, undici). The
-# build bakes the dashboard into hermes_cli/web_dist and then removes node_modules, so
-# the image ships none of those packages. The Chat tab of the dashboard has no prebuilt
-# TUI in this image, so Hermes installs and builds the TUI the first time someone opens it.
-# Extra installs are constrained to Hermes' own mcp/starlette pins: hindsight pulls
-# claude-agent-sdk, which otherwise upgrades mcp to 2.x. mcp 2.x drops
-# streamablehttp_client, and Hermes then silently disables every HTTP MCP server
-# (joshu_connectors email/SMS tools, composio, gbrain). The import check fails the
-# build instead of shipping that regression.
-# Security overrides of exact Hermes pins: Pillow 13.0.0 fixes 39 advisories of
-# 2026-10 in the image decoders (the companion opens images that anyone can send it),
-# and PyJWT 2.15.1 fixes GHSA-pxh4-856f-4h89 and older ones. Drop each override when
-# the Hermes pin reaches it (Hermes v0.22.5 has Pillow 13).
-# cryptography: Hermes pins 48.0.1, and hindsight-api-slim 0.7.2 asks for <47 and
-# downgrades it, so the image installs it again. 50.0.2 fixes GHSA-g6cj-pr64-35w5 and
-# GHSA-jwv3-5hgf-82ww. Hindsight does not import cryptography, and Hindsight 1.1.0
-# asks for >=50.
-# More overrides of exact Hermes pins (security bulletins log of 2026-10-24): mcp 1.30.0
-# (GHSA-84m7-p3x7-pcfv, Hermes pins 1.28.1; it is installed before the pins are frozen,
-# so Hindsight is constrained to it), brotlicffi 1.2.1.0 (GHSA-9v8h-qqgm-4m35, a
-# critical write out of bounds in the Brotli decoder, Hermes pins 1.2.0.1), PyNaCl
-# 1.6.2 (discord.py 2.7.1 caps it at <1.6, and Hermes overrides that cap in uv, which
-# pip ignores).
-# Security release 0.1.66 (Trivy scan of 0.1.65): pyasn1 0.6.5, tornado 6.6.1, litellm
-# 1.108.10 (GHSA-2rwg-2wh4-7c4f, fixed in 1.108.6), and filelock 4.2.10. litellm 1.108.6
-# and later allow filelock <5, so the old <4.0 cap no longer holds filelock on 3.x.
-RUN git init "${HERMES_DIR}" \
-    && cd "${HERMES_DIR}" \
-    && git remote add origin "${HERMES_AGENT_REPO}" \
-    && git fetch --depth 1 origin "${HERMES_AGENT_REF}" \
-    && git checkout --detach FETCH_HEAD \
-    && python3 -m venv venv \
-    && venv/bin/pip install --upgrade pip setuptools wheel \
-    && venv/bin/pip install --no-cache-dir -e '.[cli,pty,mcp,acp,google,bedrock,web,youtube,voice,messaging]' 'aiohttp>=3.13.3,<4' \
-    && venv/bin/pip install --no-cache-dir 'mcp==1.30.0' \
-    && venv/bin/pip freeze | grep -iE '^(mcp|starlette)==' > /tmp/hermes-core-pins.txt \
-    && venv/bin/pip install --no-cache-dir -c /tmp/hermes-core-pins.txt 'hindsight-api-slim[embedded-db]==0.7.2' 'hindsight-client==0.7.2' langfuse \
-    && venv/bin/pip install --no-cache-dir -c /tmp/hermes-core-pins.txt 'cryptography==50.0.2' 'Pillow==13.0.0' 'PyJWT[crypto]==2.15.1' \
-       'brotlicffi==1.2.1.0' 'PyNaCl==1.6.2' \
-       'pyasn1==0.6.5' 'tornado==6.6.1' 'litellm==1.108.10' 'filelock==4.2.10' \
-    && venv/bin/python -c 'import PIL, jwt, cryptography; assert (PIL.__version__, jwt.__version__, cryptography.__version__) == ("13.0.0", "2.15.1", "50.0.2")' \
-    && venv/bin/python -c 'import importlib.metadata as m; v = {p: m.version(p) for p in ("mcp", "brotlicffi", "PyNaCl", "pyasn1", "tornado", "litellm", "filelock")}; print(v); assert v == {"mcp": "1.30.0", "brotlicffi": "1.2.1.0", "PyNaCl": "1.6.2", "pyasn1": "0.6.5", "tornado": "6.6.1", "litellm": "1.108.10", "filelock": "4.2.10"}' \
-    && venv/bin/python -c 'import brotlicffi, nacl.secret; assert brotlicffi.decompress(brotlicffi.compress(b"joshu")) == b"joshu"' \
-    && venv/bin/python -c 'from mcp.client.streamable_http import streamablehttp_client' \
-    && rm -f /tmp/hermes-core-pins.txt \
-    && cd web \
-    && npm install --include=dev \
-    && npm run build \
-    && cd .. \
-    && rm -rf node_modules web/node_modules /root/.npm \
-    && test -f hermes_cli/web_dist/index.html \
-    && test ! -e node_modules
-
-# v0.20+ applicators (Python) plus legacy .patch fallbacks for older pins.
-COPY scripts/hermes-langfuse-system-prompt.patch \
-     scripts/hermes-langfuse-user-id.patch \
-     scripts/hermes-langfuse-openrouter-cost.patch \
-     scripts/hermes-openrouter-usage-include.patch \
-     scripts/hermes-content-filter.patch \
-     scripts/patch-hermes-langfuse-openrouter.py \
-     scripts/patch-hermes-content-filter-v020.py \
-     scripts/patch-hermes-read-file-utf8.py \
-     scripts/patch-hermes-ea-kanban-no-autodecompose.py \
-     scripts/patch-hermes-kanban-worker-terminate-on-complete.py \
-     scripts/patch-hermes-dsml-stream-scrub.py \
-     scripts/patch-hermes-openrouter-data-collection.py \
-     scripts/patch-hindsight-openrouter-rerank.py \
-     scripts/apply-hermes-langfuse-patches.sh \
-     scripts/apply-hermes-kanban-ws-base-path-patch.sh \
-     scripts/apply-hermes-content-filter-patch.sh \
-     scripts/apply-hermes-read-file-utf8-patch.sh \
-     scripts/apply-hermes-ea-kanban-no-autodecompose.sh \
-     scripts/apply-hermes-kanban-worker-terminate-on-complete.sh \
-     scripts/apply-hermes-dsml-stream-scrub.sh \
-     scripts/apply-hermes-openrouter-data-collection.sh \
-     scripts/patch-hermes-pairing-reply.py \
-     scripts/apply-hermes-pairing-reply.sh \
-     scripts/patch-hermes-approval-no-permanent.py \
-     scripts/apply-hermes-approval-no-permanent.sh \
-     scripts/patch-hermes-slack-group-dm.py \
-     scripts/apply-hermes-slack-group-dm.sh \
-     /tmp/joshu-hermes-patches/
-RUN HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-langfuse-patches.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-kanban-ws-base-path-patch.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-content-filter-patch.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-read-file-utf8-patch.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-ea-kanban-no-autodecompose.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-kanban-worker-terminate-on-complete.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-dsml-stream-scrub.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-openrouter-data-collection.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-pairing-reply.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-approval-no-permanent.sh \
-    && HERMES_DIR="${HERMES_DIR}" bash /tmp/joshu-hermes-patches/apply-hermes-slack-group-dm.sh \
-    && "${HERMES_DIR}/venv/bin/python" /tmp/joshu-hermes-patches/patch-hindsight-openrouter-rerank.py \
-    && rm -rf "${HERMES_DIR}/.git" /root/.cache/pip /tmp/joshu-hermes-patches
+# Hindsight server in its own Python environment (change hermes-v0234-upgrade, design.md
+# decision 4), so its dependencies never move a package of the Hermes environment. It uses
+# the Python 3.13 of Debian; Hermes brings its own Python 3.14 (stage hermes_staged below).
+# LiteLLM comes only with the Hindsight server (hindsight-api-slim 1.3.1 asks for
+# litellm>=1.109.0, with no upper limit). The pin keeps a new LiteLLM release out of the image
+# until a person checks it (malicious litellm 1.107.0, 2026-10-21). 1.110.2 has the fixes of
+# GHSA-4xm2-x5g5-wc8q (1.108.13) and GHSA-w5h5-479w-p5hx (1.110.0), issue #322.
+# Packages that a box does not use (issue #332). Hindsight imports each of them only for a
+# setting that a box does not use, so the image leaves them out:
+# - extra embedded-db (pg0-embedded) runs its own PostgreSQL; a box uses the PostgreSQL 17 of
+#   the image (HINDSIGHT_API_DATABASE_URL);
+# - claude-agent-sdk is only for HINDSIGHT_API_LLM_PROVIDER=claude-code;
+# - litellm is only for the LLM providers litellm, litellmrouter, and bedrock, and for the
+#   embeddings and reranker providers litellm and litellm-sdk.
+# A box uses the LLM provider openrouter, the embeddings provider google, and the reranker
+# openrouter (cohere/rerank-v3.5; Hindsight runs it on the cohere package, not on litellm),
+# google, or rrf. pip installs litellm with hindsight-api-slim, so the pin stays: the build never
+# installs an unchecked LiteLLM release, not even for the short time before the uninstall.
+# onnxruntime stays: MarkItDown, which Hindsight uses to read files, needs it through magika.
+# Hindsight 1.3.0 gave the openai client an httpx.Timeout, and httpx2 2.17.0 (2026-11-30), which
+# openai 3.x uses, refuses it, so the server stopped at start. 1.3.1 builds the timeout with
+# openai.Timeout. The check after the install makes the OpenRouter client of the Hindsight
+# server with its own code, so the build fails when a new openai or httpx2 release breaks the
+# client again; `hindsight-api --help` does not make the client.
+# OpenTelemetry 1.46.0 (2026-12-04) made each argument of `get_logger` after the name a keyword
+# argument. FastAPI 0.165 passes the version as a positional argument, so each request to the
+# Hindsight server failed, and the server did not start (issue #387). 1.46.1 takes the positional
+# arguments again, so the install leaves out 1.46.0 only. The last check sends one request through
+# FastAPI with an OpenTelemetry logger provider set, as the server does, so the build fails when
+# a new FastAPI or OpenTelemetry release breaks a request again.
+ARG HINDSIGHT_API_VERSION=1.3.1
+ARG LITELLM_VERSION=1.110.2
+RUN python3 -m venv /opt/hindsight/venv \
+    && /opt/hindsight/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/hindsight/venv/bin/pip install --no-cache-dir "hindsight-api-slim==${HINDSIGHT_API_VERSION}" "litellm==${LITELLM_VERSION}" "opentelemetry-api!=1.46.0" "opentelemetry-sdk!=1.46.0" \
+    && /opt/hindsight/venv/bin/python -c "import importlib.metadata as m; v = m.version('litellm'); print('litellm', v); assert v == '${LITELLM_VERSION}', v" \
+    && /opt/hindsight/venv/bin/pip uninstall --yes claude-agent-sdk litellm \
+    && /opt/hindsight/venv/bin/python -c "import importlib.util as u; left = [n for n in ('claude_agent_sdk', 'litellm', 'pg0') if u.find_spec(n)]; assert not left, left; import openai, cohere, google.genai, google.auth, markitdown, hindsight_api.engine.embeddings, hindsight_api.engine.cross_encoder, hindsight_api.engine.providers.openai_compatible_llm; print('hindsight venv ok')" \
+    && /opt/hindsight/venv/bin/python -c "from hindsight_api.engine.providers.openai_compatible_llm import OpenAICompatibleLLM; OpenAICompatibleLLM(provider='openrouter', api_key='build-check', base_url='https://openrouter.ai/api/v1', model='build-check', timeout=30.0); print('hindsight openrouter client ok')" \
+    && /opt/hindsight/venv/bin/hindsight-api --help >/dev/null \
+    && /opt/hindsight/venv/bin/python -c "from opentelemetry import _logs; from opentelemetry.sdk._logs import LoggerProvider; _logs.set_logger_provider(LoggerProvider()); from fastapi import FastAPI; from fastapi.testclient import TestClient; app = FastAPI(); app.get('/build-check')(lambda: {'ok': True}); r = TestClient(app).get('/build-check'); assert r.status_code == 200, r.status_code; print('hindsight fastapi request ok')" \
+    && rm -rf /root/.cache/pip
 
 # Hindsight uses local PostgreSQL on VPS. Build pgvector with portable flags so
 # the extension does not depend on the builder CPU's native instruction set.
@@ -156,17 +95,44 @@ ENV HERMES_BIN=${HERMES_DIR}/venv/bin/hermes \
 
 # Build the ArozOS template in the builder stage so Go and source do not land in
 # the runtime image.
+# Layer order: the Go builds copy only their own sources first, so the build layer
+# cache keeps them when only app code (dist, scripts, subservices) changes.
 WORKDIR ${APP_DIR}
+COPY patches/arozos ./patches/arozos
+COPY vendor/arozos ./vendor/arozos
+COPY scripts/apply-arozos-patches.sh ./scripts/apply-arozos-patches.sh
+
+# Go modules of ArozOS above its go.mod, for the Trivy findings of 0.1.65 (x/crypto,
+# x/net, x/image, x/text). go get also raises what they need. The vendor/arozos pin
+# e3819d1 already has go-git v5.19.2, go-billy v5.9.0, and compress v1.18.7, so those
+# three are not in the list any more. Drop a version here when the pin reaches it.
+# github.com/pion/dtls/v3 3.1.13 fixes GHSA-7c2r-jhm9-43vf (critical, DTLS handshake signature
+# confusion); the pin has 3.1.4 as an indirect module (security bulletins of 2026-12-01).
+RUN bash ${APP_DIR}/scripts/apply-arozos-patches.sh \
+    && cd ${APP_DIR}/vendor/arozos/src \
+    && go get golang.org/x/net@v0.62.0 golang.org/x/image@v0.45.0 github.com/pion/dtls/v3@v3.1.13 \
+    && go mod download \
+    && go build -o ${AROZ_TEMPLATE}/arozos . \
+    && mkdir -p ${AROZ_TEMPLATE}/web ${AROZ_TEMPLATE}/system ${AROZ_TEMPLATE}/subservice \
+    && rsync -a web/ ${AROZ_TEMPLATE}/web/ \
+    && rsync -a system/ ${AROZ_TEMPLATE}/system/
+
+# The ArozOS password helper, for a desktop password reset in single-container mode, where no
+# Docker can run it with `go run` (change sandbox-box-commands).
+COPY scripts/arozos-reset-password ./scripts/arozos-reset-password
+RUN cd ${APP_DIR}/scripts/arozos-reset-password \
+    && go build -o /opt/joshu-tools/arozos-reset-password . \
+    && test -x /opt/joshu-tools/arozos-reset-password
+
 COPY dist ./dist
 COPY arozos/subservice ./arozos-subservice-staging
 COPY arozos/icons ./arozos/icons
+COPY arozos/desktop-icons ./arozos/desktop-icons
 COPY arozos/web-overlays-vanilla ./arozos/web-overlays-vanilla
 COPY arozos/system-setting ./arozos/system-setting
 COPY arozos/locale ./arozos/locale
 COPY scripts ./scripts
 COPY proprietary ./proprietary
-COPY patches/arozos ./patches/arozos
-COPY vendor/arozos ./vendor/arozos
 # Fleet: populated by scripts/stage-docker-design-pack.sh before build. OSS: empty marker only.
 COPY .docker-staging/joshu-design /opt/joshu-design
 # Fail closed for branded fleet images — missing pack → vanilla shell on customer boxes.
@@ -176,32 +142,13 @@ RUN if [ "${JOSHU_REQUIRE_DESIGN_PACK}" = "1" ]; then \
         || (echo "JOSHU_REQUIRE_DESIGN_PACK=1 but aroz-paper-shell.css missing under /opt/joshu-design" >&2; exit 1); \
     fi
 
-# The ArozOS password helper, for a desktop password reset in single-container mode, where no
-# Docker can run it with `go run` (change sandbox-box-commands).
-RUN cd ${APP_DIR}/scripts/arozos-reset-password \
-    && go build -o /opt/joshu-tools/arozos-reset-password . \
-    && test -x /opt/joshu-tools/arozos-reset-password
-
-# Go modules of ArozOS above its go.mod, for the Trivy findings of 0.1.65 (x/crypto,
-# x/net, x/image, x/text). go get also raises what they need. The vendor/arozos pin
-# e3819d1 already has go-git v5.19.2, go-billy v5.9.0, and compress v1.18.7, so those
-# three are not in the list any more. Drop a version here when the pin reaches it.
-RUN bash ${APP_DIR}/scripts/apply-arozos-patches.sh \
-    && cd ${APP_DIR}/vendor/arozos/src \
-    && go get golang.org/x/net@v0.62.0 golang.org/x/image@v0.45.0 \
-    && go mod download \
-    && go build -o ${AROZ_TEMPLATE}/arozos . \
-    && mkdir -p ${AROZ_TEMPLATE}/web ${AROZ_TEMPLATE}/system ${AROZ_TEMPLATE}/subservice \
-    && rsync -a web/ ${AROZ_TEMPLATE}/web/ \
-    && rsync -a system/ ${AROZ_TEMPLATE}/system/ \
-    && rsync -a ${APP_DIR}/arozos-subservice-staging/joshu/ ${AROZ_TEMPLATE}/subservice/joshu/ \
+RUN rsync -a ${APP_DIR}/arozos-subservice-staging/joshu/ ${AROZ_TEMPLATE}/subservice/joshu/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/excalidraw/ ${AROZ_TEMPLATE}/subservice/excalidraw/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/md-editor/ ${AROZ_TEMPLATE}/subservice/md-editor/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/hermes-chat/ ${AROZ_TEMPLATE}/subservice/hermes-chat/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/hindsight-viewer/ ${AROZ_TEMPLATE}/subservice/hindsight-viewer/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/file-brain-viewer/ ${AROZ_TEMPLATE}/subservice/file-brain-viewer/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/schedules/ ${AROZ_TEMPLATE}/subservice/schedules/ \
-    && rsync -a ${APP_DIR}/arozos-subservice-staging/jmovie/ ${AROZ_TEMPLATE}/subservice/jmovie/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/jmail/ ${AROZ_TEMPLATE}/subservice/jmail/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/connectors/ ${AROZ_TEMPLATE}/subservice/connectors/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/safety-settings/ ${AROZ_TEMPLATE}/subservice/safety-settings/ \
@@ -210,13 +157,13 @@ RUN bash ${APP_DIR}/scripts/apply-arozos-patches.sh \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/telephone/ ${AROZ_TEMPLATE}/subservice/telephone/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/boss-mode/ ${AROZ_TEMPLATE}/subservice/boss-mode/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/research/ ${AROZ_TEMPLATE}/subservice/research/ \
+    && rsync -a ${APP_DIR}/arozos-subservice-staging/office-app/ ${AROZ_TEMPLATE}/subservice/office-app/ \
     && rsync -a ${APP_DIR}/dist/excalidraw/ ${AROZ_TEMPLATE}/subservice/excalidraw/app/ \
     && rsync -a ${APP_DIR}/dist/md-editor/ ${AROZ_TEMPLATE}/subservice/md-editor/app/ \
     && rsync -a ${APP_DIR}/dist/hermes-chat/ ${AROZ_TEMPLATE}/subservice/hermes-chat/app/ \
     && rsync -a ${APP_DIR}/dist/hindsight-viewer/ ${AROZ_TEMPLATE}/subservice/hindsight-viewer/app/ \
     && rsync -a ${APP_DIR}/dist/file-brain-viewer/ ${AROZ_TEMPLATE}/subservice/file-brain-viewer/app/ \
     && rsync -a ${APP_DIR}/dist/schedules/ ${AROZ_TEMPLATE}/subservice/schedules/app/ \
-    && rsync -a ${APP_DIR}/dist/movie-editor/ ${AROZ_TEMPLATE}/subservice/jmovie/app/ \
     && rsync -a ${APP_DIR}/dist/jmail/ ${AROZ_TEMPLATE}/subservice/jmail/app/ \
     && rsync -a ${APP_DIR}/dist/connectors-app/ ${AROZ_TEMPLATE}/subservice/connectors/app/ \
     && rsync -a ${APP_DIR}/dist/safety-settings/ ${AROZ_TEMPLATE}/subservice/safety-settings/app/ \
@@ -225,14 +172,97 @@ RUN bash ${APP_DIR}/scripts/apply-arozos-patches.sh \
     && rsync -a ${APP_DIR}/dist/telephone/ ${AROZ_TEMPLATE}/subservice/telephone/app/ \
     && rsync -a ${APP_DIR}/dist/boss-mode/ ${AROZ_TEMPLATE}/subservice/boss-mode/app/ \
     && rsync -a ${APP_DIR}/dist/research-app/ ${AROZ_TEMPLATE}/subservice/research/app/ \
+    && rsync -a ${APP_DIR}/dist/office-app/ ${AROZ_TEMPLATE}/subservice/office-app/app/ \
     && bash ${APP_DIR}/scripts/install-proprietary-apps.sh ${AROZ_TEMPLATE}/subservice \
     && chmod +x ${AROZ_TEMPLATE}/subservice/*/start.sh \
     && (python3 ${APP_DIR}/scripts/apply_arozos_joshu_theme.py ${AROZ_TEMPLATE}/web || true)
 
+# Hermes comes from the upstream release image, pinned by digest (change hermes-v0234-upgrade,
+# design.md decision 1). The image holds the Python 3.14 environment built from uv.lock
+# (/opt/hermes/.venv), the tools that the upstream installer pm downloaded with checksums
+# (/opt/hermes/tools: Python, uv, Node 26, ffmpeg, ripgrep, Chromium), the dashboard
+# (hermes_cli/web_dist), the terminal UI (ui-tui), and the install stamps that Hermes reads
+# at start. HERMES_UPSTREAM_IMAGE (top of this file) names the image of the Hermes pin.
+# Stage hermes_staged leaves out the parts that a box does not use (issue #333).
+FROM ${HERMES_UPSTREAM_IMAGE} AS hermes_upstream
+
+FROM hermes_upstream AS hermes_staged
+USER root
+ARG HERMES_AGENT_REF=a428f5344f777ccafe389c79d5b09384abef1437
+# The Hindsight plugin (design.md decision 3): tag integrations/hermes/v2.0.0 of vectorize-io/hindsight.
+ARG HINDSIGHT_PLUGIN_REPO=https://github.com/vectorize-io/hindsight.git
+ARG HINDSIGHT_PLUGIN_REF=0aca9f80ec87237756c445ac27bf9e5affdc67fe
+# Langfuse plugin 2.0.0: the commit that plugin-catalog/langfuse.yaml of the Hermes pin names.
+ARG LANGFUSE_PLUGIN_REPO=https://github.com/NousResearch/hermes-official-plugins.git
+ARG LANGFUSE_PLUGIN_REF=e7a218f26db88426ab3e7376f0e000b6e356f5e7
+# 1. The upstream environment points at /usr/local/bin/python3. In the Joshu image that path
+#    is the Python 3.13 of Debian (the companion scripts need it), so point the environment
+#    at the Python 3.14 of the upstream tools. The environment is relocatable (pyvenv.cfg).
+# 2. Check that the image is the Hermes pin.
+# 3. Install the Hindsight plugin and the Langfuse plugin (scripts/install-hermes-plugin.sh, also
+#    used by the local updater) into /opt/hermes-plugins with the upstream uv. Boxes install no
+#    plugin from the network (security.allow_lazy_installs: false).
+COPY scripts/install-hermes-plugin.sh /tmp/install-hermes-plugin.sh
+RUN set -eu; \
+    py="$(readlink /usr/local/bin/python3)"; \
+    test -x "${py}"; \
+    ln -sfn "${py}" /opt/hermes/.venv/bin/python; \
+    sed -i "s|^home = .*|home = $(dirname "${py}")|" /opt/hermes/.venv/pyvenv.cfg; \
+    /opt/hermes/.venv/bin/python -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'; \
+    stamp_commit="$(/opt/hermes/.venv/bin/python -c 'import json; print(json.load(open("/opt/hermes/install-stamp.json")).get("commit", ""))')"; \
+    if [ "${stamp_commit}" != "${HERMES_AGENT_REF}" ]; then \
+      echo "hermes upstream image is commit ${stamp_commit}, but the Hermes pin is ${HERMES_AGENT_REF}" >&2; exit 1; \
+    fi; \
+    export HERMES_PYTHON=/opt/hermes/.venv/bin/python UV="$(ls -d /opt/hermes/tools/uv-*/uv | head -n 1)"; \
+    PLUGIN_REPO="${HINDSIGHT_PLUGIN_REPO}" PLUGIN_REF="${HINDSIGHT_PLUGIN_REF}" \
+      PLUGIN_SUBDIR=hindsight-integrations/hermes PLUGIN_DIR=/opt/hermes-plugins/hindsight \
+      PLUGIN_IMPORT=hindsight_client bash /tmp/install-hermes-plugin.sh; \
+    PLUGIN_REPO="${LANGFUSE_PLUGIN_REPO}" PLUGIN_REF="${LANGFUSE_PLUGIN_REF}" \
+      PLUGIN_SUBDIR=langfuse PLUGIN_DIR=/opt/hermes-plugins/langfuse \
+      PLUGIN_IMPORT=langfuse bash /tmp/install-hermes-plugin.sh; \
+    ln -sfn .venv /opt/hermes/venv; \
+    rm -f /tmp/install-hermes-plugin.sh
+
+# The Joshu Hermes patches. Each one fails the build when its target moved (spec hermes-pin).
+COPY scripts/apply-hermes-patches.sh scripts/patch-hermes-*.py /tmp/joshu-hermes-patches/
+RUN HERMES_DIR=/opt/hermes bash /tmp/joshu-hermes-patches/apply-hermes-patches.sh \
+    && rm -rf /tmp/joshu-hermes-patches
+
+# Parts of the upstream copy that a box does not use (issue #333). This step runs after the
+# plugin install, which uses the upstream uv.
+# - uv-cache/ only seeds the uv cache of a later Python install. A box installs no Python
+#   package at run time (security.allow_lazy_installs: false).
+# - apps/desktop holds the Hermes desktop app and the Webapp, which Hermes serves only with
+#   webapp.enabled: true. A box runs the dashboard (hermes_cli/web_dist) and no Webapp.
+# - The ffmpeg and Chromium of the upstream tools become links to the ffmpeg and Chromium of
+#   the image. Hermes finds both through the facts of its tool store (tools/facts.json): it puts
+#   the ffmpeg folder first on PATH, and it starts that Chromium when a browser tool has no
+#   browser.cdp_url and no browser provider (a box always sets one of the two). A missing folder would make
+#   Hermes report "install out of sync" at each start, because ffmpeg is a required tool.
+# - The Node 26 of the tools stays: the terminal UI of the dashboard chat runs on it, and Hermes
+#   cannot install another Node on a box.
+RUN set -eu; \
+    test -d /opt/hermes/uv-cache; \
+    test -d /opt/hermes/apps/desktop; \
+    rm -rf /opt/hermes/uv-cache /opt/hermes/apps/desktop; \
+    set -- /opt/hermes/tools/ffmpeg-*; \
+    [ "$#" -eq 1 ] && [ -x "$1/bin/ffmpeg" ] || { echo "expected one ffmpeg in /opt/hermes/tools: $*" >&2; exit 1; }; \
+    rm -rf "$1"; mkdir -p "$1/bin"; \
+    ln -s /usr/bin/ffmpeg "$1/bin/ffmpeg"; ln -s /usr/bin/ffprobe "$1/bin/ffprobe"; \
+    set -- /opt/hermes/tools/chromium-*; \
+    [ "$#" -eq 1 ] && [ -x "$1/chrome-linux64/chrome" ] && [ -f "$1/INSTALLATION_COMPLETE" ] \
+      || { echo "expected one Chromium in /opt/hermes/tools: $*" >&2; exit 1; }; \
+    rm -rf "$1"; mkdir -p "$1/chrome-linux64"; \
+    : > "$1/INSTALLATION_COMPLETE"; \
+    ln -s /usr/bin/chromium "$1/chrome-linux64/chrome"; \
+    du -sh /opt/hermes /opt/hermes/tools
+
 FROM ${BASE_IMAGE} AS runtime
 
-ARG HERMES_AGENT_REF=3c27eb6234bf91b8ceee9e9071591b31e9b148cb
-ARG GBRAIN_REF=fa2c7a6990a7a57b251979ef6e1988ff09529021
+ARG HERMES_AGENT_REF=a428f5344f777ccafe389c79d5b09384abef1437
+ARG GBRAIN_REF=fbf608cf86ea7b2b912ce80151f856a1a47e9533
+# gbrain 0.60 refuses to start on Bun older than 1.4.4, so Bun is pinned with it.
+ARG BUN_VERSION=1.4.4
 ARG POSTGRES_VERSION=17
 
 ENV APP_DIR=/opt/joshu \
@@ -252,7 +282,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -c "import requests" \
     && python3 -m pip install --no-cache-dir --break-system-packages pypdf \
-    && curl -fsSL https://bun.sh/install | bash \
+    && curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
+    && /root/.bun/bin/bun --version | grep -qx "${BUN_VERSION}" \
     && /root/.bun/bin/bun install -g "github:garrytan/gbrain#${GBRAIN_REF}" \
     && curl -fsSL https://astral.sh/uv/install.sh | sh
 
@@ -263,16 +294,96 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && npm -v \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /opt/hermes-agent /opt/hermes-agent
-COPY --from=builder /opt/arozos-template /opt/arozos-template
+# Office editor (change office-editor): ONLYOFFICE Docs Community, unchanged (AGPL v3, see
+# NOTICE). The 10.0 package needs no database, RabbitMQ, or supervisor; its Microsoft core
+# fonts come from Debian contrib. DS_DOCKER_INSTALLATION and policy-rc.d keep the package
+# scripts from starting services during the build. The fonts and theme images are made here,
+# because at first start that took about 10 minutes. The example app is removed. The start
+# script runs the services (scripts/lib/office-editor.sh).
+ARG ONLYOFFICE_VERSION=10.0.0
+ARG ONLYOFFICE_SHA256=c841776e56f4987d38516f5718d7b87b89263436178a03a4bee29fd748a11c20
+RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources \
+    && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d \
+    && echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections \
+    && curl -fsSL -o /tmp/onlyoffice.deb \
+      "https://download.onlyoffice.com/repo/debian/pool/main/o/onlyoffice-documentserver/onlyoffice-documentserver_${ONLYOFFICE_VERSION}_amd64.deb" \
+    && echo "${ONLYOFFICE_SHA256}  /tmp/onlyoffice.deb" | sha256sum -c - \
+    && apt-get update \
+    && DS_DOCKER_INSTALLATION=true DS_PLUGIN_INSTALLATION=false \
+       apt-get install -y --no-install-recommends /tmp/onlyoffice.deb \
+    && [ "$(find /usr/share/fonts/truetype/msttcorefonts -maxdepth 1 -type f -iname '*.ttf' | wc -l)" -ge 30 ] \
+    && rm -f /etc/nginx/sites-enabled/default /usr/sbin/policy-rc.d \
+    && rm -rf /var/www/onlyoffice/documentserver-example \
+    && rm -f /etc/nginx/includes/ds-example.conf && : > /etc/nginx/includes/ds-example.conf \
+    && documentserver-generate-allfonts true \
+    && test -x /var/www/onlyoffice/documentserver/server/DocService/docservice \
+    && id ds \
+    && rm -rf /tmp/onlyoffice.deb /var/lib/apt/lists/* /var/log/onlyoffice
+
+# Joshu names the Hermes folder /opt/hermes-agent and its environment venv/, so both are links.
+COPY --from=hermes_staged /opt/hermes /opt/hermes
+COPY --from=hermes_staged /opt/hermes-plugins /opt/hermes-plugins
+COPY --from=builder /opt/hindsight /opt/hindsight
+# The check asks the Hermes tool store whether it still finds ffmpeg and Chromium through the
+# links of stage hermes_staged, and runs the ffmpeg behind the link.
+RUN ln -sfn /opt/hermes /opt/hermes-agent \
+    && /opt/hermes-agent/venv/bin/hermes --version \
+    && cd /opt/hermes \
+    && HERMES_RUNTIME_DIR=/opt/hermes/tools /opt/hermes/venv/bin/python -c "import pm; from pm.install import drift; d = drift(include_venv=False); print('hermes tool store drift', d); assert 'ffmpeg' not in d and 'node' not in d, d; f = pm.installed_package('ffmpeg'); c = pm.installed_package('chromium'); assert f and c, (f, c); print('hermes tools', f.binary, c.binary)" \
+    && /opt/hermes/tools/ffmpeg-*/bin/ffmpeg -version >/dev/null \
+    && test -x /opt/hermes/tools/chromium-*/chrome-linux64/chrome
 COPY --from=builder /opt/joshu-tools /opt/joshu-tools
-COPY --from=builder /opt/joshu-design /opt/joshu-design
 COPY --from=builder /usr/lib/postgresql/${POSTGRES_VERSION}/lib/vector.so /usr/lib/postgresql/${POSTGRES_VERSION}/lib/vector.so
 COPY --from=builder /usr/share/postgresql/${POSTGRES_VERSION}/extension/vector* /usr/share/postgresql/${POSTGRES_VERSION}/extension/
 
+# Dependency layers come before the app files, so the build layer cache keeps them when
+# only app code changes. Each one copies only the files that its install reads.
+# browser-use pins old versions exactly, so install the security fixes after it:
+# Pillow (image decoders), aiohttp (8 advisories of 2026-10), pypdf 6.21.4 (denial of service
+# in PDF parsing), anyio (TLS host name encoding), and mcp 2.2.0 (GHSA-84m7-p3x7-pcfv).
+# Drop each override when browser-use reaches it. pip itself is updated first, because
+# the venv copy (25.1.1) has advisories that are fixed in 26.
+COPY browser/chromium/requirements.txt /opt/browser/
+RUN python3 -m venv /opt/browser/venv \
+    && /opt/browser/venv/bin/pip install --no-cache-dir --upgrade 'pip>=26.2' \
+    && /opt/browser/venv/bin/pip install --no-cache-dir -r /opt/browser/requirements.txt \
+    && /opt/browser/venv/bin/pip install --no-cache-dir 'pillow==13.0.0' 'aiohttp==3.14.5' 'pypdf==6.21.4' 'anyio==4.14.2' 'mcp==2.2.0' \
+    && /opt/browser/venv/bin/python -c 'import PIL, aiohttp, pypdf, anyio, mcp, browser_use; import importlib.metadata as m; assert m.version("mcp") == "2.2.0"; print("browser venv ok", PIL.__version__, aiohttp.__version__, pypdf.__version__, m.version("mcp"))' \
+    && rm -rf /root/.cache/pip
+
+COPY browser/chromium/package.json /opt/browser/
+RUN cd /opt/browser && npm install --omit=dev --no-audit --no-fund \
+    && npm cache clean --force
+
+# The skill harness (pi) for skills with a harness flag (plugin joshu-skill-harness). The pin is in
+# deploy/pi/package.json. The plugin finds pi at /opt/pi/node_modules/.bin/pi.
+COPY deploy/pi/package.json deploy/pi/package-lock.json /opt/pi/
+RUN cd /opt/pi && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && npm cache clean --force \
+    && test "$(/opt/pi/node_modules/.bin/pi --version)" = "$(node -p 'require("/opt/pi/package.json").dependencies["@earendil-works/pi-coding-agent"]')" \
+    && test -f /opt/pi/node_modules/@earendil-works/pi-coding-agent/examples/extensions/subagent/index.ts
+
 WORKDIR ${APP_DIR}
 COPY deploy/runtime/package.json deploy/runtime/package-lock.json ./
-COPY patches ./patches
+COPY packages/app-sdk/package.json ./packages/app-sdk/
+COPY packages/box-state/package.json ./packages/box-state/
+COPY packages/email-signature/package.json ./packages/email-signature/
+COPY packages/whiteboard-cwm/package.json ./packages/whiteboard-cwm/
+COPY patches/http-proxy+1.18.1.patch /tmp/joshu-runtime-patches/
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && (patch --batch --forward -p1 -i /tmp/joshu-runtime-patches/http-proxy+1.18.1.patch || true) \
+    && npm cache clean --force \
+    && rm -rf /tmp/joshu-runtime-patches
+
+COPY packages/voice-realtime/package.json ${APP_DIR}/packages/voice-realtime/
+COPY packages/instance-agent/package.json ${APP_DIR}/packages/instance-agent/
+RUN cd ${APP_DIR}/packages/voice-realtime && npm install --no-audit --no-fund \
+    && cd ${APP_DIR}/packages/instance-agent && npm install --no-audit --no-fund \
+    && npm cache clean --force
+
+# The ArozOS template holds the subservices and dist apps, so it changes with app code.
+COPY --from=builder /opt/arozos-template /opt/arozos-template
+COPY --from=builder /opt/joshu-design /opt/joshu-design
 COPY dist ./dist
 # Public Chat-with-files HTML (cwd lookup). Also bundled at dist/shareChat/ui/.
 COPY apps/share-chat ./apps/share-chat
@@ -281,37 +392,23 @@ COPY integrations ./integrations
 COPY .hermes ./.hermes
 COPY templates ./templates
 COPY factory ./factory
-COPY packages/app-sdk/package.json ./packages/app-sdk/
 COPY packages/app-sdk/dist ./packages/app-sdk/dist/
-COPY packages/box-state/package.json ./packages/box-state/
 COPY packages/box-state/dist ./packages/box-state/dist/
-COPY packages/email-signature/package.json ./packages/email-signature/
 COPY packages/email-signature/dist ./packages/email-signature/dist/
-COPY packages/whiteboard-cwm/package.json ./packages/whiteboard-cwm/
+COPY packages/hermes-gateway-client/package.json ./packages/hermes-gateway-client/
+COPY packages/hermes-gateway-client/dist ./packages/hermes-gateway-client/dist/
 COPY packages/whiteboard-cwm/dist ./packages/whiteboard-cwm/dist/
 COPY arozos/icons ./arozos/icons
+COPY arozos/desktop-icons ./arozos/desktop-icons
 COPY arozos/web-overlays-vanilla ./arozos/web-overlays-vanilla
 COPY arozos/system-setting ./arozos/system-setting
 COPY arozos/locale ./arozos/locale
 COPY scripts ./scripts
 COPY deploy/scripts/vps-start.sh ${APP_DIR}/scripts/vps-start.sh
 COPY deploy/RELEASE.json ${APP_DIR}/RELEASE.json
-COPY browser/chromium/package.json browser/chromium/supervisor.mjs browser/chromium/localProxy.mjs browser/chromium/entrypoint.sh browser/chromium/agent-service.py browser/chromium/requirements.txt /opt/browser/
-# browser-use pins old versions exactly, so install the security fixes after it:
-# Pillow (image decoders), aiohttp (8 advisories of 2026-10), pypdf 6.21.4 (denial of service
-# in PDF parsing), anyio (TLS host name encoding), and mcp 2.2.0 (GHSA-84m7-p3x7-pcfv).
-# Drop each override when browser-use reaches it. pip itself is updated first, because
-# the venv copy (25.1.1) has advisories that are fixed in 26.
-RUN python3 -m venv /opt/browser/venv \
-    && /opt/browser/venv/bin/pip install --no-cache-dir --upgrade 'pip>=26.2' \
-    && /opt/browser/venv/bin/pip install --no-cache-dir -r /opt/browser/requirements.txt \
-    && /opt/browser/venv/bin/pip install --no-cache-dir 'pillow==13.0.0' 'aiohttp==3.14.5' 'pypdf==6.21.4' 'anyio==4.14.2' 'mcp==2.2.0' \
-    && /opt/browser/venv/bin/python -c 'import PIL, aiohttp, pypdf, anyio, mcp, browser_use; import importlib.metadata as m; assert m.version("mcp") == "2.2.0"; print("browser venv ok", PIL.__version__, aiohttp.__version__, pypdf.__version__, m.version("mcp"))'
+COPY browser/chromium/supervisor.mjs browser/chromium/localProxy.mjs browser/chromium/idleTabs.mjs browser/chromium/entrypoint.sh browser/chromium/agent-service.py /opt/browser/
 
-RUN cd /opt/browser && npm install --omit=dev --no-audit --no-fund \
-    && chmod +x /opt/browser/entrypoint.sh \
-    && cd ${APP_DIR} && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-    && (patch --batch --forward -p1 -i patches/http-proxy+1.18.1.patch || true) \
+RUN chmod +x /opt/browser/entrypoint.sh \
     && node scripts/patch-gbrain.mjs /root/.bun/install/global/node_modules/gbrain \
     && chmod +x ${APP_DIR}/scripts/vps-start.sh \
     && chmod +x ${APP_DIR}/scripts/bootstrap-joshu-files.sh \
@@ -330,13 +427,15 @@ RUN cd /opt/browser && npm install --omit=dev --no-audit --no-fund \
     && chmod +x ${APP_DIR}/scripts/joshu-box-factory-apply.sh \
     && chmod +x ${APP_DIR}/scripts/ensure-hermes-gbrain-mcp.mjs \
     && npm cache clean --force \
-    && rm -rf /root/.cache/pip /tmp/* ${APP_DIR}/patches \
+    && rm -rf /root/.cache/pip /tmp/* \
     && test -f node_modules/@joshu/app-sdk/dist/index.js \
     || (echo "ERROR: @joshu/app-sdk dist missing after npm ci" >&2; exit 1) \
     && test -f node_modules/@joshu/box-state/dist/index.js \
     || (echo "ERROR: @joshu/box-state dist missing after npm ci" >&2; exit 1) \
     && test -f node_modules/@joshu/email-signature/dist/index.js \
     || (echo "ERROR: @joshu/email-signature dist missing after npm ci" >&2; exit 1) \
+    && test -f node_modules/@joshu/hermes-gateway-client/dist/node/gateway-client.js \
+    || (echo "ERROR: @joshu/hermes-gateway-client dist missing after npm ci" >&2; exit 1) \
     && test -f node_modules/@joshu/whiteboard-cwm/dist/index.js \
     || (echo "ERROR: @joshu/whiteboard-cwm dist missing after npm ci" >&2; exit 1)
 
@@ -350,6 +449,8 @@ RUN node scripts/copy-runtime-assets.mjs --check \
 RUN mkdir -p /opt/joshu/.image \
     && cp -a ${APP_DIR}/scripts /opt/joshu/.image/scripts \
     && chmod +x /opt/joshu/.image/scripts/vps-start.sh \
+    && chmod +x ${APP_DIR}/scripts/office-convert.mjs \
+    && ln -sf ${APP_DIR}/scripts/office-convert.mjs /usr/local/bin/soffice \
     && test -f /opt/joshu/.image/scripts/vps-start.sh \
     && test -f /opt/joshu/.image/scripts/drop-control-plane-models.mjs \
     && test -f ${APP_DIR}/dist/joshuOpenRouterDefaults.js \
@@ -390,8 +491,9 @@ RUN curl -fsSL -o /usr/local/bin/cloudflared \
     && cloudflared --version
 COPY packages/voice-realtime/ ${APP_DIR}/packages/voice-realtime/
 COPY packages/instance-agent/ ${APP_DIR}/packages/instance-agent/
-RUN cd ${APP_DIR}/packages/voice-realtime && npm install --no-audit --no-fund && npm run build && npm prune --omit=dev \
-    && cd ${APP_DIR}/packages/instance-agent && npm install --no-audit --no-fund && npm run build && npm prune --omit=dev \
+# Their dependencies are installed above, before the app files.
+RUN cd ${APP_DIR}/packages/voice-realtime && npm run build && npm prune --omit=dev \
+    && cd ${APP_DIR}/packages/instance-agent && npm run build && npm prune --omit=dev \
     && npm cache clean --force \
     && test -f ${APP_DIR}/packages/voice-realtime/dist/index.js \
     && test -f ${APP_DIR}/packages/instance-agent/dist/index.js \
@@ -410,6 +512,12 @@ RUN node -e 'const fs = require("fs"); \
 
 RUN id -u hindsight >/dev/null 2>&1 || useradd --create-home --home-dir /home/hindsight --shell /usr/sbin/nologin hindsight
 
+# Joshu runs the Hermes gateway as root with HERMES_HOME=/root/.hermes, as it did before Hermes
+# v0.23. Since v0.23, Hermes refuses a root gateway in /opt/hermes of its upstream image unless
+# this flag is set, because the upstream entrypoint drops to the user hermes. Joshu does not use
+# that entrypoint, and every process that writes HERMES_HOME runs as root.
+ENV HERMES_ALLOW_ROOT_GATEWAY=1
+
 ENV PATH="/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     PUBLIC_BASE_PATH=/joshu \
     PORT=8788 \
@@ -420,6 +528,10 @@ ENV PATH="/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
     HINDSIGHT_POSTGRES_DATA_DIR=/var/lib/postgresql/hindsight/data \
     HERMES_BIN=${HERMES_DIR}/venv/bin/hermes \
     HERMES_AGENT_REF=${HERMES_AGENT_REF} \
+    HERMES_RUNTIME_DIR=/opt/hermes/tools \
+    HERMES_WEB_DIST=/opt/hermes/hermes_cli/web_dist \
+    HERMES_TUI_DIR=/opt/hermes/ui-tui \
+    HINDSIGHT_API_BIN=/opt/hindsight/venv/bin/hindsight-api \
     NODE_ENV=production
 
 EXPOSE 8787 8788

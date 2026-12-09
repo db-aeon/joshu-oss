@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  buildAppAgentSystemMessages,
   buildWhiteboardBoardMutationNudge,
+  formatSelectedItemsGrounding,
   isExcalidrawBoardMutatingAction,
   latestUserText,
   requiresExcalidrawBoardMutation,
@@ -56,4 +59,29 @@ test("board mutation nudge mentions protocol and guiActions", () => {
   const nudge = buildWhiteboardBoardMutationNudge();
   assert.match(nudge, /PROTOCOL VIOLATION/);
   assert.match(nudge, /proposeTransaction/);
+});
+
+test("two selected media cards are named by their id and their kind", () => {
+  const gui = {
+    selectionSource: "live",
+    selectedItems: [
+      { id: "cwm-card-a", type: "image", text: "A dog on a red sofa", cwmObjectId: "obj-0001", mediaKind: "picture" },
+      { id: "cwm-card-b", type: "image", text: "The dog jumps off the sofa", cwmObjectId: "obj-0002", mediaKind: "video" },
+      { id: "sticky", type: "rectangle", text: "Call the printer" },
+    ],
+  };
+  const grounding = formatSelectedItemsGrounding(gui);
+  assert.ok(grounding);
+  assert.match(grounding, /media card obj-0001 \(picture\): A dog on a red sofa/);
+  assert.match(grounding, /media card obj-0002 \(video\): The dog jumps off the sofa/);
+  assert.match(grounding, /"Call the printer"/);
+
+  const manifest = JSON.parse(
+    readFileSync(new URL("../arozos/subservice/excalidraw/joshu.app.json", import.meta.url), "utf8"),
+  );
+  const [message] = buildAppAgentSystemMessages(manifest, { mode: "embedded", gui });
+  const prompt = String(message?.content ?? "");
+  assert.match(prompt, /REQUIRED CANVAS SELECTION[^\n]*"cwmObjectId":"obj-0002","mediaKind":"video"/);
+  assert.match(prompt, /A selectedItems entry with mediaKind is a media card/);
+  assert.match(prompt, /A transaction cannot add or change a media card or a storyboard row/);
 });

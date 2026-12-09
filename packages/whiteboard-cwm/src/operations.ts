@@ -31,11 +31,36 @@ export function createEmptyWorkspace(input: CreateWorkspaceInput): CwmWorkspace 
   };
 }
 
+const MEDIA_CARD_ID = /^obj-(\d{4,})$/;
+
+/** The number of a media card id (`obj-0003` gives 3), or null for another id. */
+export function mediaCardNumber(id: string): number | null {
+  const match = MEDIA_CARD_ID.exec(id);
+  if (match === null) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** The id of the media card with this number, for example `obj-0003`. */
+export function mediaCardId(number: number): string {
+  return `obj-${String(number).padStart(4, "0")}`;
+}
+
+/** The id that the next media card of this whiteboard gets. A deleted id is not used again. */
+export function nextMediaCardId(workspace: CwmWorkspace): string {
+  return mediaCardId((workspace.mediaCounter ?? 0) + 1);
+}
+
 export function upsertObject(workspace: CwmWorkspace, object: CwmObject): CwmWorkspace {
-  return {
+  const next: CwmWorkspace = {
     ...workspace,
     objects: { ...workspace.objects, [object.id]: object },
   };
+  if (object.kind !== "media") return next;
+  // The counter follows the highest media card id, and removing a media card leaves it.
+  const number = mediaCardNumber(object.id) ?? 0;
+  const counter = Math.max(workspace.mediaCounter ?? 0, number);
+  return counter > 0 ? { ...next, mediaCounter: counter } : next;
 }
 
 /**

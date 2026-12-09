@@ -72,8 +72,8 @@ assert.deepEqual(ids(selectFactsToCheck(FACTS, null, "0.0.0-dev")), [], "dev bui
   assert.match(prompt, /\/root\/\.hermes\/memories\/MEMORY\.md \(memory tool target "memory"\)/);
   assert.match(prompt, /\/root\/\.hermes\/memories\/USER\.md \(target "user"\)/);
   // Issue #175: the write guard refuses write_file and patch in memories/, so the job uses the memory tool.
-  assert.match(prompt, /change the entry with the memory tool: action "remove" with old_text, or action "replace"/);
-  assert.match(prompt, /Do not use write_file or patch/);
+  assert.match(prompt, /change the entry with the memory tool: action "remove" with old_text, or action "patch" with old_text set to the whole entry/);
+  assert.match(prompt, /Do not use the file tools write_file and patch/);
   assert.doesNotMatch(prompt, /Edit with patch/, "no memory edit with the file tools");
   assert.match(prompt, /do not create skills/);
   // Factory skills are left to the skills seed; box-made skills under skills/joshu/ are checked.

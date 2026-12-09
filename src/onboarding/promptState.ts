@@ -18,6 +18,8 @@ export type OnboardingPromptState = {
   prompts: Record<string, OnboardingPromptEntryState>;
   /** Setup mention: the owner-local date (YYYY-MM-DD) of the last setup mention on each channel. */
   mentions?: Record<string, string>;
+  /** Setup tip mention: the owner-local date (YYYY-MM-DD) when each setup tip was mentioned. Each tip is mentioned once. */
+  tipMentions?: Record<string, string>;
 };
 
 export const DEFAULT_ONBOARDING_PROMPT_STATE: OnboardingPromptState = {
@@ -54,7 +56,13 @@ export function readOnboardingPromptState(projectRoot = process.cwd()): Onboardi
       if (typeof date === "string" && date.trim()) mentions[channel] = date.trim();
     }
   }
-  return { schemaVersion: 1, prompts, mentions };
+  const tipMentions: Record<string, string> = {};
+  if (raw.tipMentions && typeof raw.tipMentions === "object") {
+    for (const [id, date] of Object.entries(raw.tipMentions)) {
+      if (typeof date === "string" && date.trim()) tipMentions[id] = date.trim();
+    }
+  }
+  return { schemaVersion: 1, prompts, mentions, tipMentions };
 }
 
 export function writeOnboardingPromptState(

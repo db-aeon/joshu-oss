@@ -45,6 +45,9 @@ import {
 import { withOwnerSmsMutex } from "./twilioSmsOwnerMutex.js";
 import type { RealtimeGoalBroker } from "./realtimeGoals/broker.js";
 import type { RealtimeGoalOrigin } from "./realtimeGoals/types.js";
+import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
+import { recordOwnerSmsIn } from "./ownerChannel/outbox/recordWriters.js";
+import { forwardOwnerSms, type OwnerSmsInbound } from "./ownerChannel/outbox/smsPlatform.js";
 
 export { twilioSmsGatewayEnabled } from "./twilioSmsSend.js";
 
@@ -143,6 +146,73 @@ export async function continueStoppedSmsTurn(
   }
 }
 
+/** The SMS send of the webhook (tests replace it). */
+let gatewaySendSms: (to: string, body: string) => Promise<unknown> = sendSms;
+
+export function setTwilioSmsGatewaySendForTests(send?: (to: string, body: string) => Promise<unknown>): void {
+  gatewaySendSms = send ?? sendSms;
+}
+
+/** The fixed reply to a carrier keyword (STOP, HELP, START), or null for any other text. */
+export function carrierKeywordReply(body: string): string | null {
+  const kw = keywordBody(body);
+  if (kw === "STOP" || kw === "STOPALL" || kw === "UNSUBSCRIBE" || kw === "CANCEL" || kw === "END" || kw === "QUIT") {
+    return "You are unsubscribed from Joshu SMS. Reply START to opt back in.";
+  }
+  if (kw === "HELP" || kw === "INFO") {
+    return "Joshu owner-only SMS with your box. Msg frequency varies. Reply STOP to cancel. Support: info@joshu.me";
+  }
+  if (kw === "START" || kw === "UNSTOP") return "Joshu SMS enabled for this number. Text your box anytime.";
+  return null;
+}
+
+export type OwnerProjectsSmsDeps = {
+  projectRoot?: string;
+  ownerMobile?: () => string;
+  sendSms?: (to: string, body: string) => Promise<unknown>;
+  approvalIngress?: (from: string, body: string, projectRoot: string) => Promise<boolean>;
+  forward?: (message: OwnerSmsInbound, projectRoot: string) => Promise<unknown>;
+  record?: (projectRoot: string, input: { from: string; text: string }) => Promise<unknown>;
+};
+
+/**
+ * An owner text while switch JOSHU_OWNER_PROJECTS is on (task 5.1, design decision 4): after the
+ * owner check, the approval replies, and STOP, START, and HELP, every other text goes to the
+ * listener of platform joshu_sms. No nudge keyword, no realtime-goal router, and no SMS turn of
+ * Joshu: the Hermes gateway answers it in the joshu_sms session. Returns what happened.
+ */
+export async function handleOwnerProjectsSms(
+  input: { from: string; body: string; messageSid: string },
+  deps: OwnerProjectsSmsDeps = {},
+): Promise<"not_owner" | "approval" | "keyword" | "empty" | "forwarded" | "no_owner"> {
+  const projectRoot = deps.projectRoot ?? process.cwd();
+  const send = deps.sendSms ?? gatewaySendSms;
+  const ownerCaller = (deps.ownerMobile ?? (() => ownerSmsPhone()))();
+  const { from, body, messageSid } = input;
+  if (!ownerCaller) {
+    console.warn("[twilio-sms] inbound ignored — set owner mobile in Telephone (or TWILIO_OWNER_CALLER)");
+    return "no_owner";
+  }
+  if (!phonesMatch(from, ownerCaller)) {
+    await send(from, "Joshu SMS is owner-only. This number does not accept texts from unknown senders.");
+    return "not_owner";
+  }
+  const keywordReply = carrierKeywordReply(body);
+  if (keywordReply) {
+    await send(from, keywordReply);
+    return "keyword";
+  }
+  // A reply to an owner prompt, after the carrier keywords and before a companion turn.
+  if (await (deps.approvalIngress ?? handleSmsApprovalIngress)(from, body, projectRoot)) return "approval";
+  const text = body.trim();
+  if (!text) return "empty";
+  const chatId = normalizePhone(ownerCaller);
+  await (deps.record ?? recordOwnerSmsIn)(projectRoot, { from: chatId, text });
+  const message: OwnerSmsInbound = { chat_id: chatId, user_id: chatId, text, message_id: messageSid };
+  await (deps.forward ?? ((m, root) => forwardOwnerSms(m, root, { sendSms: send })))(message, projectRoot);
+  return "forwarded";
+}
+
 export function registerTwilioSmsRoutes(
   router: Router,
   runner: HermesApiRunner,
@@ -176,6 +246,15 @@ export function registerTwilioSmsRoutes(
     const body = typeof req.body?.Body === "string" ? req.body.Body : "";
     const messageSid = typeof req.body?.MessageSid === "string" ? req.body.MessageSid : "";
     console.info(`[twilio-sms] inbound from=${from} sid=${messageSid} body=${body.slice(0, 120)}`);
+
+    if (isOwnerProjectsEnabled()) {
+      // The joshu_sms platform answers; its pending file keeps the text when the listener is down.
+      res.type("text/xml").send("<Response></Response>");
+      void handleOwnerProjectsSms({ from, body, messageSid }).catch((error) => {
+        console.warn("[twilio-sms] owner-projects inbound handler error:", error);
+      });
+      return;
+    }
 
     const configuredOwnerCaller = ownerSmsPhone();
     let durableInboundId: string | undefined;
@@ -219,32 +298,21 @@ export function registerTwilioSmsRoutes(
           return;
         }
         if (!phonesMatch(from, ownerCaller)) {
-          await sendSms(
+          await gatewaySendSms(
             from,
             "Joshu SMS is owner-only. This number does not accept texts from unknown senders.",
           );
           return;
         }
 
-        // Action-guard Y/N takes priority over keyword handlers and Hermes chat.
-        if (await handleSmsApprovalIngress(from, body, process.cwd())) {
+        const keywordReply = carrierKeywordReply(body);
+        if (keywordReply) {
+          await gatewaySendSms(from, keywordReply);
           return;
         }
 
-        const kw = keywordBody(body);
-        if (kw === "STOP" || kw === "STOPALL" || kw === "UNSUBSCRIBE" || kw === "CANCEL" || kw === "END" || kw === "QUIT") {
-          await sendSms(from, "You are unsubscribed from Joshu SMS. Reply START to opt back in.");
-          return;
-        }
-        if (kw === "HELP" || kw === "INFO") {
-          await sendSms(
-            from,
-            "Joshu owner-only SMS with your box. Msg frequency varies. Reply STOP to cancel. Support: info@joshu.me",
-          );
-          return;
-        }
-        if (kw === "START" || kw === "UNSTOP") {
-          await sendSms(from, "Joshu SMS enabled for this number. Text your box anytime.");
+        // A reply to an owner prompt, after the carrier keywords and before Hermes chat.
+        if (await handleSmsApprovalIngress(from, body, process.cwd())) {
           return;
         }
         if (!body.trim()) return;
@@ -270,7 +338,7 @@ export function registerTwilioSmsRoutes(
               return undefined;
             });
           if (stopped) {
-            await sendSms(from, `Done. I stopped the reminder "${stopped.title}".`);
+            await gatewaySendSms(from, `Done. I stopped the reminder "${stopped.title}".`);
             return;
           }
         }
@@ -289,7 +357,7 @@ export function registerTwilioSmsRoutes(
                 projectRoot,
                 ownerReplySnippet: body.trim(),
               });
-              await sendSms(from, ack);
+              await gatewaySendSms(from, ack);
               return;
             }
           }
@@ -299,7 +367,7 @@ export function registerTwilioSmsRoutes(
         if (feedbackKeyword) {
           const fb = await recordProactiveFeedback(body, projectRoot);
           if (fb.ok) {
-            await sendSms(from, fb.message);
+            await gatewaySendSms(from, fb.message);
           }
           return;
         }
@@ -318,7 +386,7 @@ export function registerTwilioSmsRoutes(
             text: body.trim(),
           });
           if (brokerResult.action === "reply") {
-            await sendSms(from, brokerResult.text);
+            await gatewaySendSms(from, brokerResult.text);
             return;
           }
         }
@@ -342,11 +410,11 @@ export function registerTwilioSmsRoutes(
               runner,
             });
             if (resolved.action === "resolved" && resolved.replyText) {
-              await sendSms(from, resolved.replyText);
+              await gatewaySendSms(from, resolved.replyText);
               return;
             }
             if (resolved.action === "error" && resolved.replyText) {
-              await sendSms(from, resolved.replyText);
+              await gatewaySendSms(from, resolved.replyText);
               return;
             }
             if (resolved.action === "fallback_routed") {
@@ -358,7 +426,7 @@ export function registerTwilioSmsRoutes(
               if (resolved.schedulingWokenTaskIds?.length) {
                 ack = `${ack} I'm also picking up the scheduling follow-up now.`;
               }
-              await sendSms(from, ack);
+              await gatewaySendSms(from, ack);
               return;
             }
             if (resolved.action === "error") {
@@ -386,7 +454,7 @@ export function registerTwilioSmsRoutes(
           ];
           // A slow turn gets one interim text so the owner is not left guessing.
           const interim = setTimeout(() => {
-            void sendSms(from, SMS_WORKING_INTERIM).catch(() => undefined);
+            void gatewaySendSms(from, SMS_WORKING_INTERIM).catch(() => undefined);
           }, smsInterimAfterMs());
           interim.unref?.();
           // A turn that keeps making progress (a checkout) runs on; a stalled one stops.
@@ -410,7 +478,7 @@ export function registerTwilioSmsRoutes(
             const stop = smsTurnStopReason(deadline.signal);
             if (!stop) throw error;
             console.warn(`[twilio-sms] ${stop.message}`);
-            await sendSms(from, await continueStoppedSmsTurn(realtimeGoals, smsOrigin, body, stop));
+            await gatewaySendSms(from, await continueStoppedSmsTurn(realtimeGoals, smsOrigin, body, stop));
             return;
           } finally {
             clearTimeout(interim);
@@ -418,17 +486,17 @@ export function registerTwilioSmsRoutes(
           }
           const reply = await ownerSmsTextFromHermesTurn(sessionKey, finalText);
           if (!reply) {
-            await sendSms(from, SMS_EMPTY_REPLY_FALLBACK);
+            await gatewaySendSms(from, SMS_EMPTY_REPLY_FALLBACK);
             return;
           }
-          await sendSms(from, reply);
+          await gatewaySendSms(from, reply);
           await realtimeGoals?.recordBoxTurn(smsOrigin, reply, "hermes").catch(() => undefined);
         });
       } catch (err) {
         intakeHandled = false;
         console.warn("[twilio-sms] inbound handler error:", err);
         try {
-          await sendSms(from, "Joshu hit an error processing that text. Please try again shortly.");
+          await gatewaySendSms(from, "Joshu hit an error processing that text. Please try again shortly.");
           intakeHandled = true;
         } catch {
           /* ignore secondary failure */

@@ -6,13 +6,13 @@ JWEB_SHORTCUT_CONTENT=$'module\njWeb\njWeb\nimg/joshu/browser.png\n'
 JCHAT_SHORTCUT_CONTENT=$'module\njChat\njChat\nimg/joshu/chat.png\n'
 JWHITEBOARD_SHORTCUT_CONTENT=$'module\njWhiteboard\njWhiteboard\nimg/joshu/whiteboard.png\n'
 JNOTES_SHORTCUT_CONTENT=$'module\njNotes\njNotes\nimg/joshu/notes.png\n'
+OFFICE_SHORTCUT_CONTENT=$'module\nOffice\nOffice\nimg/joshu/office.png\n'
 # Stock ArozOS shortcuts: line 2 = display label, line 3 = module name (openModule target).
 FILES_SHORTCUT_CONTENT=$'module\nFiles\nFile Manager\nimg/joshu/file-manager.png\n'
 SETTINGS_SHORTCUT_CONTENT=$'module\nSettings\nSystem Setting\nimg/joshu/system-setting.png\n'
 TRASH_SHORTCUT_CONTENT=$'module\nTrash\nTrash Bin\nimg/joshu/trash.png\n'
 MEMORY_SHORTCUT_CONTENT=$'module\nMemory\nMemory\nimg/joshu/hindsight.png\n'
 FILE_BRAIN_SHORTCUT_CONTENT=$'module\nFile Brain\nFile Brain\nimg/joshu/file-manager.png\n'
-JMOVIE_SHORTCUT_CONTENT=$'module\njMovie\njMovie\nimg/joshu/movie.png\n'
 JMAIL_SHORTCUT_CONTENT=$'module\njMail\njMail\nimg/joshu/mail.png\n'
 SCHEDULES_SHORTCUT_CONTENT=$'module\nSchedules\nSchedules\nimg/joshu/schedules.png\n'
 WELCOME_SHORTCUT_CONTENT=$'module\nWelcome\nWelcome\nimg/joshu/chat.png\n'
@@ -51,16 +51,41 @@ install_hermes_admin_shortcuts() {
   _write_desktop_shortcut "Hermes Admin.shortcut" "${content}"
 }
 
+# Change owner-projects (task 9.3): with switch JOSHU_OWNER_PROJECTS on, a box that Joshu runs
+# (CONTROL_PLANE_URL and JOSHU_INSTANCE_ID set) shows no Hermes Admin shortcut. A self-hosted box
+# keeps it. Returns 0 when the shortcut must not be on the desktop.
+hermes_admin_shortcut_hidden() {
+  [[ "${JOSHU_OWNER_PROJECTS:-}" =~ ^(1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])$ ]] || return 1
+  [[ -n "${CONTROL_PLANE_URL:-}" && -n "${JOSHU_INSTANCE_ID:-}" ]]
+}
+
+remove_hermes_admin_shortcuts() {
+  rm -f "${AROZ_DATA}/system/desktop/template/Hermes Admin.shortcut"
+  local user_desktop
+  for user_desktop in "${AROZ_DATA}"/files/users/*/Desktop; do
+    rm -f "${user_desktop}/Hermes Admin.shortcut" || true
+  done
+}
+
+# Install the Hermes Admin shortcut, or remove it on a box that Joshu runs with owner projects on.
+sync_hermes_admin_shortcuts() {
+  if hermes_admin_shortcut_hidden; then
+    remove_hermes_admin_shortcuts
+  else
+    install_hermes_admin_shortcuts
+  fi
+}
+
 # Subservice dirs baked into AROZ_TEMPLATE and refreshed on each boot.
 JOSHU_AROZ_SUBSERVICE_IDS=(
   joshu
   excalidraw
   md-editor
+  office-app
   hermes-chat
   hindsight-viewer
   file-brain-viewer
   schedules
-  jmovie
   jmail
   connectors
   safety-settings
@@ -70,6 +95,35 @@ JOSHU_AROZ_SUBSERVICE_IDS=(
   boss-mode
   research
 )
+
+# Retired desktop apps: the image no longer ships them (glossary "Retired desktop app").
+# Each entry is "<subservice id>:<desktop shortcut file>". jmovie and placeholder-movie were
+# removed on 2026-11-29 (change remove-movie-editor). Older images wrote Movie.shortcut for
+# the placeholder app.
+JOSHU_AROZ_RETIRED_DESKTOP_APPS=(
+  "jmovie:jMovie.shortcut"
+  "placeholder-movie:Movie.shortcut"
+)
+
+# Remove the app folder and the desktop shortcut of each retired desktop app. Only the app
+# folder (code from the image) and the shortcut file that the box wrote go away. Each other
+# file on the owner Desktop stays, and so does the saved data of the app.
+remove_retired_joshu_desktop_apps() {
+  local entry sub shortcut user_desktop
+  for entry in "${JOSHU_AROZ_RETIRED_DESKTOP_APPS[@]}"; do
+    sub="${entry%%:*}"
+    shortcut="${entry#*:}"
+    if [[ -d "${AROZ_DATA}/subservice/${sub}" ]]; then
+      rm -rf "${AROZ_DATA:?}/subservice/${sub}"
+      echo "[arozos-desktop] removed retired desktop app ${sub}"
+    fi
+    rm -f "${AROZ_DATA}/system/desktop/template/${shortcut}"
+    for user_desktop in "${AROZ_DATA}"/files/users/*/Desktop; do
+      [[ -d "${user_desktop}" ]] || continue
+      rm -f "${user_desktop}/${shortcut}"
+    done
+  done
+}
 
 _write_desktop_shortcut() {
   local rel_path="$1"
@@ -136,6 +190,12 @@ install_jnotes_shortcuts() {
   _write_desktop_shortcut "jNotes.shortcut" "${JNOTES_SHORTCUT_CONTENT}"
 }
 
+# Opened from its icon, the Office app lists the files of the Desktop that it opens
+# (change office-editor, Dan 2026-11-30).
+install_office_shortcuts() {
+  _write_desktop_shortcut "Office.shortcut" "${OFFICE_SHORTCUT_CONTENT}"
+}
+
 install_jchat_shortcuts() {
   rm -f "${AROZ_DATA}/system/desktop/template/Hermes Chat.shortcut"
   _write_desktop_shortcut "jChat.shortcut" "${JCHAT_SHORTCUT_CONTENT}"
@@ -156,14 +216,6 @@ install_memory_shortcuts() {
 
 install_file_brain_shortcuts() {
   _write_desktop_shortcut "File Brain.shortcut" "${FILE_BRAIN_SHORTCUT_CONTENT}"
-}
-
-install_jmovie_shortcuts() {
-  _write_desktop_shortcut "jMovie.shortcut" "${JMOVIE_SHORTCUT_CONTENT}"
-  local user_desktop
-  for user_desktop in "${AROZ_DATA}"/files/users/*/Desktop; do
-    rm -f "${user_desktop}/Movie.shortcut" || true
-  done
 }
 
 install_jmail_shortcuts() {
@@ -223,9 +275,9 @@ install_all_joshu_desktop_shortcuts() {
   install_jchat_shortcuts
   install_jwhiteboard_shortcuts
   install_jnotes_shortcuts
+  install_office_shortcuts
   install_memory_shortcuts
   install_file_brain_shortcuts
-  install_jmovie_shortcuts
   install_jmail_shortcuts
   install_schedules_shortcuts
   install_connectors_shortcuts
@@ -235,7 +287,9 @@ install_all_joshu_desktop_shortcuts() {
   install_telephone_shortcuts
   install_boss_mode_shortcuts
   install_research_shortcuts
-  if [[ "${JOSHU_HERMES_DASHBOARD_ENABLED:-true}" =~ ^(1|true|yes)$ ]]; then
+  if hermes_admin_shortcut_hidden; then
+    remove_hermes_admin_shortcuts
+  elif [[ "${JOSHU_HERMES_DASHBOARD_ENABLED:-true}" =~ ^(1|true|yes)$ ]]; then
     install_hermes_admin_shortcuts
   fi
 }
@@ -258,4 +312,5 @@ sync_joshu_aroz_subservices_from_template() {
     mkdir -p "${AROZ_DATA}/subservice/${sub}"
     rsync -a "${src}/" "${AROZ_DATA}/subservice/${sub}/"
   done
+  remove_retired_joshu_desktop_apps
 }

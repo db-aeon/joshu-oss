@@ -493,4 +493,57 @@ mail_handoff:
   }
 }
 
+// Spec project-files (change project-split-rule): the size check runs before the gates of
+// the owner nudge, and a failure of the size check does not stop the tick.
+for (const bridgeKind of ["ok", "throws"]) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `proactive-project-split-${bridgeKind}-`));
+  const user = "owner@example.com";
+  const userDir = path.join(root, ".local", "arozos-data", "files", "users", user);
+  const projectDir = path.join(userDir, "Desktop", "joshu's files", "Projects", "nova-360");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, "about.md"), `---\nstatus: active\n---\n${"x".repeat(910_000)}`);
+  fs.mkdirSync(path.join(userDir, ".joshu", "nylas"), { recursive: true });
+  // An empty working day: every time of every day is outside the working hours.
+  fs.writeFileSync(
+    path.join(userDir, ".joshu", "nylas", "profile.json"),
+    JSON.stringify({ timezone: "America/Los_Angeles", workingHoursStart: "00:00", workingHoursEnd: "00:00" }),
+  );
+  const env = {
+    AROZ_DATA: process.env.AROZ_DATA,
+    HERMES_HOME: process.env.HERMES_HOME,
+    JOSHU_AROZ_USER: process.env.JOSHU_AROZ_USER,
+    JOSHU_STATE_DIR: process.env.JOSHU_STATE_DIR,
+  };
+  delete process.env.AROZ_DATA;
+  delete process.env.JOSHU_AROZ_USER;
+  delete process.env.JOSHU_STATE_DIR;
+  process.env.HERMES_HOME = path.join(root, "hermes-empty");
+  const creates = [];
+  const kanbanBridge = async (payload) => {
+    if (bridgeKind === "throws") throw new Error("bridge down");
+    if (payload.action === "create") {
+      creates.push(payload);
+      return { success: true, task_id: "t_split1", action_taken: "created" };
+    }
+    return { success: true };
+  };
+  try {
+    const result = await runProactiveTick({ projectRoot: root, kanbanBridge });
+    assert.equal(result.action, "skipped", JSON.stringify(result));
+    assert.notEqual(result.reason, "files_root_unavailable", JSON.stringify(result));
+    if (bridgeKind === "ok") {
+      // Scenario "Outside working hours": a split task, and no nudge.
+      assert.equal(creates.length, 1);
+      assert.equal(creates[0].board, "project-nova-360");
+      assert.match(creates[0].body, /^kind: project_split$/m);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log("proactive: all tests passed");

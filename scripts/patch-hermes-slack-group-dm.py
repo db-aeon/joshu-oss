@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slack group DM: the owner can address the companion by name.
+"""Slack group DM: the owner can address the companion by name (spec slack-chat).
 
 In a Slack group DM (channel type `mpim`), the Hermes Slack adapter needs an
 @mention before it takes a message, and a top-level @mention gets no earlier
@@ -8,22 +8,23 @@ please ..." in a group DM with a colleague and the companion. Hermes dropped
 the message with a debug log only. Three hours later "@Clara please book this
 meeting" reached the companion without the request above it (issue #170).
 
-The patch changes three things in the Slack adapter:
+The patch (Hermes v0.23.4 and v0.23.5, change hermes-v0234-upgrade) changes three things in
+the Slack adapter:
 
 1. A group DM message from the owner (a user in SLACK_ALLOWED_USERS) that
-   addresses the companion by name counts as a mention. The name is the
-   display name of the bot user or its Slack handle. "Addresses" means the
+   addresses the companion by name counts as a mention. "Addresses" means the
    message starts with the name ("Clara, ...", "Hi Clara: ...",
    "Clara please ..."), ends with it ("..., Clara?"), or has "@Clara" as plain
-   text. A message that opens with an @mention of another person, a message
-   from anyone else, and a channel message keep the mention rule.
+   text. A channel keeps the mention rule, so Hermes `slack.mention_patterns`,
+   which applies to every channel, does not fit.
 2. A top-level mention in a group DM gets the last messages of the group DM
    (at most 10, from the last 6 hours) as channel context, the same way a
    thread reply gets the thread.
 3. A group DM message from the owner that the mention rule drops is logged at
    INFO, so an audit can see it.
 
-Idempotent. Target: $HERMES_DIR/plugins/platforms/slack/adapter.py
+Idempotent. Fails when a target is missing, so a Hermes update that moves the
+code fails the image build. Target: $HERMES_DIR/plugins/platforms/slack/adapter.py
 """
 
 from __future__ import annotations
@@ -32,13 +33,14 @@ import os
 import sys
 from pathlib import Path
 
-MARKER = "joshu-slack-group-dm-v1"
+MARKER = "joshu-slack-group-dm-v2"
 HERMES_DIR = Path(os.environ.get("HERMES_DIR", "/opt/hermes-agent")).resolve()
 TARGET = HERMES_DIR / "plugins/platforms/slack/adapter.py"
 
+
 # Module helpers, inserted before _slack_mention_detection_text.
 HELPERS_ANCHOR = "def _slack_mention_detection_text(event: dict) -> str:\n"
-HELPERS = '''# Joshu (joshu-slack-group-dm-v1): the owner can address the companion by
+HELPERS = '''# Joshu (joshu-slack-group-dm-v2): the owner can address the companion by
 # name in a Slack group DM.
 _JOSHU_GROUP_DM_HISTORY_LIMIT = 10
 _JOSHU_GROUP_DM_HISTORY_SECONDS = 6 * 3600
@@ -99,76 +101,47 @@ def _joshu_text_addresses_companion(text: str, names) -> bool:
 
 '''
 
+
+
 # 1. Owner names the companion in a group DM.
 WAKE_OLD = """        is_mentioned = bool(
             (bot_uid and f"<@{bot_uid}>" in routing_text)
-            or self._slack_message_matches_mention_patterns(routing_text)
-        )
+            or self._slack_message_matches_mention_patterns(routing_text))
 """
-WAKE_NEW = WAKE_OLD + """        # Joshu (joshu-slack-group-dm-v1): in a group DM, an owner message
-        # that addresses the companion by name counts as a mention.
-        is_owner_group_dm = (
-            channel_type == "mpim"
-            and bool(user_id)
-            and user_id in _joshu_slack_owner_ids()
-        )
+WAKE_NEW = WAKE_OLD + f"""        # Joshu ({MARKER}): in a group DM, an owner message that addresses the
+        # companion by name counts as a mention.
+        is_owner_group_dm = channel_type == "mpim" and bool(user_id) and user_id in _joshu_slack_owner_ids()
         if (
             not is_mentioned
             and is_owner_group_dm
             and bot_uid
             and _joshu_text_addresses_companion(
-                original_text,
-                await self._joshu_companion_names(bot_uid, channel_id, team_id),
-            )
+                original_text, await self._joshu_companion_names(bot_uid, channel_id, team_id))
         ):
             is_mentioned = True
-            logger.info(
-                "[Slack] group DM: owner addressed the companion by name: channel=%s ts=%s",
-                channel_id,
-                ts,
-            )
+            logger.info("[Slack] group DM: owner addressed the companion by name: channel=%s ts=%s",
+                        channel_id, ts)
 """
 
 # 3. Log a dropped owner message in a group DM.
-DROP_OLD = """            elif not is_mentioned:
-                if not await self._should_wake_on_unmentioned_message(
-                    event_thread_ts=event_thread_ts,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                    team_id=team_id,
-                    is_thread_reply=is_thread_reply,
-                    chat_type="dm" if is_dm else "group",
-                ):
-                    return
-"""
-DROP_NEW = """            elif not is_mentioned:
-                if not await self._should_wake_on_unmentioned_message(
-                    event_thread_ts=event_thread_ts,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                    team_id=team_id,
-                    is_thread_reply=is_thread_reply,
-                    chat_type="dm" if is_dm else "group",
-                ):
-                    # Joshu (joshu-slack-group-dm-v1): an audit must see a
-                    # dropped owner message in a group DM.
-                    if is_owner_group_dm:
-                        logger.info(
-                            "[Slack] group DM: owner message not addressed to the companion, ignored: "
-                            "channel=%s ts=%s",
-                            channel_id,
-                            ts,
-                        )
-                    return
-"""
+DROP_OLD = """            force_process=force_process)):
+            return
+        # Claim the message ts HERE:"""
+DROP_NEW = f"""            force_process=force_process)):
+            # Joshu ({MARKER}): an audit must see a dropped owner message in a group DM.
+            if is_owner_group_dm and not is_mentioned:
+                logger.info("[Slack] group DM: owner message not addressed to the companion, ignored: "
+                            "channel=%s ts=%s", channel_id, ts)
+            return
+        # Claim the message ts HERE:"""
 
 # 2. Recent group DM messages for a top-level mention.
-HISTORY_OLD = """        # Determine message type
-        msg_type = MessageType.TEXT
+CALL_OLD = """            is_dm=is_dm)
+        # Thread-root media is delivered ahead of the trigger message's own files.
 """
-HISTORY_NEW = """        # Joshu (joshu-slack-group-dm-v1): a top-level mention in a group DM
-        # gets the recent messages of the group DM, like a thread reply gets
-        # the thread.
+CALL_NEW = f"""            is_dm=is_dm)
+        # Joshu ({MARKER}): a top-level mention in a group DM gets the recent
+        # messages of the group DM, like a thread reply gets the thread.
         if (
             channel_context is None
             and channel_type == "mpim"
@@ -176,17 +149,12 @@ HISTORY_NEW = """        # Joshu (joshu-slack-group-dm-v1): a top-level mention 
             and not is_thread_reply
             and not is_command_text
         ):
-            channel_context = (
-                await self._joshu_group_dm_history(channel_id, ts, team_id) or None
-            )
+            channel_context = await self._joshu_group_dm_history(channel_id, ts, team_id) or None
+        # Thread-root media is delivered ahead of the trigger message's own files.
+"""
 
-""" + HISTORY_OLD
-
-# Adapter methods, inserted before the mention gating section.
-METHODS_ANCHOR = "    # ── Channel mention gating ─────────────────────────────────────────────\n"
-METHODS = '''    # Joshu (joshu-slack-group-dm-v1) ─────────────────────────────────────
-
-    async def _joshu_companion_names(self, bot_uid: str, channel_id: str, team_id: str) -> list:
+METHOD_ANCHOR = "    async def _format_thread_context(\n"
+METHOD = '''    async def _joshu_companion_names(self, bot_uid: str, channel_id: str, team_id: str) -> list:
         """Display name and Slack handle of the bot user of this workspace."""
         names = [
             self._team_bot_names.get(team_id, "") if team_id else "",
@@ -200,75 +168,53 @@ METHODS = '''    # Joshu (joshu-slack-group-dm-v1) ─────────�
             logger.debug("[Slack] group DM: bot name lookup failed: %s", exc)
         return [name for name in names if name and name != bot_uid]
 
-    async def _joshu_group_dm_history(self, channel_id: str, ts: str, team_id: str) -> str:
-        """Recent messages of a group DM before ``ts`` as a context block."""
+'''.replace('{{','{').replace('}}','}') + f'''    async def _joshu_group_dm_history(self, channel_id: str, ts: str, team_id: str) -> str:
+        """Recent messages of a group DM before ``ts`` as a context block ({MARKER})."""
         try:
-            oldest = f"{max(0.0, float(ts) - _JOSHU_GROUP_DM_HISTORY_SECONDS):.6f}"
+            oldest = f"{{max(0.0, float(ts) - 6 * 3600):.6f}}"
         except (TypeError, ValueError):
             return ""
         try:
             client = self._get_client(channel_id, team_id=team_id)
             result = await client.conversations_history(
-                channel=channel_id,
-                latest=ts,
-                oldest=oldest,
-                inclusive=False,
-                limit=_JOSHU_GROUP_DM_HISTORY_LIMIT,
-            )
+                channel=channel_id, latest=ts, oldest=oldest, inclusive=False, limit=10)
         except Exception as exc:
-            logger.warning(
-                "[Slack] group DM: history fetch failed: channel=%s error=%s",
-                channel_id,
-                exc,
-            )
+            logger.warning("[Slack] group DM: history fetch failed: channel=%s error=%s", channel_id, exc)
             return ""
-        messages = result.get("messages") if isinstance(result, dict) else None
+        messages = result.get("messages") if isinstance(result, dict) or hasattr(result, "get") else None
         if not messages:
             return ""
         # conversations.history lists the newest message first.
         ordered = sorted(messages, key=lambda msg: float(msg.get("ts") or 0))
         content, _ = await self._format_thread_context(
-            ordered,
-            thread_ts="",
-            current_ts=ts,
-            team_id=team_id,
-            channel_id=channel_id,
-        )
-        return content.replace(
-            "[Thread context — prior messages in this thread",
-            "[Group DM context — recent messages in this group DM",
-            1,
-        )
+            ordered, thread_ts="", current_ts=ts, team_id=team_id, channel_id=channel_id, chat_type="dm")
+        return content.replace("[Thread context", "[Group DM context", 1).replace(
+            "prior messages in this thread", "recent messages in this group DM", 1)
 
 '''
 
 
 def main() -> int:
     if not TARGET.is_file():
-        print(f"[slack-group-dm] skip: missing {TARGET}", file=sys.stderr)
-        return 0
-
+        print(f"[slack-group-dm] error: missing {TARGET}", file=sys.stderr)
+        return 1
     text = TARGET.read_text(encoding="utf-8")
     if MARKER in text:
         print(f"[slack-group-dm] already applied ({TARGET})")
         return 0
-
-    for label, old in (
-        ("helpers anchor", HELPERS_ANCHOR),
-        ("mention check", WAKE_OLD),
-        ("unmentioned drop", DROP_OLD),
-        ("message type", HISTORY_OLD),
-        ("mention gating section", METHODS_ANCHOR),
-    ):
-        if text.count(old) != 1:
-            print(f"[slack-group-dm] error: {label} not found once in {TARGET}", file=sys.stderr)
-            return 1
-
-    text = text.replace(HELPERS_ANCHOR, HELPERS + HELPERS_ANCHOR, 1)
-    text = text.replace(WAKE_OLD, WAKE_NEW, 1)
-    text = text.replace(DROP_OLD, DROP_NEW, 1)
-    text = text.replace(HISTORY_OLD, HISTORY_NEW, 1)
-    text = text.replace(METHODS_ANCHOR, METHODS + METHODS_ANCHOR, 1)
+    targets = (("helpers anchor", HELPERS_ANCHOR), ("mention check", WAKE_OLD), ("dropped message", DROP_OLD),
+               ("context call", CALL_OLD), ("method anchor", METHOD_ANCHOR))
+    missing = [label for label, old in targets if text.count(old) != 1]
+    if missing:
+        print(f"[slack-group-dm] error: target not found once in {TARGET}: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    text = (
+        text.replace(HELPERS_ANCHOR, HELPERS + HELPERS_ANCHOR, 1)
+        .replace(WAKE_OLD, WAKE_NEW, 1)
+        .replace(DROP_OLD, DROP_NEW, 1)
+        .replace(CALL_OLD, CALL_NEW, 1)
+        .replace(METHOD_ANCHOR, METHOD + METHOD_ANCHOR, 1)
+    )
     TARGET.write_text(text, encoding="utf-8")
     print(f"[slack-group-dm] patched {TARGET}")
     return 0

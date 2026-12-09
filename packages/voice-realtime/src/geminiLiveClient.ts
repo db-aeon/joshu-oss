@@ -288,10 +288,11 @@ export class GeminiLiveClient implements VoiceS2sClient {
   }
 
   private sendSetup(): void {
-    const thinkingLevel =
-      geminiLiveModelSupportsThinkingConfig(this.model) && this.config.thinkingLevel
-        ? this.config.thinkingLevel
-        : undefined;
+    // The Extended Thinking model refuses a setup without a thinking level (close 1007 "Thinking level
+    // must be specified for this model"), so a session with no level set uses `low`, as phone calls do.
+    const thinkingLevel = geminiLiveModelSupportsThinkingConfig(this.model)
+      ? (this.config.thinkingLevel ?? "low")
+      : undefined;
     this.ws?.send(
       JSON.stringify({
         setup: {
@@ -310,6 +311,7 @@ export class GeminiLiveClient implements VoiceS2sClient {
           },
           tools: geminiToolDefinitions(this.config.extraTools ?? [], this.config.toolNames, {
             nativeAsyncTools: this.nativeAsyncTools,
+            ownerProjects: this.config.ownerProjects === true,
           }),
           // Native: Gemini's own turn-taking (VAD + always-on proactive audio) decides when
           // the caller is done — our sensitivity/silence overrides split sentences on "mmm".

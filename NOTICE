@@ -25,6 +25,11 @@ docs/THIRD_PARTY.md for the full list. Key components:
 
   Tango icon set — public domain (icon mappings in JDL when branded)
 
+  ONLYOFFICE Docs Community 10.0.0 — GNU Affero General Public License v3.0
+    Upstream: https://github.com/ONLYOFFICE/DocumentServer (tag v10.0.0)
+    Installed unchanged from the Debian package of ONLYOFFICE (deploy/Dockerfile,
+    ONLYOFFICE_VERSION). No trademark rights are granted.
+
 The combined Docker image is an aggregate of separately licensed components.
 Joshu-owned application code is offered as subservices loaded into ArozOS.
 

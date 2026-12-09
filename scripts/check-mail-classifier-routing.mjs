@@ -5,8 +5,10 @@
  *
  * Usage: npm run test:mail-classifier-routing
  */
+import { JOSHU_CLASSIFIER_MAX_TOKENS } from "../dist/joshuOpenRouterDefaults.js";
 import {
   biasOwnerAgentInboxClassification,
+  classifyInboundMail,
   isSchedulingCategoryHint,
   normalizeForIngressRouting,
 } from "../dist/ea/classifier.js";
@@ -247,5 +249,54 @@ const ownerReply = isOwnerReplyEligible({
   agentEmails: ["ava@joshu.me"],
 });
 assert(ownerReply.eligible === true, "owner_note owner-reply eligible");
+
+// The classifier model can think before it answers, and the thinking counts against
+// max_tokens. A cap of 256 made most classifications fail on a box (2026-12-01).
+{
+  const savedFetch = globalThis.fetch;
+  const savedKey = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = "test-key";
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith("/chat/completions")) return new Response("{}", { status: 200 });
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    // Answer like a thinking model: the answer fits only when the budget covers the thinking.
+    const reasoningTokens = 300;
+    const answer = JSON.stringify({
+      disposition: "track",
+      confidence: 0.9,
+      category: "scheduling",
+      project_slug: null,
+      is_new_track: false,
+      reason: "Asks to reschedule a call.",
+    });
+    const fits = body.max_tokens >= reasoningTokens + 80;
+    return new Response(
+      JSON.stringify({
+        model: body.model,
+        choices: [{ message: { content: fits ? answer : "" }, finish_reason: fits ? "stop" : "length" }],
+        usage: { completion_tokens: fits ? reasoningTokens + 80 : body.max_tokens },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  try {
+    const result = await classifyInboundMail({
+      from: "Sam Lee <sam@example.com>",
+      subject: "Re: Reschedule Meeting",
+      bodyPreview: "Can we move our call to next week? Ava, please find a time.",
+    });
+    assert(requests.length === 1, "classifier calls the model once");
+    assert(requests[0].max_tokens === JOSHU_CLASSIFIER_MAX_TOKENS, "classifier sends its own output budget");
+    assert(JOSHU_CLASSIFIER_MAX_TOKENS >= 1024, "classifier budget leaves room for thinking");
+    assert(result.category === "scheduling", `thinking model still classifies, got ${result.category}`);
+    assert(result.reason !== "classifier_error_fallback", "no fallback when the answer fits");
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = savedKey;
+  }
+}
 
 console.log("mail-classifier-routing checks ok");

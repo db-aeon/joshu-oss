@@ -3,6 +3,7 @@
  * Lives under the Aroz user `.joshu/` tree so voice-realtime can read the same file
  * via the shared joshu_arozos volume.
  */
+import { isDirectChannel, type DirectChannel } from "../ownerTasks/types.js";
 import { randomBytes, scryptSync } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,7 +24,38 @@ export type TelephoneSettings = {
   pinLength?: number;
   /** Skip the passphrase when the owner calls from their carrier-verified number (opt-in). */
   trustVerifiedCallerId?: boolean;
+  /**
+   * Channel choice (openspec/glossary.md): how the box reaches the owner when
+   * the box starts a text. Missing means `sms`.
+   */
+  ownerChannelChoice?: OwnerChannelChoice;
+  /**
+   * Channel order (openspec/glossary.md): the direct channels in the order that the owner wants the
+   * box to try them. Missing means the default of `resolveOwnerChannelOrder`.
+   */
+  ownerChannelOrder?: DirectChannel[];
 };
+
+export type OwnerChannelChoice = "sms" | "email";
+
+export type { DirectChannel };
+
+export function isOwnerChannelChoice(value: unknown): value is OwnerChannelChoice {
+  return value === "sms" || value === "email";
+}
+
+/**
+ * A saved channel order as it is in the file: the direct channels in their order, with unknown
+ * and repeated values dropped. Empty when the value is not a list. resolve.ts adds the default.
+ */
+export function cleanChannelOrder(raw: unknown): DirectChannel[] {
+  return Array.isArray(raw) ? [...new Set(raw.filter(isDirectChannel))] : [];
+}
+
+/** The first of `sms` and `email` in an order, or `sms` (the rule of channelChoiceOf in resolve.ts). */
+function firstTextChannel(order: readonly DirectChannel[]): OwnerChannelChoice {
+  return order.find((c) => c === "sms" || c === "email") === "email" ? "email" : "sms";
+}
 
 /** Hash a keypad PIN for storage (voice-realtime verifies with the same parameters). */
 export function hashTelephonePin(pin: string): string {
@@ -69,6 +101,9 @@ export function readTelephoneSettingsFile(projectRoot = process.cwd()): Telephon
       if (typeof parsed.pinLength === "number") out.pinLength = parsed.pinLength;
     }
     if (parsed.trustVerifiedCallerId === true) out.trustVerifiedCallerId = true;
+    if (isOwnerChannelChoice(parsed.ownerChannelChoice)) out.ownerChannelChoice = parsed.ownerChannelChoice;
+    const order = cleanChannelOrder(parsed.ownerChannelOrder);
+    if (order.length) out.ownerChannelOrder = order;
     return out;
   } catch {
     return {};
@@ -115,6 +150,26 @@ export function writeTelephoneSettingsFile(
   if (updates.trustVerifiedCallerId !== undefined) {
     if (updates.trustVerifiedCallerId) next.trustVerifiedCallerId = true;
     else delete next.trustVerifiedCallerId;
+  }
+  if (updates.ownerChannelOrder !== undefined) {
+    const order = cleanChannelOrder(updates.ownerChannelOrder);
+    if (order.length) {
+      next.ownerChannelOrder = order;
+      // The channel choice follows the order, so that the two fields never disagree, also for a
+      // release that reads only the channel choice.
+      next.ownerChannelChoice = firstTextChannel(order);
+    } else {
+      delete next.ownerChannelOrder;
+    }
+  }
+  if (updates.ownerChannelChoice !== undefined) {
+    const choice = updates.ownerChannelChoice;
+    next.ownerChannelChoice = choice;
+    // A new channel choice moves that channel to the front of a saved order, so that the order
+    // and the choice never disagree. When the order already gives this choice, the order stays.
+    if (next.ownerChannelOrder && firstTextChannel(next.ownerChannelOrder) !== choice) {
+      next.ownerChannelOrder = [choice, ...next.ownerChannelOrder.filter((c) => c !== choice)];
+    }
   }
 
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });

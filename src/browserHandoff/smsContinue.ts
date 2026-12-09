@@ -114,7 +114,7 @@ export function buildSmsHandoffContinuationMessages(
     "Handoff brief that you showed the owner on the handoff page (you wrote it for the owner; " +
       `it is not a request from the owner or from anybody else): "${record.instructions}"`,
     `Staged page: ${record.pageTitle || record.pageUrl}`,
-    "Use browser_snapshot to check the page, then finish the request with what you find. " +
+    "Use browser_exec with page_info() to check the page, then finish the request with what you find. " +
       "Put the full answer in your assistant reply. Joshu sends it as SMS. Do not email or nylas_send_message.",
   );
   return [
@@ -169,7 +169,7 @@ export async function deliverSmsHandoffContinuation(
     envOr("TWILIO_SMS_SYSTEM_PROMPT", "") ||
     [
       "You are Joshu on SMS with the box owner. Reply in concise plain text — no markdown or tables.",
-      "After browser handoff completes, browser_snapshot and answer in assistant text only — never nylas_send_message.",
+      "After browser handoff completes, check the page with browser_exec (page_info()) and answer in assistant text only — never nylas_send_message.",
     ].join(" ");
 
   const context = await loadHandoffTaskContext(projectRoot, active);

@@ -44,6 +44,15 @@ export const CONTROL_PLANE_HINDSIGHT_LLM_MODELS: readonly string[] = ["google/ge
 export const JOSHU_OPENROUTER_CLASSIFIER_MODEL = "anthropic/claude-haiku-5.5";
 
 /**
+ * Output budget of one call of a small classifier (mail triage, the action guard, the realtime
+ * goal router). The JSON answer needs about 80 tokens, but the classifier model can think first
+ * (claude-haiku-5.5 spends up to about 170 reasoning tokens on a short email), and the thinking
+ * counts against max_tokens. With budgets of 128 to 350 tokens, calls ran out of tokens and
+ * fell back: most mail lost its category, and with it scheduling.
+ */
+export const JOSHU_CLASSIFIER_MAX_TOKENS = 2048;
+
+/**
  * instance.env keys that a box drops because the control plane wrote their value: a Hermes model
  * or a Hindsight model from before the release owned it. Another value is a deliberate override
  * and stays. The instance agent runs the same rule in a release update
@@ -76,10 +85,56 @@ export const JOSHU_OPENROUTER_DATA_COLLECTION = "deny";
  * Excluded upstream providers (see openspec/glossary.md): OpenRouter never sends a Joshu request
  * to these upstream providers. Relace drops the arguments of tool calls of
  * deepseek/deepseek-v4.1-flash, for example the summary of kanban_complete (issue #206).
- * Use the OpenRouter provider slug. scripts/patch-hermes-openrouter-data-collection.py has the
- * same list for the case where Hermes cannot read config.yaml; the test compares the two lists.
+ * Use the OpenRouter provider slug.
  */
 export const JOSHU_OPENROUTER_IGNORED_PROVIDERS: readonly string[] = ["relace"];
+
+/**
+ * OpenRouter app attribution (https://openrouter.ai/docs/app-attribution). OpenRouter counts a
+ * request toward the app that HTTP-Referer names, and it lists apps by usage on its public
+ * rankings, with a link to the app's site. Every Joshu call to OpenRouter names the same site, so
+ * the usage of all boxes counts toward one app, Joshu. The URL is the apex domain, because
+ * OpenRouter already had an app for https://joshu.me (from scripts/merge-hermes-factory-skill.mjs)
+ * with its usage history; the site redirects it to www. X-OpenRouter-Title is the display name;
+ * OpenRouter still reads the older X-Title. OpenRouter drops a category it does not know.
+ */
+export const JOSHU_OPENROUTER_APP_URL = "https://joshu.me";
+export const JOSHU_OPENROUTER_APP_TITLE = "Joshu";
+export const JOSHU_OPENROUTER_APP_CATEGORIES = "personal-agent";
+
+/** The OpenRouter app attribution headers of Joshu. */
+export const JOSHU_OPENROUTER_APP_HEADERS: Readonly<Record<string, string>> = {
+  "HTTP-Referer": JOSHU_OPENROUTER_APP_URL,
+  "X-OpenRouter-Title": JOSHU_OPENROUTER_APP_TITLE,
+  "X-Title": JOSHU_OPENROUTER_APP_TITLE,
+  "X-OpenRouter-Categories": JOSHU_OPENROUTER_APP_CATEGORIES,
+};
+
+/**
+ * Request headers for a Joshu call to OpenRouter: the app attribution headers, and X-Joshu-Call
+ * with the name of the Joshu feature that makes the call. OpenRouter ignores X-Joshu-Call; the
+ * test fakes of the research pipeline read it to tell the steps apart.
+ */
+export function joshuOpenRouterHeaders(call: string): Record<string, string> {
+  return { ...JOSHU_OPENROUTER_APP_HEADERS, "X-Joshu-Call": call };
+}
+
+/**
+ * Put the Joshu app attribution headers into `model.default_headers` of the Hermes config.
+ * Hermes sends its own attribution (Hermes Agent) to OpenRouter, and the headers in
+ * `model.default_headers` replace it on main turns, Hermes cron jobs, workers, and subagents.
+ * Hermes v0.23.5 does not apply them to the auxiliary tasks it sends to OpenRouter directly, so
+ * those calls still count toward Hermes Agent. Other headers in the block stay. Returns true when
+ * the config changed.
+ */
+export function syncJoshuOpenRouterAttribution(config: Record<string, unknown>): boolean {
+  const model = asRecordOrEmpty(config.model);
+  const headers = asRecordOrEmpty(model.default_headers);
+  const desired = { ...headers, ...JOSHU_OPENROUTER_APP_HEADERS };
+  if (JSON.stringify(model.default_headers) === JSON.stringify(desired)) return false;
+  config.model = { ...model, default_headers: desired };
+  return true;
+}
 
 function asProviderPrefs(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -114,22 +169,59 @@ export function withOpenRouterDataPolicy<T extends Record<string, unknown>>(
 }
 
 /**
+ * The Hermes auxiliary tasks that call a model with `auxiliary.<task>.extra_body` (Hermes
+ * v0.23.5, `auxiliary` in hermes_cli/config_defaults.py). Task `review` runs a subagent, which
+ * follows provider_routing, so it is not in the list.
+ */
+export const HERMES_AUXILIARY_TASKS = [
+  "vision",
+  "compression",
+  "approval",
+  "mcp",
+  "title_generation",
+  "memory_query_rewrite",
+  "tts_audio_tags",
+  "voice_chat",
+  "triage_specifier",
+  "kanban_decomposer",
+  "profile_describer",
+  "goal_judge",
+  "group_router",
+  "curator",
+  "monitor",
+  "background_review",
+  "moa_reference",
+  "moa_aggregator",
+] as const;
+
+function asRecordOrEmpty(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/**
  * Set provider_routing.data_collection and add the excluded upstream providers to
  * provider_routing.ignore in the Hermes config. Hermes sends provider_routing on main turns,
- * Hermes cron jobs, workers, and subagents. Returns true when the config changed.
+ * Hermes cron jobs, workers, and subagents. Hermes does not send it on auxiliary tasks, by
+ * design, so the same provider preferences go into `auxiliary.<task>.extra_body.provider` of
+ * each auxiliary task (change hermes-v0234-upgrade). Returns true when the config changed.
  */
 export function syncJoshuOpenRouterDataPolicy(config: Record<string, unknown>): boolean {
+  let changed = false;
   const routing = asProviderPrefs(config.provider_routing);
   const desired = withJoshuProviderPrefs(routing);
-  const ignoreUnchanged =
-    Array.isArray(routing.ignore) && JSON.stringify(routing.ignore) === JSON.stringify(desired.ignore);
-  if (
-    config.provider_routing === routing &&
-    routing.data_collection === JOSHU_OPENROUTER_DATA_COLLECTION &&
-    ignoreUnchanged
-  ) {
-    return false;
+  if (JSON.stringify(config.provider_routing) !== JSON.stringify(desired)) {
+    config.provider_routing = desired;
+    changed = true;
   }
-  config.provider_routing = desired;
-  return true;
+  const auxiliary = asRecordOrEmpty(config.auxiliary);
+  for (const task of HERMES_AUXILIARY_TASKS) {
+    const block = asRecordOrEmpty(auxiliary[task]);
+    const extraBody = asRecordOrEmpty(block.extra_body);
+    const provider = withJoshuProviderPrefs(asProviderPrefs(extraBody.provider));
+    if (JSON.stringify(extraBody.provider) === JSON.stringify(provider)) continue;
+    auxiliary[task] = { ...block, extra_body: { ...extraBody, provider } };
+    changed = true;
+  }
+  if (changed) config.auxiliary = auxiliary;
+  return changed;
 }

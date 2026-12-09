@@ -31,8 +31,20 @@ ensure_bun() {
   export PATH="${HOME}/.bun/bin:${PATH}"
 }
 
+# gbrain 0.60 refuses to start on an older Bun. Keep in step with BUN_VERSION in deploy/Dockerfile.
+MIN_BUN_VERSION="1.4.4"
+check_bun_version() {
+  local have
+  have="$(bun --version 2>/dev/null || echo 0)"
+  if [[ "$(printf '%s\n%s\n' "${MIN_BUN_VERSION}" "${have}" | sort -V | head -1)" != "${MIN_BUN_VERSION}" ]]; then
+    echo "[install-gbrain] ERROR: gbrain needs Bun ${MIN_BUN_VERSION} or newer (found ${have}). Run: bun upgrade" >&2
+    exit 1
+  fi
+}
+
 GBRAIN_REF="$(read_gbrain_ref)"
 ensure_bun
+check_bun_version
 
 SPEC="github:garrytan/gbrain#${GBRAIN_REF}"
 echo "[install-gbrain] bun install -g ${SPEC}"

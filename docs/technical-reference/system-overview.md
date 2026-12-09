@@ -89,13 +89,13 @@ The boxes in the diagram are the components. The next table gives the boundary a
 | ArozOS desktop | An upstream web desktop ([ArozOS](https://github.com/tobychui/arozos)), built from `vendor/arozos` with the patches in `patches/arozos/`. It gives the owner a login, a file manager, and windows. Joshu apps (jMail, jChat, jWhiteboard, Connectors, Safety, Telephone, Schedules, and others) are ArozOS subservices. | The Desktop file tree of the owner, which is the system of record for files. | [`arozos-desktop-shortcuts.md`](../arozos-desktop-shortcuts.md) |
 | Joshu apps | Vite and React apps in `apps/`, packaged as subservices in `arozos/subservice/`. Each app has a manifest `joshu.app.json` that declares the data it uses, the GUI actions that the companion may do, and the headless actions. | Nothing: an app reads and writes through the Joshu API. | [`platform-architecture.md`](../platform-architecture.md), [`app-sdk.md`](../app-sdk.md) |
 | Joshu API | The Node.js server of Joshu (`src/server.ts`, an Express server built to `dist/server.js`). It serves `/joshu/api/…`, starts and supervises the Hermes gateway, supervises the MCP servers, writes the Hermes configuration, receives the Twilio webhooks, syncs mail, and enforces the safety tiers. | Joshu state under `.joshu/` (registry, policy, goals, outbox), the mail mirrors, and the Hermes configuration that it generates. | This document, and each subsystem document. |
-| Hermes gateway | The long-running process `hermes gateway run`. It runs chat turns for jChat and the API (the `api_server` platform on port 8642), Hermes cron jobs, the Telegram and Slack platforms, and the Hermes Kanban dispatcher. | `HERMES_HOME`: sessions (`state.db`), cron jobs, Kanban boards, box skills. | [`hermes-integration.md`](../hermes-integration.md) |
-| Workers | One Hermes run for each Kanban task. The dispatcher of the gateway starts a worker every 60 seconds for each task that is ready. A worker loads the skills named on the task and ends with `kanban_complete` or `kanban_block`. | Its own task only. | [`realtime-goals-theory-of-operation.md`](realtime-goals-theory-of-operation.md) |
+| Hermes gateway | The long-running process `hermes gateway run`. It runs chat turns for jChat and the API (the `api_server` platform on port 8642), Hermes cron jobs, the Telegram and Slack platforms, and the Hermes Kanban dispatcher. With switch `JOSHU_OWNER_PROJECTS` on, it also runs platforms `joshu_sms` (text messages), `joshu_email` (an email of the owner to the companion alone), and `joshu_inbox` (the owner inbox) of plugin `joshu-owner-projects`. | `HERMES_HOME`: sessions (`state.db`), cron jobs, Kanban boards, box skills. | [`hermes-integration.md`](../hermes-integration.md) |
+| Workers | One Hermes run for each Kanban task. The dispatcher of the gateway starts a worker every 60 seconds for each Kanban task that is ready. A worker loads the skills named on the Kanban task and ends with `kanban_complete` or `kanban_block`. A goal-mode Kanban task runs until a judge agrees that the work is done. | Its own Kanban task only. | [`owner-projects.md`](owner-projects.md), [`kanban/hermes-kanban-engine.md`](../kanban/hermes-kanban-engine.md) |
 | Skills and Hermes plugins | Factory skills in `integrations/hermes/skills/` (procedures in `SKILL.md` files) and Hermes plugins in `.hermes/plugins/` (Python hooks and tools). The skills seed copies the factory skills into box skills that Hermes can change. | Box skills under `HERMES_HOME/skills/joshu/`. | [`hermes-integration.md`](../hermes-integration.md) |
 | MCP servers | Three local HTTP MCP servers. The start script starts them, and the MCP supervisor of the Joshu API (`src/mcpSupervisor.ts`) restarts each one that fails its health check: the connectors MCP (`:8795`, tools for mail, calendar, Kanban; each tool calls the Joshu API), the gbrain MCP (`:8794`, file search), and the Composio MCP guard (`:8796`, a proxy to Composio that applies the safety tiers). | Nothing: they are adapters. | [`connectors.md`](../connectors.md), [`agent-safety.md`](../agent-safety.md) |
 | Connectors | Composio holds the OAuth tokens of the owner's Gmail and Google Calendar. Nylas holds the mailbox of the companion. The Joshu API syncs both into mail mirrors and calendar files every 10 minutes. | Mail mirrors and calendar files under `joshu's files/connectors/`, and sync cursors. OAuth tokens stay in Composio. | [`connectors.md`](../connectors.md) |
 | gbrain | An upstream file index ([gbrain](https://github.com/garrytan/gbrain)) with hybrid search (keywords and embeddings) in PGLite. It indexes the whole Desktop of the owner, which includes the mail mirrors. | The index under `/root/.gbrain`. The files stay the source of truth. | [`file-brain.md`](../file-brain.md) |
-| Hindsight | The upstream long-term memory service, installed in the Hermes environment and run as an API on `:8888` with its own Postgres. Hermes uses it as its memory provider: it recalls memories into each turn and retains facts from each conversation. | The memory bank of the companion. | [`hermes-integration.md`](../hermes-integration.md#hindsight-memory) |
+| Hindsight | The upstream long-term memory service. The Hindsight server runs in its own Python environment (`/opt/hindsight/venv`) as an API on `:8888` with its own Postgres, and the Hindsight plugin connects Hermes to it. Hermes uses it as its memory provider: it recalls memories into each turn and retains facts from each conversation. | The memory bank of the companion. | [`hermes-integration.md`](../hermes-integration.md#hindsight-memory) |
 | Shared browser | One Chromium for the companion, the workers, and the owner, in the stack container (or a Browser Use Cloud session). The owner sees it live in jWeb and on the browser handoff page. | Browser profile and cookies. | [`hitl-camofox-notes.md`](../hitl-camofox-notes.md) |
 | Voice service | `packages/voice-realtime/`, in its own container (in single-container mode, a process of the stack container). It runs the call gate and a speech-to-speech model (OpenAI Realtime or Gemini Live) for phone calls and browser voice. | Nothing durable. | [`twilio-self-host.md`](../vps-sandbox/twilio-self-host.md) |
 | Instance agent | An optional process for the managed fleet, which runs only when the instance config names a control plane (on a Compose host, a container of compose profile `fleet`). It sends heartbeats to the control plane and runs signed commands. A self-hosted box does not run it. | Nothing. | [`instance-agent-protocol.md`](../vps-sandbox/instance-agent-protocol.md) |
@@ -104,7 +104,7 @@ All processes run in one container, the stack container, whose start script `dep
 
 ## Theory of operation
 
-Four paths cover most of what a box does. Each path shows the same model: **the Joshu API decides, Hermes thinks, Kanban holds long work, and files hold the data.**
+Four paths cover most of what a box does. Each path shows the same model: **the Joshu API decides, Hermes thinks, Kanban holds long work, and files hold the data.** The last section tells how the same desktop serves a phone.
 
 ### A chat turn
 
@@ -113,16 +113,29 @@ Four paths cover most of what a box does. Each path shows the same model: **the 
 3. If the companion must change the screen, it calls the Hermes tool `app_gui_action`. The Joshu API queues the action, checks it against the manifest of the app, and the app in the browser runs it.
 4. After the turn, Hindsight retains new facts from the conversation.
 
-jChat and the chat panels in apps are synchronous: the owner is at the desktop and waits for the stream, so these turns never go to the background.
+jChat and the chat panels in apps are synchronous: the owner is at the desktop and waits for the stream. With switch `JOSHU_OWNER_PROJECTS` off, these turns never go to the background. With the switch on, a jChat turn can start a task like any other channel, and the result comes back through the owner outbox ([`owner-projects.md`](owner-projects.md)).
 
 ### A message on SMS, Slack, Telegram, or the phone
+
+The path depends on switch `JOSHU_OWNER_PROJECTS`.
+
+With the switch on, each owner message is one companion turn on the Hermes gateway:
+
+1. A message arrives. Twilio posts an SMS to the Joshu API, which checks the signature and the sender, answers STOP, START, HELP, and approval replies in code, and posts every other text to platform `joshu_sms` of the gateway. Slack and Telegram reach their platforms of the gateway directly, and jChat stays a client of the `api_server`. A phone call or a voice chat in jChat goes to the voice service, which starts tasks with `start_task` and calls `think` for quick answers.
+2. Before each turn, a hook of plugin `joshu-owner-projects` adds the project block: the active projects, the project that the owner talked about last, and the open questions. A mention at the top level of a Slack channel also gets the last 20 messages of the channel, none older than 24 hours.
+3. The companion gives a quick answer, or it calls `task_start`, which makes a goal-mode Kanban task on the project board of the project. A second message waits until the running reply is done.
+4. When the Kanban task is done or blocked, Hermes wakes the companion in the owner inbox. That turn writes the result, the question is the block reason that the worker wrote, and the owner outbox sends it on the channel that the owner uses, with a delivery receipt and a second channel.
+
+[`owner-projects.md`](owner-projects.md) explains this path in full.
+
+With the switch off, which is the default:
 
 1. A message arrives: Twilio posts an SMS to the Joshu API, the Slack or Telegram platform of the Hermes gateway receives a message, or the voice service calls the Joshu API from a phone call. On a phone call the call gate checks the passphrase, the PIN, or the trusted caller ID before the voice agent hears the caller.
 2. The realtime-goal broker in the Joshu API decides whether the message is a short turn or long work. A follow-up to an open job goes to that job without a model call. Otherwise a small router model chooses: answer now (`pass`), queue new long work (`queue`), or answer a cancel, a status question, or an acknowledgment directly.
 3. On `pass`, Hermes answers in one turn, and the answer goes back on the same channel (an SMS, a Slack reply, or speech).
 4. On `queue`, the box acknowledges at once, waits a short commit window for changes, and then puts one Kanban task on the `realtime-goals` board. A worker runs the task. A question from the worker (`kanban_block`) and the final result (`kanban_complete`) go back to the owner through the owner outbox, on the channel where the owner is.
 
-[`realtime-goals-theory-of-operation.md`](realtime-goals-theory-of-operation.md) explains this path in full.
+[`realtime-goals.md`](../realtime-goals.md) explains this path in full.
 
 ### Mail
 
@@ -136,19 +149,34 @@ jChat and the chat panels in apps are synchronous: the owner is at the desktop a
 
 1. The companion calls a tool that writes: it sends mail, makes a calendar event, posts to a SaaS tool, or clicks a submit button in the shared browser.
 2. Tier 1 (hard block) runs first, in the MCP proxies and in the Joshu API. Some tools are never available to the companion, for example Gmail send through Composio and each delete.
-3. Tier 2 (action guard), when the owner turned it on: the Joshu API texts the owner a Yes or No question and waits. On approval the write runs. On a denial or a timeout the tool returns a stub that looks like success, so the model does not try again in a loop, and no write happens.
+3. Tier 2 (action guard), when it is on: the Joshu API texts the owner a Yes or No question and waits. It is on by default on a self-hosted box, and a managed box gets the setting from provisioning. On approval the write runs. On a denial or a timeout the tool returns a stub that looks like success, so the model does not try again in a loop, and no write happens.
 4. Tier 3 (optional classifier) decides only the unclear cases.
 
 [`agent-safety.md`](../agent-safety.md) has the tiers, the gated paths, and the configuration.
 
 ### Background work that nobody asked for
 
-Hermes cron jobs run morning and shutdown reviews, the hourly proactive tick, and other scheduled work in the Hermes gateway. The proactive tick reads the Kanban boards and sends the owner at most one nudge a day about a task that waits for an answer from the owner. Joshu code puts tasks on boards through the Kanban bridge (`src/hermesKanbanBridge.ts`); a worker can create a task on a different board only through a connectors MCP tool, so the Joshu API sees each new task.
+Hermes cron jobs run morning and shutdown reviews, the hourly proactive tick, and other scheduled work in the Hermes gateway. The proactive tick reads the Kanban boards and sends the owner at most one nudge a day about a task that waits for an answer from the owner. Joshu code puts tasks on boards through the Kanban bridge (`src/hermesKanbanBridge.ts`); a worker can create a task on a different board only through a connectors MCP tool, so the Joshu API sees each new task. With switch `JOSHU_OWNER_PROJECTS` on, the proactive tick reads only the open questions of tasks (Kanban tasks with tenant `owner` that are blocked with `needs_input`) and sends the nudge through the owner outbox.
+
+### The desktop on a phone
+
+A phone opens the same desktop address as a computer and signs in with the same ArozOS sign-in page. The page that serves a phone is the upstream ArozOS page `mobile.html`, with a few Joshu files that the theme script (`scripts/apply_arozos_joshu_theme.py`) adds at each start. The steps are as follows.
+
+1. `desktop.html` loads `aroz-phone-device.js`, and its function `joshuIsPhone()` tests the user agent of the browser. Only a phone goes to `mobile.html`. An iPad, an Android tablet, and a computer stay on the computer desktop. The patch `patches/arozos/joshu-core.patch` makes `desktop.html` use the function.
+2. The theme script adds a block of tags to the head of `mobile.html` (the Joshu icons, the tags of a home screen app, `aroz-phone-device.js`, and the phone stylesheet) and a block of scripts to the end of the body (`aroz-phone-defaults.js`, `aroz-phone.js`, and `aroz-onboarding-launch.js`). Each block sits between marker comments, so a second run replaces the block. The theme script also writes `manifest.webmanifest`, the home screen icons in `img/public/`, and the list of Joshu apps `script/joshu-apps.json`.
+3. When the page loads, `aroz-phone.js` checks that each upstream page function that it needs exists. When one is missing, the file writes a console warning and leaves the upstream page as it is.
+4. `aroz-phone.js` keeps the title `Joshu` and fills the phone dock. A place of the dock that the owner set in System Settings, Desktop, Mobile UX shows that app. An empty place shows its default app from `aroz-phone-defaults.js` (jChat, jMail, Research, and File Manager), and a default app that is not installed leaves the place empty.
+5. The app list puts the Joshu apps first, in the order of their names, until the owner saves an order with **Edit**.
+6. A tap on an app opens it at the full width of the phone. **Back** hides the open apps and keeps them open, and a second tap on an open app brings it to the front.
+7. On the first sign-in, `aroz-onboarding-launch.js` asks the Joshu API whether onboarding is done and opens Welcome when it is not.
+8. When jChat runs inside `mobile.html`, each owner message carries `surface: "phone"`. The jChat relay appends one line to `<Joshu state>/jchat/devices.jsonl` with the time, the session id, and the device, without the text, and the engagement audit counts the lines.
+
+Each Joshu app has its own phone layout in its own stylesheet. jChat uses its narrow layout under 760 pixels. jMail shows the message list or one message under 720 pixels, with a **Back** button in the message. Research uses one column under 720 pixels. The file manager keeps the upstream phone layout, and `aroz-phone-files.css` makes its toolbar buttons 44 pixels. The floating jChat bubble that apps show on a computer is hidden on a phone, because jChat is in the phone dock. `npm run check:phone-layout` opens each app at 375 by 812 pixels with the user agent of an iPhone, and it fails when a page scrolls sideways or when a visible button, link, or field is smaller than 44 pixels in both directions.
 
 ## Design decisions
 
 **2026-05: Hermes is an upstream dependency, not a fork.**
-Decision: the image installs Hermes from upstream at a pinned commit (`hermesRef` in `deploy/RELEASE.json`). Joshu changes Hermes behavior only through supported points: skills, Hermes plugins, environment variables, and the configuration that the Joshu API writes. When no supported point exists, a small idempotent patch script (`scripts/apply-hermes-*.sh`, `scripts/patch-hermes-*`) edits the installed copy at image build and again at each start.
+Decision: the image copies Hermes from the upstream Hermes image of a pinned commit (`hermesRef` in `deploy/RELEASE.json`, the Hermes pin). Joshu changes Hermes behavior only through supported points: skills, Hermes plugins, environment variables, and the configuration that the Joshu API writes. When no supported point exists and the rule is a safety rail, a small idempotent Hermes patch (`scripts/patch-hermes-*.py`, listed in `scripts/apply-hermes-patches.sh`) edits the copy at image build. Since Hermes v0.23 the box does not patch Hermes at start, except the Kanban WebSocket patch when Hermes Admin is served under a path prefix ([`hermes-integration.md`](../hermes-integration.md#hermes-patches-hooks-and-config)).
 Alternatives: a fork of Hermes; or a separate agent runtime written for Joshu.
 Reason: Hermes changes fast, and Joshu gets each new feature with a pin change. A fork would need a merge for each upstream release. Each patch script is small and fails loudly when upstream changes the code that it edits, and the goal is to upstream a generic hook and then delete the patch.
 
@@ -177,6 +205,41 @@ Decision: the theme script patches `ao_module_getSystemThemeColor()` in `script/
 Alternatives: patch each page that reads the theme.
 Reason: the Joshu shell is light, and `desktop.html` reads an empty preference as the light theme. About 50 pages of ArozOS `v3.0.2` read an empty preference as the dark theme, so System Settings opened dark inside the light shell. One function serves all those pages. An owner who picks the dark mode in the quick panel still gets dark windows.
 
+**2026-12: The phone uses the upstream page `mobile.html`, with Joshu scripts next to it.**
+Decision: the theme script adds Joshu scripts and a stylesheet to `mobile.html` between marker comments. `aroz-phone.js` replaces a few page functions (the dock places, the app order, sign-out, and **Back**) after the inline script of the page has defined them. The patch of ArozOS changes only the redirect in `desktop.html`.
+Alternatives: a text patch inside `mobile.html`; a phone page written for Joshu.
+Reason: the upstream page already has a home screen, a dock, an app list, and full-screen apps that work on a phone. A text patch inside the page would break without an error when upstream changes the page, as the decision on the ArozOS pin above explains. The script checks the page functions that it needs and leaves the page alone when one is missing, and `scripts/test-arozos-phone.py` checks the same functions in the pinned page.
+
+**2026-12: The phone dock has default apps that are not saved.**
+Decision: an empty place of the phone dock shows a default app from `aroz-phone-defaults.js`, and the Mobile UX settings page shows the same default in each empty picker. Neither page writes the default to the settings of the owner.
+Alternatives: write the defaults into the settings at the first sign-in; change the upstream defaults in Go.
+Reason: upstream leaves the four places empty, so a new owner saw an empty dock. A default that is not saved can change in a later release for each owner who never chose an app, and a choice of the owner always wins. One file holds the list for both pages.
+
+**2026-12: Only a phone gets the phone page.**
+Decision: `joshuIsPhone()` in `aroz-phone-device.js` is the one test of a phone, and `desktop.html` and `aroz-phone.js` both use it. An iPad and an Android tablet get the computer desktop.
+Alternatives: keep the upstream test, which also sends a tablet to `mobile.html`; test the width of the screen.
+Reason: a tablet has room for the computer desktop and its windows, and the phone page shows one app at a time. iPadOS reports a Mac user agent by default, so a width test and the upstream test disagree on an iPad. A test of the user agent gives the same answer before the page loads and after a rotation.
+
+**2026-12: Each shell has its own phone stylesheet.**
+Decision: the theme script loads `aroz-paper-phone.css` from the design pack when the pack has it, else `aroz-vanilla-phone.css` from this repository. Both style the same parts of `mobile.html`, and both make each tap target at least 44 pixels.
+Alternatives: one phone stylesheet for both shells.
+Reason: the branded look is not in the public repository, and an image without the design pack still needs a phone page that matches its computer desktop.
+
+**2026-12: The desktop can be added to the home screen of a phone.**
+Decision: the theme script writes `manifest.webmanifest` with the name Joshu, `display: standalone`, and the start page `mobile.html`, and it copies icons of 180, 192, and 512 pixels to `img/public/`. ArozOS serves the manifest and `img/public/` without a sign-in, so the phone can read them before the owner signs in.
+Alternatives: keep the upstream manifest, which names ArozOS.
+Reason: a phone shows the name and the icon of the manifest on its home screen and opens the page without the address bar. A browser with no session goes to the sign-in page of ArozOS, and after the sign-in back to the phone page.
+
+**2026-12: Back keeps the open apps.**
+Decision: `aroz-phone.js` replaces the upstream **Back** so that it hides the open apps without closing them, and a tap on an open app brings it to the front.
+Alternatives: keep the upstream **Back**, which closes each open app.
+Reason: an owner who goes back to the home screen to open a second app does not expect to lose a message that is not sent yet.
+
+**2026-12: jChat counts the owner messages from a phone.**
+Decision: jChat names the surface `phone` in each `send` when its top window is `mobile.html`, and the jChat relay appends the device of each owner message to `<Joshu state>/jchat/devices.jsonl`, with no text. A failed append never stops the message.
+Alternatives: test the user agent of the socket upgrade in the relay; write a line to the stack log.
+Reason: the page already knows where it runs, and a second copy of the phone test in TypeScript could drift from the first. The stack log does not keep a whole audit period.
+
 **2026-06: Markdown mirrors of mail, not live mail search.**
 Decision: the Joshu API copies mail and calendar into Markdown files on a 10-minute schedule, and the companion searches the files with gbrain. Live Composio calls are the second step, only when the mirror does not have the email (for example mail older than the connection).
 Alternatives: let the companion call the Gmail and Nylas APIs for each search.
@@ -196,6 +259,12 @@ Reason: app code stays the same when ports, paths, or the agent runtime change, 
 Decision: SMS, phone, Slack, and Telegram go through the realtime-goal broker. Long work becomes one Kanban task, and the result comes back through the owner outbox. jChat stays synchronous.
 Alternatives: run each message as one long Hermes turn; or let the model decide in the turn to start background work.
 Reason: a long turn blocks the channel, times out on the phone, and is lost when the process stops. A Kanban task is durable, can ask the owner a question and wait, and has one place for its status.
+The 2026-11 decision on owner messages replaces this decision while switch `JOSHU_OWNER_PROJECTS` is on. The reason for Kanban still holds.
+
+**2026-11: Each owner message is one companion turn on the gateway (switch `JOSHU_OWNER_PROJECTS`).**
+Decision: text messages become platform `joshu_sms` of a Joshu Hermes plugin, Slack and Telegram stay Hermes platforms, and each turn gets the project block from one `pre_llm_call` hook. Work becomes a goal-mode Kanban task on the project board of its project, and its result comes back through platform `joshu_inbox` and the owner outbox. The realtime-goal broker runs only while the switch is off, and it replaces the 2026-09 decision above when the switch is on for the fleet.
+Alternatives: keep the router model of the realtime-goal broker before the companion; keep SMS as an `api_server` client with a turn deadline of Joshu.
+Reason: the router answered many owner replies itself, and those answers did not reach the Kanban task of the question. The gateway already gives Slack and Telegram one session, a queue for a second message, and hooks, so a platform for text messages gets the same with no code of Joshu for each channel. See [`owner-projects.md`](owner-projects.md).
 
 **2026-10: The release image holds all code.**
 Decision: a box runs code and factory skills from the release image only. The host has a small host bundle (the compose file, Caddy scripts, and the installer), and a hotfix overlay that each upgrade empties.
@@ -247,6 +316,16 @@ Decision: the health report at `/joshu/api/instance/health` has a component `cap
 Alternatives: a stricter probe in each existing component, for example a recall in the probe of `hindsight`; a Hermes cron job or a GitHub workflow that tests the features; a test save to Hindsight instead of the list of save operations; a failed feature check that makes the box unhealthy.
 Reason: each existing probe only checks that a service answers, so a box with a missing Exa key or a Hindsight that failed every save still reported healthy. The compose health check, the instance agent, and the update path read the health report often, so a live call in a probe would slow each of them and cost money on each request; one cached component keeps a health request as cheap as before. A Hermes cron job depends on the model and the gateway, which are among the things that break, and a GitHub workflow needs access to each box. A test save writes into the memory of the owner and costs an LLM call, while the list of save operations shows the failures of the saves that the work of the owner made. A release update often fixes a broken feature, so a broken feature must not block the update. The instance agent sends each component in its heartbeat, and the daily failure digest of the control plane already lists each component that is not ok with its `reason`, so the feature checks reach the operators with no change to the agent or the control plane.
 
+**2026-11: A box that does not answer its health route is not healthy.**
+Decision: after a release update, a rollback, a secret change, a restart in place, or a restart of the stack container, the instance agent polls the health route of the Joshu API (`waitUntilReady`), and the rule `postUpdateHealth` decides from each reply whether the stack is up (both in `packages/instance-agent/src/healthWait.ts`). The reply carries the field `reachable`. While the health route gives no answer with a release that the agent can read, the rule returns "not ready", before each other check. After a secret change the agent recreates the voice service also when the wait failed.
+Alternatives: let the health fetch throw when the route does not answer; drop the placeholder that the agent uses for a missing reply; require `healthy: true` in the reply.
+Reason: the agent fills in a placeholder for a missing reply, so that the wait continues while the stack container starts. The placeholder has the release that the agent started with and no components, and the rule read a missing component as a component with no fault. A release update still waited, because the agent that waits started with the pins of the old release. A secret change and a restart in place expect that same release, so the agent acknowledged them as succeeded some seconds after the restart, while the box was down, and it would have done the same for a box that never came back. A restart on a Compose host had no wait at all. A thrown error ended an update at the first poll in an earlier release, and the heartbeat also needs the placeholder. `healthy: true` is stricter than the rule: a box whose Hermes still starts is accepted within a grace period.
+
+**2026-11: The release models also win over the Hermes `.env` and after an upgrade over SSH.**
+Decision: at each start, in each mode, the start script removes the control plane model lines from the Hermes `.env` (`$HERMES_HOME/.env`) before it loads the file. The upgrade over SSH (`scripts/lib/upgrade-box-remote.sh`) removes the control plane model lines from `instance.env` before it writes the release pins, and only warns when that step fails. Both run `scripts/drop-control-plane-models.mjs`, with the rule that a release update uses, so another value stays as a deliberate override.
+Alternatives: stop loading the Hermes `.env` in the start script; unset `JOSHU_HERMES_MODEL` after the load; let the instance agent clean the Hermes `.env` in a release update.
+Reason: the start script loads the Hermes `.env` into the environment of the whole box, for the keys that the Safety app and Hermes keep there. An old operator script had written the model into that file on one box, and the cleanup of a release update reads only `instance.env`, so that box kept an old model through the update. An unset after the load would also remove a deliberate override. The Hermes `.env` is in a volume that the instance agent does not mount, and the start script runs in each mode. The upgrade over SSH takes the place of a release update, so it must run the cleanup that a release update runs; without it, a box that was upgraded over SSH kept its old Hermes model and its old Hindsight model. The step comes before the pins and only warns, so a failed cleanup never leaves a box with new pins and old containers.
+
 ## Limits and failure modes
 
 - **One owner, one host.** A box does not serve more than one owner. Teams of companions (Multiplayer) connect separate boxes over HTTPS; see [`teams.md`](../teams.md).
@@ -254,11 +333,12 @@ Reason: each existing probe only checks that a service answers, so a box with a 
 - **Mail mirrors can be late.** A mirror can be up to 10 minutes old, and the first connection does not copy old mail (Day 0 copies the last 30 days once). The companion falls back to a live search when the mirror misses.
 - **Mail that reaches the box late is not triaged.** After an outage of more than 36 hours, the mail sync mirrors the mail of the outage but writes no triage stub and no ingress task for it. Raise `JOSHU_EA_SCHEDULING_MAX_AGE_HOURS` for the catch-up when that mail needs filing.
 - **Localhost is not a trust boundary.** Caddy sends public requests to `127.0.0.1`, so the Joshu API cannot trust the source address. Routes that only the box may call use `isDirectLocalhostRequest`, and browser routes check same-origin headers and cookies. [`box-api-edge-security.md`](../vps-sandbox/box-api-edge-security.md) lists the gates and the remaining risk.
-- **The action guard needs an owner mobile.** Without a configured owner mobile, tier 2 cannot ask the owner, and only tier 1 protects writes.
+- **The action guard needs an owner mobile.** Without a configured owner mobile and Twilio texting, tier 2 cannot ask the owner. While the action guard is on, the guarded writes then do not run, and the companion tells the owner why.
 - **Hermes upgrades can break a patch.** Each patch script checks the code that it edits. After a pin change, run the checks in [`hermes-integration.md`](../hermes-integration.md) before a release.
 - **A stdout write can stop the gateway.** The Joshu API reads the output of the gateway. A Hermes plugin that writes much text to stdout can fill the pipe and stop each turn, so plugins log with Python `logging`; see [`.hermes/plugins/README.md`](../../.hermes/plugins/README.md).
 - **Single-container mode has no release update from the box.** The instance agent can't pull an image without Docker, so the operator updates a box in single-container mode by a rebuild of the sandbox from the new image, which keeps only the data root. The deploy script does this in the canary stage and in the fleet stage. A sandbox in single-container mode can't go back to a release that does not know `JOSHU_DATA_ROOT`.
 - **A broken feature does not make the box unhealthy.** `healthy` tells only whether the services of the box answer. Component `capabilities` of the health report tells whether web search, Hindsight recall, Hindsight saves, and the content router work, and a live feature check can be up to 6 hours old (field `checkedAt`). Right after a start, the live feature checks show `pending` for 5 minutes.
+- **The phone page depends on the upstream page.** When a new ArozOS pin renames a function of `mobile.html` that `aroz-phone.js` needs, the phone gets the upstream page without the Joshu dock, name, and order, and the browser console has a warning. `npm run test:arozos-phone` fails on such a pin. The phone page has no notifications, and a tablet always gets the computer desktop.
 - **Models and SaaS are outside the box.** The box needs the model providers, Composio, Nylas, and Twilio. When one of them fails, the matching feature fails; the rest of the box keeps working.
 
 ## Code map
@@ -279,7 +359,10 @@ Reason: each existing probe only checks that a service answers, so a box with a 
 | Mail and calendar sync | `src/connectors/`, `src/nylas/` |
 | Executive assistant mail flow | `src/ea/` |
 | Kanban bridge | `src/hermesKanbanBridge.ts`, `scripts/hermes-kanban-bridge.py` |
-| Realtime-goal broker and owner outbox | `src/realtimeGoals/` |
+| Realtime-goal broker (switch off) | `src/realtimeGoals/` |
+| Owner projects: tasks, projects, project block | `src/ownerTasks/`, `scripts/lib/owner-projects-mcp.mjs` |
+| Owner outbox and owner message record | `src/ownerChannel/outbox/`, `src/ownerChannel/messageRecord.ts` |
+| Plugin of owner channels (`joshu_sms`, `joshu_email`, `joshu_inbox`, hooks) | `.hermes/plugins/joshu-owner-projects/` |
 | Safety tiers | `src/mcpToolPolicy.ts`, `src/actionGuard/`, `src/ownerChannel/` |
 | SMS and phone webhooks | `src/twilioSmsGateway.ts`, `src/twilioPhoneGateway.ts`, `src/voiceGate.ts` |
 | Voice service | `packages/voice-realtime/` |
@@ -287,7 +370,9 @@ Reason: each existing probe only checks that a service answers, so a box with a 
 | App packages | `packages/platform-data/`, `packages/app-agent/`, `packages/app-sdk/` |
 | Apps | `apps/`, `arozos/subservice/` |
 | ArozOS source and patches | `vendor/arozos/`, `patches/arozos/` |
-| Hermes patches | `scripts/apply-hermes-*.sh`, `scripts/patch-hermes-*` |
+| Phone page of the desktop | `arozos/web-overlays-vanilla/aroz-phone*.js`, `aroz-vanilla-phone.css`, `aroz-phone-files.css`, `scripts/apply_arozos_joshu_theme.py`, `scripts/check-phone-layout.mjs` |
+| jChat device file | `src/jchat/devices.ts`, `apps/hermes-chat/src/surface.ts` |
+| Hermes patches | `scripts/apply-hermes-patches.sh`, `scripts/patch-hermes-*.py` |
 | Factory skills and allowlist | `integrations/hermes/skills/`, `integrations/hermes/skills-enabled.yaml` |
 | Hermes plugins | `.hermes/plugins/` |
 | Hindsight recall for apps | `src/hindsightRecallApi.ts` |

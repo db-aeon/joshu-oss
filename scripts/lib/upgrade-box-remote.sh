@@ -7,7 +7,8 @@
 #   1. pull the sandbox, voice, and agent images (a failed pull stops before any change)
 #   2. retire the host checkout (move it aside, remove credentials from its git config)
 #   3. install the host bundle from the sandbox image (the installer also empties the hotfix overlay)
-#   4. write the release pins to instance.env
+#   4. drop the model lines that the control plane wrote from instance.env (the release owns
+#      the models), and write the release pins to instance.env
 #   5. copy the Joshu state of the running stack into its volume (carry-over-joshu-state.sh);
 #      recreate caddy, joshu-stack, and voice-realtime; wait for health of the stack;
 #      then recreate instance-agent and reconcile the box skills
@@ -69,6 +70,16 @@ log "3/5 install host bundle from ${IMAGE_REF}"
 docker run --rm --entrypoint cat "${IMAGE_REF}" /opt/joshu/.image/host/deploy/scripts/install-host-bundle.sh \
   | JOSHU_IMAGE_REF="${IMAGE_REF}" JOSHU_RELEASE_VERSION="${VERSION}" JOSHU_INSTALL_DIR="${INSTALL_DIR}" \
     JOSHU_SKIP_PULL=1 bash -s
+
+# The release owns the models of the box. The instance agent drops the model lines of the control
+# plane in a release update, and this script takes the place of that update, so it runs the same
+# rule (changes release-hermes-model and box-update-fixes). The step runs before the pins are
+# written and only warns on a failure, so a failure leaves the box as it was: the image of a
+# release before 0.1.67 does not have the script, and that release needs no cleanup.
+log "4/5 drop the model lines of the control plane from ${ENV_FILE}"
+docker run --rm -v /etc/joshu:/etc/joshu:rw --entrypoint node "${IMAGE_REF}" \
+  /opt/joshu/scripts/drop-control-plane-models.mjs --file "${ENV_FILE}" \
+  || log "WARNING: could not drop the model lines of the control plane from ${ENV_FILE}"
 
 log "4/5 write release pins to ${ENV_FILE}"
 docker run --rm -v /etc/joshu:/etc/joshu:rw --entrypoint node "${IMAGE_REF}" \

@@ -89,14 +89,14 @@ Common subfolders agents may create: `inbox/`, `journals/`, `research/`, `upload
 | `GBRAIN_MCP_HTTP_URL` | `http://127.0.0.1:8794` | Joshu-supervised gbrain MCP HTTP + REST inspect (Hermes + File Brain) |
 | `GBRAIN_MCP_HTTP_PORT` | `8794` | Listen port for gbrain MCP HTTP server |
 | `JOSHU_HERMES_TERMINAL_CWD` | *(resolved)* | Override Hermes `terminal.cwd` (default: `JOSHU_DESKTOP_ROOT`) |
-| `JOSHU_HERMES_WRITE_SAFE_ROOT` | *(resolved)* | Override `HERMES_WRITE_SAFE_ROOT` (default: `JOSHU_DESKTOP_ROOT` and `/tmp/joshu-scratch`, joined with `:`) |
+| `JOSHU_HERMES_WRITE_SAFE_ROOT` | *(resolved)* | Override `HERMES_WRITE_SAFE_ROOT` (default: `JOSHU_DESKTOP_ROOT`, `/tmp/joshu-scratch`, and `$HERMES_HOME/cache/scratch`, joined with `:`) |
 
-Hermes gateway startup (`src/hermesApi.ts`) sets **`terminal.cwd`** to the resolved ArozOS Desktop tree, and **`HERMES_WRITE_SAFE_ROOT`** to that tree and the scratch folder `/tmp/joshu-scratch`, so `write_file` / `patch` cannot land on macOS `~/Desktop` or elsewhere on the host. Reads and shell commands outside Desktop are still possible on the local backend; use Hermes Docker terminal backend for stronger isolation.
+Hermes gateway startup (`src/hermesApi.ts`) sets **`terminal.cwd`** to the resolved ArozOS Desktop tree, and **`HERMES_WRITE_SAFE_ROOT`** to that tree and the two scratch folders `/tmp/joshu-scratch` and `$HERMES_HOME/cache/scratch`, so `write_file` / `patch` cannot land on macOS `~/Desktop` or elsewhere on the host. Reads and shell commands outside Desktop are still possible on the local backend; use Hermes Docker terminal backend for stronger isolation.
 
 **Scratch files and the Desktop.** Because `terminal.cwd` is the owner's Desktop, a file that the companion or a worker writes in its working folder shows on the owner's desktop. Before this was fixed, boxes collected helper scripts (for example a short Python script that reads a Kanban database) and `__pycache__` folders at the Desktop root. Joshu fixes this in three ways:
 
 - `HERMES.md` has a section "Scratch files". It tells the companion and each worker to pass short code inline or use `execute_code`, and to write a script that must be a file under `/tmp/joshu-scratch/` and delete it after use.
-- The default `HERMES_WRITE_SAFE_ROOT` holds the Desktop and `/tmp/joshu-scratch` (`HERMES_SCRATCH_DIR` in `src/joshuFilesPaths.ts`), and the gateway warm-up creates the folder. Hermes refuses `write_file` and `patch` outside `HERMES_WRITE_SAFE_ROOT`. When the variable held only the Desktop, a worker that tried to write a script under `/tmp` got an error and wrote the script on the Desktop instead. The Desktop stays the first folder, because `scripts/hermes-chat-tts.py` writes audio files into the first folder.
+- The default `HERMES_WRITE_SAFE_ROOT` holds the Desktop, `/tmp/joshu-scratch` (`HERMES_SCRATCH_DIR` in `src/joshuFilesPaths.ts`), and `$HERMES_HOME/cache/scratch` (`hermesHomeScratchDir`), and the gateway warm-up creates `/tmp/joshu-scratch`. Hermes v0.23.5 names `$HERMES_HOME/cache/scratch` as the scratch directory in its system prompt and points `TMPDIR` there, so the companion writes drafts there; without that folder in the list, each such write failed, and the reply to the owner ended with a "File-mutation verifier" warning. Hermes refuses `write_file` and `patch` outside `HERMES_WRITE_SAFE_ROOT`. When the variable held only the Desktop, a worker that tried to write a script under `/tmp` got an error and wrote the script on the Desktop instead. The Desktop stays the first folder, because `scripts/hermes-chat-tts.py` writes audio files into the first folder.
 - `startGateway` (`src/hermesApi.ts`) sets `PYTHONDONTWRITEBYTECODE=1` for the Hermes gateway. The terminal tool, workers, and Hermes cron jobs inherit the environment of the gateway, so Python writes no `__pycache__` folders. Hermes already sets this variable for `execute_code`.
 
 `terminal.cwd` stays the Desktop on purpose. Hermes resolves relative paths of `write_file` and `patch` against `terminal.cwd`, and finds `HERMES.md` there. If `terminal.cwd` moved to a hidden folder, a worker that writes `joshu's files/Projects/<slug>/todo.md` with a relative path would write into the hidden folder, where the owner does not see the file and gbrain does not index it. A job that deletes scripts from the Desktop was also rejected, because the job cannot tell a scratch file from a script that the owner keeps.
@@ -107,7 +107,7 @@ Resolution: [`src/joshuFilesPaths.ts`](../src/joshuFilesPaths.ts), [`scripts/lib
 
 ### Single-owner sandboxes (VPS)
 
-Each customer box has **one** ArozOS account. The control plane stores **owner email** on the customer and writes `JOSHU_AROZ_USER=<email>` into `/etc/joshu/instance.env` at provision. The customer must complete ArozOS first-time signup with **that exact email** so the Desktop path matches gbrain/Hermes.
+Each customer box has **one** ArozOS account. The control plane stores **owner email** on the customer and writes `JOSHU_AROZ_USER=<email>` into `/etc/joshu/instance.env` at provision. The first account page accepts only that email (capital letters are ignored, and ArozOS stores the email as `JOSHU_AROZ_USER` sets it), so the Desktop path matches gbrain/Hermes. See [First account](vps-sandbox/box-api-edge-security.md#first-account).
 
 - Provision: **joshu-control-plane** admin UI **Owner email** field → `buildSandboxBootstrapEnv()`.
 - Boot: [`scripts/bootstrap-joshu-files.sh`](../scripts/bootstrap-joshu-files.sh) creates an empty `joshu's files` folder for `JOSHU_AROZ_USER` only (no silent `admin` user on VPS).
@@ -146,7 +146,7 @@ gbrain-mcp-http-server.mjs  →  one gbrain serve (stdio NDJSON)  →  PGLite @ 
 | `GET /get?slug=` | File Brain detail | Raw `get_page` MCP call |
 | `POST` `/mcp` | Hermes | Proxies read-only tools to the same `gbrain serve` session |
 
-**Deprecated:** loopback inspect on **`:8793`** and Hermes-spawned stdio [`gbrain-mcp-readonly-proxy.mjs`](../scripts/gbrain-mcp-readonly-proxy.mjs). Do not run a second `gbrain serve`.
+**Deprecated:** loopback inspect on **`:8793`** (the box does not start it, and port 8793 now belongs to the office editor, see [`office-arozos-app.md`](office-arozos-app.md)) and Hermes-spawned stdio [`gbrain-mcp-readonly-proxy.mjs`](../scripts/gbrain-mcp-readonly-proxy.mjs). Do not run a second `gbrain serve`.
 
 **Docker / VPS:** [`deploy/scripts/vps-start.sh`](../deploy/scripts/vps-start.sh) runs `start-gbrain.sh` then `start-gbrain-mcp-http.sh` before Hermes. Health check: `curl -fsS http://127.0.0.1:8794/health`.
 
@@ -196,6 +196,8 @@ Boot now removes empty `j-*` sources. **Repairing a non-empty one** (done fleet-
 **Known limitation:** `get_page` for some federated slugs may return `page_not_found` while **`query`** / REST **`/search`** still return `chunk_text` for the same slug. Use the search hit snippet or read the file from disk under `JOSHU_DESKTOP_ROOT` until `get_page` is fixed upstream or Joshu adds a filesystem fallback.
 
 While MCP HTTP is running, **gbrain CLI** commands that open PGLite directly may block or time out (~30s). Use REST/MCP on `:8794` or stop the HTTP server before CLI debugging.
+
+gbrain 0.60 lets only one process open the brain. A second `gbrain serve` gets `serve_status_only` (reason `lock_held`) for every tool, so File Brain search and the page count fail while the box looks healthy. Two rules keep one serve: the bridge ends its own `gbrain serve` when it gets SIGTERM, SIGINT, or SIGHUP, and `scripts/start-gbrain-mcp-http.sh` runs one start at a time (a `flock` on `GBRAIN_HOME/gbrain-mcp-http.start.lock`) and stops every serve of the brain before it starts a bridge. Before these rules, two restarts at the same time on a fleet box (2026-11-30) left the serve of a stopped bridge holding the brain. To check a box: `pgrep -fa "gbrain serve"` shows one process, and `curl -s localhost:8794/health` shows a `page_count`. Test: `npm run test:gbrain-bridge-stop`.
 
 ## Writing files
 
@@ -335,12 +337,12 @@ Skill: [`integrations/hermes/skills/brain/joshu-brain/`](../integrations/hermes/
 5. Remove empty legacy `j-<user>` sources (warn on non-empty)
 6. `sync --repo <Desktop>` + `embed --stale` into `default` (one-shot) — **skipped when `GBRAIN_BOOT_QUICK=true`** (VPS default; see `vps-start.sh`)
 7. Optional `sync --watch` only if `GBRAIN_SYNC_WATCH=true`
-8. `setup-gbrain-schema.sh` — normalizes the `joshu` pack ([`lib/gbrain-joshu-pack.mjs`](../scripts/lib/gbrain-joshu-pack.mjs)): **journal** (`Projects/*/journal_*.md`, `Planning/daily-review-*`), **research**, **inbox** (`Triage/`), **upload**, **connector-mail**, **connector-calendar**, ordered ahead of gbrain-base's generic types (first prefix match wins; matching is a substring on `/<path>`). [`patch-gbrain.mjs`](../scripts/patch-gbrain.mjs) stops gbrain's frontmatter inference from stamping `type: note` on bare markdown, which used to override the pack. Type changes alter the content hash, so pages retype on their next import (full sync for unchanged files; markdown re-import re-embeds).
+8. `setup-gbrain-schema.sh` — normalizes the `joshu` pack ([`lib/gbrain-joshu-pack.mjs`](../scripts/lib/gbrain-joshu-pack.mjs)): **journal** (`Projects/*/journal_*.md`, `Planning/daily-review-*`), **research**, **inbox** (`Triage/`), **upload**, **connector-mail**, **connector-calendar**, ordered ahead of gbrain-base's generic types (first prefix match wins; matching is a substring on `/<path>`). [`patch-gbrain.mjs`](../scripts/patch-gbrain.mjs) stops gbrain's frontmatter inference from stamping `type: note` on bare markdown, which used to override the pack. Type changes alter the content hash, so pages retype on their next import (full sync for unchanged files). Since gbrain 0.60, a re-import keeps the vectors of unchanged chunks (see [gbrain 0.60: chunk reuse, settings, and the Joshu patches](#gbrain-060-chunk-reuse-settings-and-the-joshu-patches)).
 9. `start-gbrain-mcp-http.sh` — one `gbrain serve` + HTTP MCP on `:8794` (periodic + fs-watch reindex + **KB PDF ingest**); on PGLite open failure runs [`scripts/repair-gbrain-pglite.sh`](../scripts/repair-gbrain-pglite.sh) when `GBRAIN_REPAIR_PGLITE=1` (also manual: backup + rebuild `brain.pglite` — [gbrain #223](https://github.com/garrytan/gbrain/issues/223))
 
 Hermes connects via MCP URL: `http://127.0.0.1:8794/mcp`, toolset `mcp-gbrain`.
 
-**MCP bridge logging:** default logs are quiet (`sync_brain completed` only with `GBRAIN_MCP_VERBOSE=1`). `gbrain serve` respawns on exit instead of killing the HTTP server (`scripts/lib/gbrain-mcp-bridge.mjs` in the sandbox image).
+**MCP bridge logging:** default logs are quiet (`sync_brain completed` only with `GBRAIN_MCP_VERBOSE=1`). `gbrain serve` sends the MCP replies on stdout, one JSON object per line, but gbrain 0.40 also prints progress text there, for example `<slug>: embedded 3 chunks` after a sync. The bridge skips a stdout line that does not start with `{` (with `GBRAIN_MCP_VERBOSE=1` it logs the line as `gbrain stdout:`), and it logs `invalid JSON from gbrain` only for a line that starts with `{` and does not parse. The bridge writes each line to the log file once, also when the start script already sends stderr to that file. `gbrain serve` respawns on exit instead of killing the HTTP server (`scripts/lib/gbrain-mcp-bridge.mjs` in the sandbox image).
 
 ### PGLite single-holder
 
@@ -384,6 +386,35 @@ If `DATABASE_URL` is set in the shell, gbrain may treat the brain as **Postgres*
 Bump: edit `gbrainRef` in `deploy/RELEASE.json`, reinstall locally, rebuild sandbox image.
 
 Embeddings reuse Hindsight keys: `HINDSIGHT_API_EMBEDDINGS_*` (required for init/sync).
+
+### gbrain 0.60: chunk reuse, settings, and the Joshu patches
+
+Joshu pins gbrain 0.60.753.0. The main reason for the version is chunk reuse. When a File Brain reindex imports a markdown file that the brain already holds, gbrain 0.60 keeps the stored vector of each chunk whose text and embedding input did not change, and it embeds only the new or changed chunks. gbrain 0.40.10 embedded every chunk of the file again on each import. The companion edits a few large project files (`about.md`, `todo.md`, the daily journal) 15 to 45 times a day, so on 0.40.10 most of the embedding tokens of the fleet were the same text embedded again. In a local test, an append to a 120 KB journal embedded 1 chunk on 0.60 and 40 chunks on 0.40.10. A patch of the markdown import of 0.40.10 was the alternative, and it was rejected because Joshu alone would have to keep that patch, while the upgrade also brings upstream fixes for sync failures and for titles that YAML reads as dates.
+
+gbrain 0.60 refuses to start on Bun older than 1.4.4. The image installs Bun `BUN_VERSION` (1.4.4) from `deploy/Dockerfile` and fails the build when the version differs, so that an image build cannot change Bun on its own. `scripts/install-gbrain.sh` stops with a message when the local Bun is older.
+
+`scripts/start-gbrain.sh` applies these settings at each start, because a fresh brain and an upgraded brain both need them. Each one turns off a gbrain 0.60 feature that is on by default and that calls a model or syncs on its own:
+
+- `facts.extraction_enabled false`. Facts extraction sends each changed page in full to a chat model on every sync, which would cost more than the embeddings that chunk reuse saves. The companion keeps its own memory in Hindsight, so File Brain makes no chat calls.
+- `maintenance.auto false`, and `GBRAIN_SWEEP=0` in the environment of `gbrain serve` ([`scripts/start-gbrain-mcp-http.sh`](../scripts/start-gbrain-mcp-http.sh)). The idle sweep of `gbrain serve` runs its own sync and embeds, and its sync can collide with the `sync_brain` of the MCP bridge.
+- `transcripts archive off`. The archive writes agent sessions into File Brain as pages.
+- `self_upgrade.mode off`. The release owns the gbrain version.
+- `embed.max_usd_per_page` 0.05 (`GBRAIN_EMBED_MAX_USD_PER_PAGE`). gbrain 0.60 embeds a page over 1 MiB after the write, up to $2 a page by default.
+- `gbrain notices mute <code>` for the first-run question and the coaching notices. These gbrain notices tell the agent to relay gbrain setup choices or to run gbrain maintenance, which is not the job of the companion. Info and degraded notices stay on, for example `empty_retrieval`, which tells the companion that no page has the asked type.
+
+gbrain 0.60 puts the body of an MCP tool result in `content[0]` as compact JSON, and it adds gbrain notices, evidence blocks, and tails as later text blocks, for example `[gbrain notice empty_retrieval kind=info]`. `extractMcpToolText` in [`scripts/lib/gbrain-mcp-rest.mjs`](../scripts/lib/gbrain-mcp-rest.mjs) returns only the body, so the File Brain viewer, the brain API, the index health check, and the check of the `sync_brain` result get parseable JSON. `list_pages` adds a `listing_truncated` notice on every box, so without this the page list of the File Brain viewer would break.
+
+[`scripts/patch-gbrain.mjs`](../scripts/patch-gbrain.mjs) still applies the three `inferred-type-*` patches, because without them 0.60 still types every page under `joshu's files/` as `note` and the schema pack types never apply. gbrain 0.60 fixed the crash on titles that YAML reads as dates or numbers, so the former title patches are gone.
+
+### Upgrading the brain to a new gbrain version
+
+A new gbrain version migrates the PGLite brain in place on its first command, and an older gbrain cannot open the brain after that. `scripts/start-gbrain.sh` compares `gbrain --version` with `${GBRAIN_HOME}/.joshu-gbrain-version`. On the first start of a new version, it copies `brain.pglite` to `brain.pglite.pre-<version>` before the first gbrain command, and it writes `${GBRAIN_HOME}/.joshu-gbrain-upgrade-pending`. The copy is the only way back to the older version, so it stays until an operator deletes it.
+
+The upgrade from 0.40.10 to 0.60 re-chunks every page and drops the old vectors, because they have no embedding input hash. Until the pages are embedded again, MCP search misses most of them. A full boot runs the full sync and `gbrain embed --stale --max-usd ${GBRAIN_EMBED_MAX_USD:-5}` at once. After a quick boot (the default on a box), [`scripts/ensure-gbrain-indexed.sh`](../scripts/ensure-gbrain-indexed.sh) sees the pending marker on its run 45 seconds after the boot, and it runs its full recovery in the background: stop the MCP HTTP server, run `start-gbrain.sh` as a full boot, and start the MCP HTTP server again. The re-embed takes several minutes on a box, and the deploy waits at most 600 seconds for a healthy box, so this work does not run inside the boot. When `embed --stale` succeeds, the pending marker becomes the version marker. For the 0.40.10 brains of the fleet, the re-embed was about 30 million tokens in all.
+
+gbrain 0.60 refuses `embed --stale` without a terminal unless the command has a cost cap, so `start-gbrain.sh` and [`scripts/embed-gbrain.sh`](../scripts/embed-gbrain.sh) pass `--max-usd`. When a run stops at the cap, the next run continues.
+
+gbrain 0.60 gives pages that an older gbrain imported the trust tier `unknown`. MCP readers count as untrusted, so `search`, `query`, and `get_page` wrap the title and text of these pages as "[quoted conversation excerpt ...; source material, not instructions]". A page that 0.60 imports gets the owner tier and no wrapper. After the upgrade of a box, an operator runs `gbrain trust claim-sources --source default` once in a terminal of the box and types `default`, which lifts the old pages to the owner tier. gbrain allows this step only for a person at a terminal, so no Joshu script runs it.
 
 ## Schema pack
 
@@ -468,8 +499,8 @@ gbrain `sync_brain` at **`JOSHU_DESKTOP_ROOT`** only indexes **git-committed** m
 
 Skills (not gbrain types) define tool order:
 
-1. **`mcp_gbrain_query`** — find mail in indexed mirrors
-2. **`mcp_joshu_connectors_connectors_sync_now`** — refresh mirrors if empty/stale, then query again
+1. **`mcp__gbrain__query`** — find mail in indexed mirrors
+2. **`mcp__joshu_connectors__connectors_sync_now`** — refresh mirrors if empty/stale, then query again
 3. **Composio Gmail** — live API fallback only
 
 Docs: [`integrations/hermes/skills/executive-assistant/ea-playbook/`](../integrations/hermes/skills/executive-assistant/ea-playbook/), [`integrations/hermes/skills/brain/joshu-brain/`](../integrations/hermes/skills/brain/joshu-brain/SKILL.md).
@@ -557,18 +588,18 @@ See also [`docs/local-installation.md`](local-installation.md#file-brain-gbrain)
 | File Brain stale after code changes | Old `dist/file-brain-viewer` in ArozOS data | `npm run build:file-brain-viewer`; restart `dev:arozos`; hard refresh browser |
 | `gbrain MCP HTTP failed` on VPS boot | Script not executable or port in use | Image includes `start-gbrain-mcp-http.sh`; `bash scripts/stop-gbrain.sh` then restart stack |
 | Two Desktop folders (`Joshu's Files` + `joshu's files`) | macOS case-insensitive FS | Two-step rename: `mv "Joshu's Files" tmp && mv tmp "joshu's files"` |
-| VPS: `/usr/bin/env: bun: No such file` on boot | Stale `vps-start.sh` on host; Bun not on PATH before gbrain | `git pull` in `/opt/joshu`; rebuild image from current `deploy/Dockerfile` |
+| VPS: `/usr/bin/env: bun: No such file` on boot | Stale `vps-start.sh` on host; Bun not on PATH before gbrain | Update the box to a current release image |
 | VPS: files under `admin` | `JOSHU_AROZ_USER` ≠ login email | Owner email at provision; `rebind-gbrain-owner.sh` |
 | `instance/health` `gbrain.ok: false` | 15s doctor timeout during boot | Wait; `gbrain doctor --fast` in container |
 | **502** on `/joshu/api/brain/pages` after hard reset | `GBRAIN_HOME` wiped while MCP HTTP still held stale PGLite; or **`EBUSY`** if pre-0.1.14 tried to delete volume mount root | Image **0.1.14+** stops gbrain and wipes volume contents; or `stop-gbrain.sh` + `start-gbrain.sh` + `start-gbrain-mcp-http.sh`; restart stack |
 | File Brain list error `rows.slice is not a function` | MCP `/list` got error JSON instead of array (corrupt/missing brain) | Same as above — re-init gbrain at `GBRAIN_HOME` |
 | Mail mirrors return after “reset” | Composio OAuth still connected in cloud; cron re-synced | Use **hard** factory reset (disconnects Composio) — [`box-state.md`](box-state.md#hard-factory-reset) |
 | **`gbrain.ok: true` but Browse shows 0 pages** | Quick boot skipped initial sync; `sync_brain` failed; or embedding key not mapped for MCP | Check `gbrain.indexed_ok`; tail `gbrain-mcp-http.log`; `bash scripts/ensure-gbrain-indexed.sh`; see [Health vs indexed pages](#health-vs-indexed-pages-vps) |
-| Connectors show mail on disk; brain `page_count: 0` | Git stage / Desktop `.git` / silent `sync_brain` / missing **`GOOGLE_GENERATIVE_AI_API_KEY`** on MCP boot | Verify `files/users/.git` and `Desktop/.git`; `git pull` on host `/opt/joshu`; `GBRAIN_MCP_VERBOSE=1`; `bash scripts/ensure-gbrain-indexed.sh` |
+| Connectors show mail on disk; brain `page_count: 0` | Git stage / Desktop `.git` / silent `sync_brain` / missing **`GOOGLE_GENERATIVE_AI_API_KEY`** on MCP boot | Verify `files/users/.git` and `Desktop/.git`; update the box to a current release image; `GBRAIN_MCP_VERBOSE=1`; `bash scripts/ensure-gbrain-indexed.sh` |
 | Sync log: `Google embedding requires GOOGLE_GENERATIVE_AI_API_KEY` | `HINDSIGHT_API_EMBEDDINGS_GEMINI_API_KEY` set in `instance.env` but not exported to gbrain MCP child | Image/script **0568cee+** maps Gemini key in `start-gbrain-mcp-http.sh`; restart MCP HTTP or run `ensure-gbrain-indexed.sh --full` |
 | `/brain/pages` **502** after reindex | MCP `get_recent_salience` timed out (~30s) during heavy `sync_brain` | Retry; check MCP log for `sync_brain failed`; ensure single PGLite holder (no second `start-gbrain.sh`) |
 
-**Logs:** `${GBRAIN_HOME}/gbrain-sync.log`, `${GBRAIN_HOME}/gbrain-mcp-http.log`, `${GBRAIN_HOME}/gbrain-full-boot.log` (VPS boot ensure-indexed), `${GBRAIN_HOME}/gbrain-ensure-indexed.log` (watchdog + manual recovery)
+**Logs:** `${GBRAIN_HOME}/gbrain-sync.log`, `${GBRAIN_HOME}/gbrain-mcp-http.log`, `${GBRAIN_HOME}/gbrain-full-boot.log` (VPS boot ensure-indexed), `${GBRAIN_HOME}/gbrain-ensure-indexed.log` (watchdog + manual recovery). A `gbrain-mcp-http.log` over 20 MB moves to `gbrain-mcp-http.log.1` when the MCP HTTP server starts (`GBRAIN_LOG_MAX_BYTES`), because the server keeps the file open while it runs. On a box, the watchdog of `vps-start.sh` moves a `gbrain-ensure-indexed.log` over 20 MB to `.log.1` before each check.
 
 ### VPS tuning (optional)
 

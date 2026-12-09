@@ -15,9 +15,9 @@ A login wall hides most of these posts from the shared browser. The content rout
 
 ## 1. Check that the content router is on
 
-The content router is on when you have the tools of toolset `mcp-joshu-router`: `mcp_joshu_router_catalog_search`, `mcp_joshu_router_catalog_get`, and `mcp_joshu_router_call`. When you do not have them, go to section 4.
+The content router is on when you have the tools of toolset `mcp-joshu-router`: `mcp__joshu_router__catalog_search`, `mcp__joshu_router__catalog_get`, and `mcp__joshu_router__call`. When you do not have them, go to section 4.
 
-Each call of `mcp_joshu_router_call` costs money from the usage wallet of the owner, about $0.002 for each provider endpoint of section 2. Calls of `mcp_joshu_router_catalog_search` and `mcp_joshu_router_catalog_get` are free.
+Each call of `mcp__joshu_router__call` costs money from the usage wallet of the owner, about $0.002 for each provider endpoint of section 2. Calls of `mcp__joshu_router__catalog_search` and `mcp__joshu_router__catalog_get` are free.
 
 ## 2. Find the provider endpoint in the route cache
 
@@ -31,9 +31,9 @@ The route cache is the file `~/.hermes/skills/joshu-content-cache/references/rou
 
 Threads has no transcript and no comments, and LinkedIn has no comments.
 
-Call `mcp_joshu_router_call` with `endpoint` set to the `endpoint` of the entry, and `params` set to `{"url": "<the link of the owner>"}`. Use the link as the owner sent it.
+Call `mcp__joshu_router__call` with `endpoint` set to the `endpoint` of the entry, and `params` set to `{"url": "<the link of the owner>"}`. Use the link as the owner sent it.
 
-When the file is not there yet, or has no entry for the job, call `mcp_joshu_router_catalog_search` with words like "instagram post transcript", and pick a ScrapeCreators provider endpoint (its id starts with `scrapecreators.`).
+When the file is not there yet, or has no entry for the job, call `mcp__joshu_router__catalog_search` with words like "instagram post transcript", and pick a ScrapeCreators provider endpoint (its id starts with `scrapecreators.`).
 
 Pick the calls that answer the question of the owner:
 
@@ -46,8 +46,8 @@ Answer from the data that the content router returned. Quote the caption or the 
 ## 3. Keep the cost low
 
 - Use the ScrapeCreators provider endpoints of the route cache. They have a fixed price. Do not use a provider endpoint whose id starts with `treg.`, because such an endpoint can try more than one provider and cost more.
-- Make at most five calls of `mcp_joshu_router_call` for one link, unless the owner asks for more, for example for all the comments. The comment endpoints return one page of comments for each call, with a `cursor` for the next page. When you stop at five calls and more comments are available, tell the owner.
-- When a site or a job is not in the route cache, read the price of a provider endpoint with `mcp_joshu_router_catalog_get` before you call it.
+- Make at most five calls of `mcp__joshu_router__call` for one link, unless the owner asks for more, for example for all the comments. The comment endpoints return one page of comments for each call, with a `cursor` for the next page. When you stop at five calls and more comments are available, tell the owner.
+- When a site or a job is not in the route cache, read the price of a provider endpoint with `mcp__joshu_router__catalog_get` before you call it.
 
 ## 4. Use the shared browser as the fallback
 

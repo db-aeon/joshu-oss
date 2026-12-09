@@ -31,7 +31,7 @@ import {
   resolveOpenTargetFromLocation,
   type FilesContext,
   type OpenTarget,
-} from "./fileOpen.js";
+} from "../../shared/fileOpen.js";
 import { fetchFilesContext, readMarkdown, writeMarkdown } from "./filesClient.js";
 
 const SNAPSHOT_MARKDOWN_CAP = 16_000;

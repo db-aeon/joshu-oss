@@ -24,6 +24,14 @@ and generated config, rather than by editing Hermes core directly.
 
 ## Hermes Agent
 
+Hermes v0.23 installs only on Python 3.14, from its own `uv.lock`, so a local
+checkout needs [uv](https://docs.astral.sh/uv/). `scripts/update-hermes-agent.sh`
+runs `uv sync --frozen` on Python 3.14 in the checkout (uv downloads that Python when
+it is missing) and links `venv/` to the new `.venv/`, as in the sandbox image. The
+sandbox image does not install Hermes itself. It copies Hermes from the upstream Hermes
+image of the Hermes pin, which also holds Python 3.14, uv, and Node 26 in
+`/opt/hermes/tools` ([`hermes-integration.md`](hermes-integration.md#where-hermes-lives)).
+
 The local Hermes binary is expected at:
 
 ```text
@@ -64,7 +72,7 @@ With the verified local setup, the live process should look like:
 
 ### Voice (CLI STT / TTS)
 
-Joshu’s [`scripts/update-hermes-agent.sh`](../scripts/update-hermes-agent.sh) installs Hermes with the same **pip extras as the sandbox image** (`HERMES_IMAGE_EXTRAS`), including **`voice`** and **`messaging`** — full-turn CLI voice (`/voice on`, Ctrl+B), plus the gateway stack for Discord/Telegram when you enable it.
+Joshu’s [`scripts/update-hermes-agent.sh`](../scripts/update-hermes-agent.sh) installs Hermes with the uv extras in **`HERMES_LOCAL_EXTRAS`** (default `all messaging anthropic bedrock`), which include **`voice`** and **`messaging`**. You get full-turn CLI voice (`/voice on`, Ctrl+B), plus the gateway stack for Discord/Telegram when you enable it.
 
 **macOS system packages** (Hermes [Voice Mode](https://hermes-agent.nousresearch.com/docs/user-guide/features/voice-mode) expects these):
 
@@ -89,7 +97,7 @@ The ArozOS **jChat** app uses **Realtime S2S** (`voice-realtime` + `@joshu/voice
 
 Joshu proxies **`/api/voice/*`** and Hermes **`think`** for deep work during voice turns. See [`docs/hermes-chat-arozos-app.md`](hermes-chat-arozos-app.md) and [`docs/vps-sandbox/web-voice.md`](vps-sandbox/web-voice.md).
 
-**Broader local venv** (optional): set **`HERMES_LOCAL_EXTRAS`** when running the update script, e.g. `all,dev` for full upstream dev — default remains VPS parity.
+**Other extras** (optional): set **`HERMES_LOCAL_EXTRAS`** (space separated) when you run the update script.
 
 ### Langfuse observability (optional)
 
@@ -98,11 +106,11 @@ Full setup, env keys, and trace verification live in
 
 Local checklist:
 
-1. In the Hermes venv: `pip install langfuse` and `hermes plugins enable observability/langfuse`.
+1. `scripts/update-hermes-agent.sh` installs the Langfuse plugin `langfuse` at the commit of `deploy/Dockerfile` (`LANGFUSE_PLUGIN_REF`) into `.local/hermes-plugins/langfuse` and `~/.hermes/plugins/langfuse`, and its Python dependencies into the Hermes environment.
 2. Put `HERMES_LANGFUSE_*` in Joshu `.env` (or `~/.hermes/.env`); Joshu syncs them on gateway start.
 3. Match **`HERMES_LANGFUSE_BASE_URL`** to your Langfuse project region (US vs EU) — wrong host often shows as OTLP **401** in `~/.hermes/logs/agent.log` even when `/api/public/health` succeeds.
-4. Set `JOSHU_HERMES_PLUGIN_NAMES=observability/langfuse` (default in `.env.example`).
-5. Start via `npm run dev:arozos` (applies the Langfuse system-prompt patch when needed) or restart Joshu after changing keys so the gateway reloads env.
+4. Set `JOSHU_HERMES_PLUGIN_NAMES=langfuse` (default in `.env.example`). Joshu adds it to `plugins.enabled` before it starts the gateway; do not run `hermes plugins enable`, which builds a new Hermes environment from the network.
+5. Start via `npm run dev:arozos` or restart Joshu after changing keys so the gateway reloads env.
 
 **Joshu deterministic traces:** Day 0 and the EA mail classifier (OpenRouter in `src/day0/llm.ts`) use the same `HERMES_LANGFUSE_*` keys via `src/observability/langfuse.ts` — tag **`joshu-app`**, trace names `joshu-day0-infer`, `joshu-day0-sweep`, `ea-mail-classifier`. Restart Joshu (`npm run dev` / `dev:arozos`); grep logs for `[joshu-langfuse] tracing enabled`. Details: [hermes-integration — Langfuse](hermes-integration.md#langfuse-observability).
 
@@ -117,12 +125,12 @@ Local checklist:
 | Symptom | Likely cause | Fix |
 |--------|----------------|-----|
 | No traces in Langfuse UI | Wrong `HERMES_LANGFUSE_BASE_URL` for your keys | Use `https://us.cloud.langfuse.com` or `https://cloud.langfuse.com` per project Settings |
-| Still 401 after URL fix | Stale gateway on `:8642` with old env | `hermes gateway stop` or restart Joshu (`dev:arozos` replaces orphans when env changes) |
+| Still 401 after URL fix | Stale gateway on `:8642` with old env | `hermes gateway stop --yes` or restart Joshu (`dev:arozos` replaces orphans when env changes) |
 | `GET /hermes-chat/status` 503 ~30–90s | Gateway cold start | Wait for warm-up; Joshu allows up to ~90s on first start |
-| System prompt missing in **LLM call** | Anthropic `system` not in `messages` | Apply `scripts/apply-hermes-langfuse-system-patch.sh` until [upstream PR #32175](https://github.com/NousResearch/hermes-agent/pull/32175) is in your Hermes pin |
+| System prompt missing in **LLM call** | Anthropic `system` not in `messages` | The Langfuse patches of Hermes were removed with Hermes v0.23. The Joshu plugin `joshu-langfuse-relay` does the tracing, so check that it is enabled and restart the gateway |
 | Hermes traces OK, no `joshu-app` traces | Joshu not restarted after keys; or VPS missing runtime Langfuse npm deps | Restart Joshu locally; on VPS rebuild the image after `deploy/runtime/package.json` changes |
-| Assistant replies in Chinese / `你好，我无法给到相关内容。` | OpenRouter `content_filter` from DeepSeek (or similar) with no Hermes retry | Ensure `scripts/apply-hermes-content-filter-patch.sh` ran (`_is_provider_content_filter_response` in Hermes `run_agent.py`); restart gateway — [content_filter handling](hermes-integration.md#provider-content_filter-handling) |
-| Chat hangs ~30m then gateway idle timeout; activity stuck on `receiving stream response` | Empty SSE keepalives refreshing Hermes stale-stream timer | Ensure `scripts/apply-hermes-stale-stream-keepalive.sh` ran at boot/hotpatch; restart gateway. Langfuse relay **v1.1.4+** finalizes hung turns via sweeper |
+| Assistant replies in Chinese / `你好，我无法给到相关内容。` | OpenRouter `content_filter` from DeepSeek (or similar) with no Hermes retry | Hermes v0.23 falls back to the fallback model after a content filter, and Joshu has no retry patch anymore. Check the fallback model in `~/.hermes/config.yaml` and restart the gateway |
+| Chat hangs ~30m then gateway idle timeout; activity stuck on `receiving stream response` | Empty SSE keepalives refreshing Hermes stale-stream timer | Joshu sets `agent.stream_max_lifetime: 1200` in `~/.hermes/config.yaml`, so one streamed reply ends after 20 minutes. Check the value and restart the gateway. Langfuse relay **v1.1.4+** finalizes hung turns via sweeper |
 | `Files: command not found` on start | Unquoted path with apostrophe in `~/.hermes/.env` | Let Joshu re-sync from `.env` (quoted paths) or quote `Joshu's Files` manually |
 
 ## Updating Hermes Safely
@@ -132,14 +140,16 @@ possible. Do not put Joshu-owned behavior in `~/hermes-agent`;
 keep it in this repo, `$HERMES_HOME`, generated config, skills, plugins, scripts,
 or environment variables.
 
-Integration policy and snapshot details live in
-`docs/hermes-integration.md` (section **Updating Hermes**).
+Integration policy lives in
+[`docs/hermes-integration.md`](hermes-integration.md#where-hermes-lives).
 
 ### Recommended: Joshu update script
 
 From the Joshu repo, use the scripted path to promote the latest upstream **stable
-release**, refresh the Hermes venv, update the deploy pin, and keep a local
-rollback snapshot:
+release**. The script keeps a local rollback snapshot and installs Hermes with
+`uv sync --frozen` on Python 3.14. It installs the Hindsight server and the Hindsight
+plugin, applies the Hermes patches with `scripts/apply-hermes-patches.sh`, and
+updates the deploy pin:
 
 ```bash
 cd ~/joshu-oss
@@ -196,48 +206,28 @@ Prefer that over a raw `git pull` when staying on Hermes's moving `main` branch.
 For Joshu's normal flow, use `npm run hermes:update` to pin a **release tag** and
 keep deploy/RELEASE.json in sync.
 
-After updating, verify that the Hindsight packages still match the expected local
-shape:
+After updating, check the Python 3.14 environment and the Hermes patches, and check
+the Hindsight server and the Hindsight plugin:
 
 ```bash
-~/hermes-agent/venv/bin/python - <<'PY'
-from importlib.metadata import distribution, PackageNotFoundError
-
-for name in ["hindsight-api-slim", "hindsight-api", "hindsight-client", "pg0-embedded"]:
-    try:
-        dist = distribution(name)
-    except PackageNotFoundError:
-        print(f"{name}: not installed")
-        continue
-
-    installer = dist.read_text("INSTALLER") or "unknown"
-    print(f"{name}: version={dist.version}")
-    print(f"  location={dist.locate_file('')}")
-    print(f"  installer={installer.strip()}")
-PY
+cd ~/joshu-oss
+bash scripts/update-hermes-agent.sh verify
+.local/hindsight/venv/bin/pip show hindsight-api-slim      # the Hindsight server
+~/hermes-agent/venv/bin/python -c 'import hindsight_client'  # a dependency of the Hindsight plugin
+ls ~/.hermes/plugins/hindsight
 ```
 
-If Hermes's dependency refresh removes or changes the slim Hindsight install,
-restore the known-good local packages:
-
-```bash
-cd ~/hermes-agent
-venv/bin/pip install 'hindsight-api-slim[embedded-db]==0.7.2' \
-  'hindsight-client==0.7.2' \
-  'pg0-embedded==0.14.2'
-```
+The Hindsight server is no longer in the Hermes environment, so a dependency refresh
+of Hermes cannot change it. When the Hindsight plugin is missing, run the update
+script again.
 
 For the lowest-risk update path, test against a canary Hermes checkout first:
 
 ```bash
 cd ~/dev
 git clone https://github.com/NousResearch/hermes-agent.git hermes-agent-next
-cd hermes-agent-next
-uv venv venv --python 3.11
-VIRTUAL_ENV="$PWD/venv" uv pip install -e '.[all,dev]'
-venv/bin/pip install 'hindsight-api-slim[embedded-db]==0.7.2' \
-  'hindsight-client==0.7.2' \
-  'pg0-embedded==0.14.2'
+cd ~/joshu-oss
+HERMES_DIR=~/dev/hermes-agent-next bash scripts/update-hermes-agent.sh update --skip-deploy-pin
 ```
 
 Then temporarily point Joshu's `.env` `HERMES_BIN` at:
@@ -258,7 +248,7 @@ commit as production:
 deploy/RELEASE.json → gbrainRef
 ```
 
-Install locally (via Bun, matches the sandbox image):
+Install locally (via Bun 1.4.4 or newer, as in the sandbox image; `scripts/install-gbrain.sh` stops when the local Bun is older):
 
 ```bash
 npm run gbrain:install
@@ -290,30 +280,36 @@ Manual ingest: `npm run kb:ingest-pdf`. Logs: `${GBRAIN_HOME}/gbrain-mcp-http.lo
 
 ## Hindsight Memory
 
-Hindsight is installed into the same Hermes virtualenv. This Mac uses the slim
-API package with embedded database support:
+Hindsight has two parts: the Hindsight server and the Hindsight plugin of Hermes.
+`scripts/update-hermes-agent.sh` installs both, with the versions of
+`deploy/Dockerfile` (`HINDSIGHT_API_VERSION` and `HINDSIGHT_PLUGIN_REF`).
+
+The Hindsight server runs in its own Python environment, not in the Hermes
+environment. The script installs the slim API package with embedded database support
+into `.local/hindsight/venv` of the Joshu repo (`HINDSIGHT_VENV`):
 
 ```bash
-cd ~/hermes-agent
-venv/bin/pip install 'hindsight-api-slim[embedded-db]' hindsight-client
-```
-
-The verified installed packages are:
-
-```text
-hindsight-api-slim==0.7.2
-hindsight-client==0.7.2
-pg0-embedded==0.14.2
+python3 -m venv .local/hindsight/venv
+.local/hindsight/venv/bin/pip install 'hindsight-api-slim[embedded-db]==1.3.1'
 ```
 
 The full `hindsight-api` package is not installed. This is intentional for the
 current local shape: Hindsight runs the API plus embedded PostgreSQL/pg0 storage,
 while local embedding, reranker, and inference model bundles are avoided.
 
+The Hindsight plugin comes from `vectorize-io/hindsight` at the commit of tag
+`integrations/hermes/v2.0.0`. The script installs it with
+`scripts/install-hermes-plugin.sh`, the same script as the image build. The
+dependencies of the plugin go into the Hermes environment with its installed
+versions as constraints, and the plugin source goes into `.local/hermes-plugins/hindsight`
+and `~/.hermes/plugins/hindsight`. Joshu writes `~/.hermes/hindsight/config.json` with
+mode `local_external`, so the plugin uses the local Hindsight server and starts no
+server itself.
+
 The Hindsight API binary is expected at:
 
 ```text
-~/hermes-agent/venv/bin/hindsight-api
+<joshu repo>/.local/hindsight/venv/bin/hindsight-api
 ```
 
 Set or leave these values in `.env`:
@@ -321,8 +317,11 @@ Set or leave these values in `.env`:
 ```dotenv
 JOSHU_HINDSIGHT_ENABLED=auto
 HINDSIGHT_API_URL=http://127.0.0.1:8888
-# HINDSIGHT_API_BIN=~/hermes-agent/venv/bin/hindsight-api
+HINDSIGHT_API_BIN=<joshu repo>/.local/hindsight/venv/bin/hindsight-api
 ```
+
+Set `HINDSIGHT_API_BIN`, because `npm run dev:arozos` otherwise looks for
+`hindsight-api` next to `HERMES_BIN`, where the Hermes environment no longer has it.
 
 In `auto` mode, Joshu starts Hindsight only when `HINDSIGHT_API_LLM_*`
 configuration is present. Set `JOSHU_HINDSIGHT_ENABLED=true` when you want
@@ -331,8 +330,8 @@ startup to fail fast if Hindsight cannot become healthy.
 With the verified local setup, the live process should look like:
 
 ```text
-~/hermes-agent/venv/bin/python3 \
-  ~/hermes-agent/venv/bin/hindsight-api \
+<joshu repo>/.local/hindsight/venv/bin/python3 \
+  <joshu repo>/.local/hindsight/venv/bin/hindsight-api \
   --host 127.0.0.1 --port 8888
 ```
 
@@ -356,6 +355,12 @@ HINDSIGHT_API_RERANKER_PROVIDER=cohere
 HINDSIGHT_API_RERANKER_COHERE_MODEL=rerank-english-v3.0
 HINDSIGHT_API_RERANKER_COHERE_API_KEY=your-key
 ```
+
+With `HINDSIGHT_API_RERANKER_PROVIDER=openrouter` and
+`HINDSIGHT_API_RERANKER_OPENROUTER_API_KEY`, Hindsight reranks with `cohere/rerank-v3.5`
+through OpenRouter. A rerank request carries no provider preferences, so turn off model
+training in the guardrail of your OpenRouter workspace if prompts must not be used for
+training.
 
 For local smoke testing without an external reranker, Hindsight can use:
 
@@ -398,7 +403,7 @@ This starts or reuses the local Chromium container, builds ArozOS, starts Joshu 
 http://127.0.0.1:8787
 ```
 
-Launch **jWeb**, **jChat**, **Connectors**, **jMail**, **Memory**, **Schedules**, **jTerm**, or **jMovie** from the ArozOS desktop to
+Launch **jWeb**, **jChat**, **Connectors**, **jMail**, **Memory**, **Schedules**, or **jTerm** from the ArozOS desktop to
 exercise the same subservice paths used by the VPS sandbox stack. **jTerm** is an owner root shell into the box (same `/root/.hermes` as the gateway); see [`docs/jterm-arozos-app.md`](jterm-arozos-app.md). **Schedules** manages Hermes cron jobs (`/joshu/api/cron/*`); see [`docs/schedules-arozos-app.md`](schedules-arozos-app.md). **Hermes Admin** (Kanban, cron, skills, MCP) opens at `/joshu/hermes-admin/` — desktop shortcut or `http://127.0.0.1:8788/joshu/hermes-admin/`; requires `HERMES_BIN` in `.env` and dashboard on `:9119` ([hermes-integration — local dashboard](hermes-integration.md#local-dev-joshu-subpath-proxy)). Stock shortcuts use
 friendly labels (**Files**, **Settings**, **Trash**) — see
 [`docs/arozos-desktop-shortcuts.md`](arozos-desktop-shortcuts.md).
@@ -458,10 +463,9 @@ Details: [`hitl-camofox-notes.md`](hitl-camofox-notes.md#troubleshooting).
 - **Video / mute issues** on the ArozOS desktop (Media Player vs Video app, autoplay
   policy, `global_volume`): see [`docs/arozos-media-player.md`](arozos-media-player.md).
 - After editing tokens, overlay, or icons, see [`docs/design/README.md`](design/README.md) for
-  sync/rebuild steps, icon inventory, desktop tooltip behavior, taskbar behavior, and troubleshooting
+  sync/rebuild steps, icon inventory, desktop label and tooltip behavior, taskbar behavior, and troubleshooting
   (404 on `joshu-*.css`, chunky titles, title-bar borders).
 - Renaming desktop apps or fixing shortcut launch: [`docs/arozos-desktop-shortcuts.md`](arozos-desktop-shortcuts.md).
-- **jMovie** (Creatomate editor): [`docs/jmovie-arozos-app.md`](jmovie-arozos-app.md) — env vars, build, preview troubleshooting.
 
 The VPS sandbox image differs in a few important ways: local PostgreSQL data lives under
 ephemeral `/tmp` in the container, the web `serve` function uses a long timeout and

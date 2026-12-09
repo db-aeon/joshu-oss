@@ -16,6 +16,7 @@ import { youAccess } from "./research/pipeline/you.js";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { bootstrapHermesLearning } from "./hermesLearning.js";
+import { lockProductHermesSkills } from "./hermesSkillLocks.js";
 import { hasActiveCronExecutions } from "./hermesCronExecutions.js";
 import { loadProductSkillsPolicy } from "./hermesSkillsConfig.js";
 import { syncHermesContextFile } from "./hermesContextFile.js";
@@ -52,10 +53,8 @@ import { isActionGuardEnabled, loadActionGuardPolicy, resolveComposioMcpGuardPro
 import { resolveEnvWithLocalFallback } from "./safetySettings/localEnv.js";
 import { buildHermesMessagingDotenvEntries } from "./hermesMessagingEnv.js";
 import { syncJoshuSlackSuggestedPrompts } from "./hermesSlackSetup.js";
-import {
-  mergeHermesGatewayJsonMessagingReset,
-  syncJoshuMessagingSessionReset,
-} from "./hermesMessagingSessionReset.js";
+import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
+import { resolveOwnerCaller } from "./telephoneSettings/resolve.js";
 import {
   probeMcpHttpHealth,
   resolveConnectorsMcpHealthUrl,
@@ -71,19 +70,6 @@ const execFile = promisify(execFileCb);
 const HERMES_GATEWAY_PID_FILE = path.join(homedir(), ".hermes", "gateway.pid");
 /** The command line of the Hermes gateway that startGateway spawns. */
 const HERMES_GATEWAY_COMMAND = /hermes.*gateway run/;
-const APPLY_HERMES_HITL_PATCH_SCRIPT = path.resolve(process.cwd(), "scripts/apply-hermes-hitl-patch.sh");
-const APPLY_HERMES_CONTENT_FILTER_PATCH_SCRIPT = path.resolve(
-  process.cwd(),
-  "scripts/apply-hermes-content-filter-patch.sh",
-);
-const APPLY_HERMES_READ_FILE_UTF8_PATCH_SCRIPT = path.resolve(
-  process.cwd(),
-  "scripts/apply-hermes-read-file-utf8-patch.sh",
-);
-const APPLY_HERMES_DSML_STREAM_SCRUB_SCRIPT = path.resolve(
-  process.cwd(),
-  "scripts/apply-hermes-dsml-stream-scrub.sh",
-);
 const MAX_HISTORY_MESSAGES = 12;
 const MAX_OBSERVATION_CHARS = 14_000;
 const DEFAULT_JOSHU_HERMES_SKILLS_DIR = path.resolve(process.cwd(), "integrations/hermes/skills");
@@ -105,14 +91,22 @@ async function trySyncHermesLearningGitCron(): Promise<void> {
 import {
   JOSHU_OPENROUTER_DEFAULT_MODEL,
   JOSHU_OPENROUTER_SESSION_SEARCH_MODEL,
+  syncJoshuOpenRouterAttribution,
   syncJoshuOpenRouterDataPolicy,
 } from "./joshuOpenRouterDefaults.js";
 import { isJoshuHindsightEnabled } from "./hindsightHealth.js";
+import { hermesUpgradeBackupFailure } from "./joshuStateDir.js";
 
 const DEFAULT_JOSHU_HERMES_MODEL = JOSHU_OPENROUTER_DEFAULT_MODEL;
 const DEFAULT_JOSHU_HERMES_PROVIDER = "openrouter";
 const DEFAULT_JOSHU_HERMES_TOOLSETS =
-  '["mcp-gbrain", "mcp-joshu-connectors", "kanban", "hermes-cli", "browser", "joshu-desktop", "joshu-app-gui", "joshu-browser-handoff", "joshu-realtime-goals", "joshu-research"]';
+  '["mcp-gbrain", "mcp-joshu-connectors", "kanban", "hermes-cli", "browser", "joshu-desktop", "joshu-app-gui", "joshu-browser-handoff", "joshu-realtime-goals", "joshu-research", "joshu-skill-harness"]';
+
+/** The default toolsets; without joshu-realtime-goals while JOSHU_OWNER_PROJECTS is on (change owner-projects). */
+function defaultJoshuHermesToolsets(): string {
+  if (!isOwnerProjectsEnabled()) return DEFAULT_JOSHU_HERMES_TOOLSETS;
+  return JSON.stringify(parseToolsets(DEFAULT_JOSHU_HERMES_TOOLSETS).filter((name) => name !== REALTIME_GOALS_PLUGIN));
+}
 /** Cap concurrent Hermes cron agent runs (env > config.yaml > unbounded in upstream Hermes). */
 const DEFAULT_JOSHU_HERMES_CRON_MAX_PARALLEL = 2;
 
@@ -185,7 +179,7 @@ export async function applyComposioMcpToHermesConfig(endpoint: ComposioMcpEndpoi
   if (applyMcpServerAllowlist(config)) changed = true;
 
   let toolsets = parseToolsets(config.toolsets);
-  if (toolsets.length === 0) toolsets = parseToolsets(envString("JOSHU_HERMES_TOOLSETS", DEFAULT_JOSHU_HERMES_TOOLSETS));
+  if (toolsets.length === 0) toolsets = parseToolsets(envString("JOSHU_HERMES_TOOLSETS", defaultJoshuHermesToolsets()));
   if (toolsets.length === 0) toolsets = ["mcp-gbrain", "mcp-joshu-connectors", "kanban", "hermes-cli", "browser"];
 
   const orderedToolsets = toolsetsWithComposio(toolsets, composioSessionActive);
@@ -203,15 +197,134 @@ export async function applyComposioMcpToHermesConfig(endpoint: ComposioMcpEndpoi
   return true;
 }
 
-/** Hermes checkout that owns tools/ (HERMES_DIR or parent of venv/bin/hermes). */
-function resolveHermesCheckoutDir(hermesBinary: string): string | undefined {
-  const fromEnv = process.env.HERMES_DIR?.trim();
-  if (fromEnv) return path.resolve(fromEnv);
-  if (!hermesBinary.includes(path.sep)) return undefined;
-  return path.resolve(path.dirname(hermesBinary), "..");
+type ConfigRecord = Record<string, unknown>;
+
+/** Hermes `agent.stream_max_lifetime`: the longest one streamed reply may take (seconds). */
+export const JOSHU_HERMES_STREAM_MAX_LIFETIME_SECONDS = 1200;
+
+/** Hermes `agent.max_turns` when the config has none: the step limit of the fleet (model calls). */
+export const JOSHU_HERMES_DEFAULT_STEP_LIMIT = 90;
+
+/**
+ * The limits of Hermes runs in `agent` of the Hermes config (change hermes-v0234-upgrade).
+ * - `stream_max_lifetime`: a stream that kept sending keepalives but no reply hung a Slack turn
+ *   (2026-08-24). Hermes v0.23 caps the wall-clock time of one streamed reply when this is set;
+ *   20 minutes stays below the gateway timeout of 30 minutes.
+ * - `max_turns` (the step limit): boxes have run with 90, from the config of the box. Hermes v0.23
+ *   has no limit when the key is missing, so Joshu sets 90 then and keeps a value that is there.
+ * Returns true when the config changed.
+ */
+export function syncJoshuAgentLimits(config: ConfigRecord): boolean {
+  const agentSettings = asRecord(config.agent);
+  let changed = false;
+  const positive = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0;
+  if (!positive(agentSettings.stream_max_lifetime)) {
+    agentSettings.stream_max_lifetime = JOSHU_HERMES_STREAM_MAX_LIFETIME_SECONDS;
+    changed = true;
+  }
+  if (!positive(agentSettings.max_turns)) {
+    agentSettings.max_turns = JOSHU_HERMES_DEFAULT_STEP_LIMIT;
+    changed = true;
+  }
+  if (changed) config.agent = agentSettings;
+  return changed;
 }
 
-type ConfigRecord = Record<string, unknown>;
+/**
+ * Hermes `sessions.auto_prune` when the config has none: false (change hermes-v0234-upgrade).
+ * Hermes v0.23 deletes no session history by default, but while the key is missing it asks on the
+ * home channel of the gateway whether to turn the deletion on when the disk runs low. On a box the
+ * home channel is a chat of the owner, so Joshu writes the key. Joshu prunes Kanban and cron
+ * sessions itself (scripts/hermes-session-prune.py). A value that is there stays.
+ * Returns true when the config changed.
+ */
+export function syncHermesSessionAutoPrune(config: ConfigRecord): boolean {
+  const sessions = asRecord(config.sessions);
+  if (typeof sessions.auto_prune === "boolean") return false;
+  sessions.auto_prune = false;
+  config.sessions = sessions;
+  return true;
+}
+
+/**
+ * Hermes `display.memory_notifications`: always off (change hermes-review-notices). After a turn,
+ * the background review of Hermes may patch a skill or a memory, and with the Hermes default "on"
+ * it sends a line such as "💾 Self-improvement review: Skill 'x' patched" to the chat of the turn.
+ * On a box the chat of the turn is a channel of the owner, so the owner got the notice as a text
+ * message. With "off" the background review still runs and still patches skills and memory, and
+ * Hermes sends no notice. Hermes reads YAML `off` as false and treats false as off, so both count.
+ * Returns true when the config changed.
+ */
+export function syncHermesReviewNotifications(config: ConfigRecord): boolean {
+  const display = asRecord(config.display);
+  const current = display.memory_notifications;
+  if (current === false || (typeof current === "string" && current.trim().toLowerCase() === "off")) return false;
+  display.memory_notifications = "off";
+  config.display = display;
+  return true;
+}
+
+/** Plugin of change owner-prompt-store: approval transport `joshu` and its hooks. */
+export const OWNER_PROMPTS_PLUGIN = "joshu-owner-prompts";
+/** Approval timeout of Hermes in seconds (design.md of change owner-prompt-store, decision 7). */
+export const OWNER_PROMPT_APPROVAL_TIMEOUT_S = 300;
+
+/**
+ * Every Hermes approval prompt goes to the owner prompt store (change owner-prompt-store, design.md,
+ * decision 7): `security.approval.transport: joshu`, `security.approval.transport_fallback: deny`
+ * (a broken transport denies, and no built-in prompt shows where nobody sees it),
+ * `approvals.timeout: 300`, and plugin joshu-owner-prompts in `plugins.enabled`. Leaves
+ * `approvals.mode` as it is. Changes `config` in place.
+ */
+export function syncOwnerPromptApprovalConfig(config: ConfigRecord): { changed: boolean; pluginsChanged: boolean } {
+  let changed = false;
+  let pluginsChanged = false;
+  const security = asRecord(config.security);
+  const approval = asRecord(security.approval);
+  if (approval.transport !== "joshu" || approval.transport_fallback !== "deny") {
+    approval.transport = "joshu";
+    approval.transport_fallback = "deny";
+    security.approval = approval;
+    config.security = security;
+    changed = true;
+  }
+  const approvals = asRecord(config.approvals);
+  if (approvals.timeout !== OWNER_PROMPT_APPROVAL_TIMEOUT_S) {
+    approvals.timeout = OWNER_PROMPT_APPROVAL_TIMEOUT_S;
+    config.approvals = approvals;
+    changed = true;
+  }
+  const plugins = asRecord(config.plugins);
+  const enabled = asStringArray(plugins.enabled);
+  if (!enabled.includes(OWNER_PROMPTS_PLUGIN)) {
+    plugins.enabled = [...enabled, OWNER_PROMPTS_PLUGIN];
+    config.plugins = plugins;
+    changed = true;
+    pluginsChanged = true;
+  }
+  return { changed, pluginsChanged };
+}
+
+/**
+ * The text that Hermes sends to an unknown user who sends a DM: the owner of a box has no shell,
+ * so the owner enters the pairing code in the Safety app (change slack-connect, design decision 5).
+ * Hermes v0.23 reads it from the locale overlay `$HERMES_HOME/locales/en.yaml`, key
+ * `gateway.pairing.code_reply`, so no Hermes patch is needed (change hermes-v0234-upgrade).
+ */
+export const JOSHU_PAIRING_CODE_REPLY =
+  "Hi! I don't know you yet.\n\nYour pairing code is `{code}` (valid for {validity}).\n\n" +
+  "If you own this Joshu box, open the Safety app on your Joshu desktop and enter this code under Pairing code.";
+
+/** Write the Joshu locale overlay of Hermes. Returns true when the file changed. */
+export async function syncHermesLocaleOverlay(hermesHome: string): Promise<boolean> {
+  const file = path.join(hermesHome, "locales", "en.yaml");
+  const text = YAML.stringify({ gateway: { pairing: { code_reply: JOSHU_PAIRING_CODE_REPLY } } });
+  const current = await readFile(file, "utf8").catch(() => "");
+  if (current === text) return false;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text, "utf8");
+  return true;
+}
 
 function asRecord(value: unknown): ConfigRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as ConfigRecord) : {};
@@ -266,13 +379,79 @@ function isHermesForbiddenEnvKey(key: string): boolean {
   return HERMES_FORBIDDEN_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
-/** Copy of `env` without the keys in HERMES_FORBIDDEN_ENV_PREFIXES. */
-export function hermesProcessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !isHermesForbiddenEnvKey(key)));
+/**
+ * Name of the browser provider that plugin joshu-runtime-guard registers in Hermes
+ * (`browser.cloud_provider`, change worker-browsers). A box on Browser Use Cloud uses it.
+ */
+export const JOSHU_BROWSER_PROVIDER = "joshu";
+
+/**
+ * `browser.inactivity_timeout` of a box on Browser Use Cloud, in seconds. Hermes closes a browser
+ * session that no call used for this time, and Joshu then stops the worker browser.
+ */
+export const JOSHU_BROWSER_INACTIVITY_TIMEOUT_S = 300;
+
+/** Environment keys that hold a CDP address. Hermes prefers them over a browser provider. */
+export const HERMES_CDP_ENV_KEYS = ["BROWSER_CDP_URL"] as const;
+
+/**
+ * Section `browser` of the Hermes config. With `provider` (Browser Use Cloud), Hermes asks the
+ * browser provider of Joshu for the browser of each session, and the section has no CDP address,
+ * because a CDP address wins over a provider. Without it (local Chromium), the section has the
+ * CDP address of the local browser. Returns true when the section changed.
+ */
+export function applyJoshuBrowserConfig(
+  browser: Record<string, unknown>,
+  opts: { cdpUrl: string; provider?: string },
+): boolean {
+  let changed = false;
+  const set = (key: string, value: unknown): void => {
+    if (browser[key] === value) return;
+    browser[key] = value;
+    changed = true;
+  };
+  const drop = (key: string): void => {
+    if (!(key in browser)) return;
+    delete browser[key];
+    changed = true;
+  };
+  // Hermes never uses Camofox: drop old Camofox keys (change remove-camofox).
+  if (browser.cloud_provider === "camofox") drop("cloud_provider");
+  if (browser.camofox != null) drop("camofox");
+  if (opts.provider) {
+    set("cloud_provider", opts.provider);
+    set("inactivity_timeout", JOSHU_BROWSER_INACTIVITY_TIMEOUT_S);
+    drop("cdp_url");
+    // Hermes v0.23 removed `browser.backend`. Joshu wrote "off" next to the CDP address.
+    drop("backend");
+    return changed;
+  }
+  if (browser.cloud_provider === JOSHU_BROWSER_PROVIDER) drop("cloud_provider");
+  if (opts.cdpUrl) {
+    set("backend", "off");
+    set("cdp_url", opts.cdpUrl);
+  }
+  return changed;
 }
 
-/** Upsert `entries` into ~/.hermes/.env and drop the keys in HERMES_FORBIDDEN_ENV_PREFIXES. */
-export async function syncHermesDotenv(entries: Record<string, string>): Promise<boolean> {
+/**
+ * Copy of `env` without the keys in HERMES_FORBIDDEN_ENV_PREFIXES, and without the keys in
+ * `dropKeys`.
+ */
+export function hermesProcessEnv(env: NodeJS.ProcessEnv, dropKeys: readonly string[] = []): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => !isHermesForbiddenEnvKey(key) && !dropKeys.includes(key)),
+  );
+}
+
+/**
+ * Upsert `entries` into ~/.hermes/.env, drop the keys in HERMES_FORBIDDEN_ENV_PREFIXES, and drop
+ * the keys in `removeKeys`.
+ */
+export async function syncHermesDotenv(
+  entries: Record<string, string>,
+  removeKeys: readonly string[] = [],
+): Promise<boolean> {
   const envPath = path.join(getHermesHome(), ".env");
   let lines: string[] = [];
   try {
@@ -285,13 +464,16 @@ export async function syncHermesDotenv(entries: Record<string, string>): Promise
   }
 
   let changed = false;
-  const kept = lines.filter((line) => !isHermesForbiddenEnvKey(line.split("=", 1)[0]?.trim() ?? ""));
+  const kept = lines.filter((line) => {
+    const key = line.split("=", 1)[0]?.trim() ?? "";
+    return !isHermesForbiddenEnvKey(key) && !removeKeys.includes(key);
+  });
   if (kept.length !== lines.length) {
     lines = kept;
     changed = true;
   }
   for (const [key, value] of Object.entries(entries)) {
-    if (!value.trim() || isHermesForbiddenEnvKey(key)) continue;
+    if (!value.trim() || isHermesForbiddenEnvKey(key) || removeKeys.includes(key)) continue;
     const next = `${key}=${formatHermesDotenvValue(value)}`;
     // Keep one line per key: older boxes have the same key many times.
     const first = lines.findIndex((line) => line.startsWith(`${key}=`));
@@ -355,11 +537,57 @@ function getJoshuHermesProvider(): string {
   return envString("JOSHU_HERMES_PROVIDER", DEFAULT_JOSHU_HERMES_PROVIDER);
 }
 
-function getConfiguredJoshuPluginNames(): string[] {
-  return (process.env.JOSHU_HERMES_PLUGIN_NAMES || "")
+/** Langfuse plugin of Hermes v0.23 (in the image, change hermes-v0234-upgrade). */
+export const HERMES_LANGFUSE_PLUGIN = "langfuse";
+/** Name of the Langfuse plugin while it was in the core of Hermes; env files of boxes still use it. */
+const HERMES_LANGFUSE_LEGACY_PLUGIN = "observability/langfuse";
+const JOSHU_LANGFUSE_RELAY_PLUGIN = "joshu-langfuse-relay";
+
+/**
+ * The plugin names of `JOSHU_HERMES_PLUGIN_NAMES` (comma separated) that config sync enables.
+ * The old name `observability/langfuse` becomes `langfuse`. The relay plugin sends the traces of
+ * a box without Langfuse keys to the control plane, so with it the Langfuse plugin stays off and
+ * no trace goes out twice.
+ */
+export function joshuPluginNamesFromEnv(raw: string | undefined): string[] {
+  const names = (raw || "")
     .split(",")
     .map((name) => name.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((name) => (name === HERMES_LANGFUSE_LEGACY_PLUGIN ? HERMES_LANGFUSE_PLUGIN : name));
+  const relay = names.includes(JOSHU_LANGFUSE_RELAY_PLUGIN);
+  return [...new Set(names)].filter((name) => !(relay && name === HERMES_LANGFUSE_PLUGIN));
+}
+
+function getConfiguredJoshuPluginNames(): string[] {
+  return joshuPluginNamesFromEnv(process.env.JOSHU_HERMES_PLUGIN_NAMES);
+}
+
+/**
+ * Moves the Langfuse entries of `plugins.enabled` and `plugins.disabled` in the Hermes config to
+ * the plugin name of Hermes v0.23. A config of release 0.1.68 can list `observability/langfuse`,
+ * and config sync adds `langfuse`, so without this step the list names the plugin twice. With the
+ * relay plugin in `JOSHU_HERMES_PLUGIN_NAMES`, `langfuse` leaves `plugins.enabled`, so no trace
+ * goes out twice. Changes `config` in place and returns true when it changed it.
+ */
+export function syncLangfusePluginEntries(config: ConfigRecord, rawPluginNames: string | undefined): boolean {
+  if (!config.plugins || typeof config.plugins !== "object") return false;
+  const plugins = asRecord(config.plugins);
+  const relay = (rawPluginNames || "").split(",").map((name) => name.trim()).includes(JOSHU_LANGFUSE_RELAY_PLUGIN);
+  let changed = false;
+  for (const key of ["enabled", "disabled"] as const) {
+    if (!Array.isArray(plugins[key])) continue;
+    const before = asStringArray(plugins[key]);
+    let after = [
+      ...new Set(before.map((name) => (name === HERMES_LANGFUSE_LEGACY_PLUGIN ? HERMES_LANGFUSE_PLUGIN : name))),
+    ];
+    if (key === "enabled" && relay) after = after.filter((name) => name !== HERMES_LANGFUSE_PLUGIN);
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      plugins[key] = after;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** jChat, voice brain, and Joshu SMS all hit Hermes `api_server` (:8642). */
@@ -367,6 +595,43 @@ const INTERACTIVE_HERMES_PLATFORMS = ["api_server"] as const;
 
 /** Hermes plugin of the removed last30days app. Boxes drop it at the next config sync. */
 export const RETIRED_LAST30DAYS_PLUGIN = "joshu-last30days";
+/** Plugin of change skill-harness-runs: tool run_skill for skills with a harness flag. */
+export const SKILL_HARNESS_PLUGIN = "joshu-skill-harness";
+
+/**
+ * Put plugin `name` in `plugins.enabled` and in the global `toolsets` (which workers use).
+ * Changes `config` and `toolsets` in place.
+ */
+function enablePluginAndToolset(
+  config: ConfigRecord,
+  toolsets: string[],
+  name: string,
+  drop: string[] = [],
+): { changed: boolean; pluginsChanged: boolean } {
+  let changed = false;
+  let pluginsChanged = false;
+  const plugins = asRecord(config.plugins);
+  const enabled = asStringArray(plugins.enabled).filter((entry) => !drop.includes(entry));
+  if (!enabled.includes(name)) enabled.push(name);
+  if (JSON.stringify(enabled) !== JSON.stringify(plugins.enabled)) {
+    plugins.enabled = enabled;
+    config.plugins = plugins;
+    changed = true;
+    pluginsChanged = true;
+  }
+  for (const retired of drop) {
+    const index = toolsets.indexOf(retired);
+    if (index >= 0) {
+      toolsets.splice(index, 1);
+      changed = true;
+    }
+  }
+  if (!toolsets.includes(name)) {
+    toolsets.push(name);
+    changed = true;
+  }
+  return { changed, pluginsChanged };
+}
 
 /**
  * Research reports replace the last30days app (change research-reports): enable the plugin
@@ -377,27 +642,185 @@ export function syncResearchPlugin(
   config: ConfigRecord,
   toolsets: string[],
 ): { changed: boolean; pluginsChanged: boolean } {
+  return enablePluginAndToolset(config, toolsets, "joshu-research", [RETIRED_LAST30DAYS_PLUGIN]);
+}
+
+/**
+ * Skills with a harness flag run in the skill harness (change skill-harness-runs): enable the plugin
+ * joshu-skill-harness in `plugins.enabled` and in the global `toolsets`. Changes `config` and
+ * `toolsets` in place.
+ */
+export function syncSkillHarnessPlugin(
+  config: ConfigRecord,
+  toolsets: string[],
+): { changed: boolean; pluginsChanged: boolean } {
+  return enablePluginAndToolset(config, toolsets, SKILL_HARNESS_PLUGIN);
+}
+
+/** Plugin of the realtime-goal broker; it leaves the box while JOSHU_OWNER_PROJECTS is on. */
+export const REALTIME_GOALS_PLUGIN = "joshu-realtime-goals";
+/** Plugin of change owner-projects: platforms joshu_sms, joshu_email, and joshu_inbox, and the owner hooks. */
+export const OWNER_PROJECTS_PLUGIN = "joshu-owner-projects";
+/** Hermes platforms of plugin joshu-owner-projects (joshu_email: change owner-email-companion-turn). */
+export const OWNER_PROJECTS_PLATFORMS = ["joshu_sms", "joshu_email", "joshu_inbox"] as const;
+/** Chat platforms of the owner that get the gateway settings of design decision 8. */
+export const OWNER_CHAT_PLATFORMS = ["joshu_sms", "joshu_email", "joshu_inbox", "slack", "telegram"] as const;
+/**
+ * Home channel of joshu_email: a chat with no email of the owner, so the gateway sends no "No home
+ * channel is set" notice into an email thread, and the send of joshu_email refuses anything sent there.
+ */
+export const OWNER_EMAIL_HOME_CHAT = "owner-email";
+
+/**
+ * Plugin list and toolsets for switch JOSHU_OWNER_PROJECTS (change owner-projects, tasks 4.1 and 4.6).
+ * On: plugin joshu-owner-projects is in `plugins.enabled`, and joshu-realtime-goals leaves
+ * `plugins.enabled`, the global `toolsets` (changed in place), and every `platform_toolsets` list.
+ * Off: joshu-owner-projects leaves `plugins.enabled` when a rollback left it there; the rest of the
+ * config is not touched, so a box that never had the switch on gets no change.
+ */
+export function syncOwnerProjectsPlugins(
+  config: ConfigRecord,
+  toolsets: string[],
+  enabled: boolean,
+): { changed: boolean; pluginsChanged: boolean } {
   let changed = false;
   let pluginsChanged = false;
   const plugins = asRecord(config.plugins);
-  const enabled = asStringArray(plugins.enabled).filter((name) => name !== RETIRED_LAST30DAYS_PLUGIN);
-  if (!enabled.includes("joshu-research")) enabled.push("joshu-research");
-  if (JSON.stringify(enabled) !== JSON.stringify(plugins.enabled)) {
-    plugins.enabled = enabled;
+  const before = asStringArray(plugins.enabled);
+  let after = before.filter((name) => name !== (enabled ? REALTIME_GOALS_PLUGIN : OWNER_PROJECTS_PLUGIN));
+  if (enabled && !after.includes(OWNER_PROJECTS_PLUGIN)) after = [...after, OWNER_PROJECTS_PLUGIN];
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    plugins.enabled = after;
     config.plugins = plugins;
     changed = true;
     pluginsChanged = true;
   }
-  const retired = toolsets.indexOf(RETIRED_LAST30DAYS_PLUGIN);
-  if (retired >= 0) {
-    toolsets.splice(retired, 1);
+  if (!enabled) return { changed, pluginsChanged };
+  const index = toolsets.indexOf(REALTIME_GOALS_PLUGIN);
+  if (index >= 0) {
+    toolsets.splice(index, 1);
     changed = true;
   }
-  if (!toolsets.includes("joshu-research")) {
-    toolsets.push("joshu-research");
-    changed = true;
+  if (config.platform_toolsets && typeof config.platform_toolsets === "object") {
+    const platformToolsets = asRecord(config.platform_toolsets);
+    for (const platform of Object.keys(platformToolsets)) {
+      const names = asStringArray(platformToolsets[platform]);
+      if (names.includes(REALTIME_GOALS_PLUGIN)) {
+        platformToolsets[platform] = names.filter((name) => name !== REALTIME_GOALS_PLUGIN);
+        changed = true;
+      }
+    }
   }
   return { changed, pluginsChanged };
+}
+
+/** Chat ids of the owner for the home channels; a platform without an id gets no home channel. */
+export type OwnerHomeChannels = { joshu_sms?: string; slack?: string; telegram?: string };
+
+/** Set `record[key]` only when the value differs, so an unchanged config keeps its bytes and key order. */
+function setIfDifferent(record: ConfigRecord, key: string, value: unknown): boolean {
+  if (JSON.stringify(record[key]) === JSON.stringify(value)) return false;
+  record[key] = value;
+  return true;
+}
+
+/** The first id of a comma separated allowlist (the owner), or "". */
+function firstListedId(raw: string | undefined): string {
+  return (raw ?? "").split(",").map((part) => part.trim()).find((part) => part && part !== "*") ?? "";
+}
+
+/**
+ * Home channel ids of the owner from the box settings: the owner mobile for joshu_sms, and for Slack and
+ * Telegram the owner id of the allowlist (a DM with the owner), only when the box has no home channel
+ * of its own (SLACK_HOME_CHANNEL, TELEGRAM_HOME_CHANNEL).
+ */
+export function ownerHomeChannelsFromBox(projectRoot = process.cwd()): OwnerHomeChannels {
+  const messaging = buildHermesMessagingDotenvEntries(projectRoot);
+  const out: OwnerHomeChannels = {};
+  const mobile = resolveOwnerCaller(projectRoot);
+  if (mobile) out.joshu_sms = mobile;
+  const slack = messaging.SLACK_HOME_CHANNEL ? "" : firstListedId(messaging.SLACK_ALLOWED_USERS);
+  if (slack) out.slack = slack;
+  const telegram = messaging.TELEGRAM_HOME_CHANNEL ? "" : firstListedId(messaging.TELEGRAM_ALLOWED_USERS);
+  if (telegram) out.telegram = telegram;
+  return out;
+}
+
+/**
+ * Gateway settings for the owner channels (change owner-projects, task 4.5, design decision 8). Only
+ * while switch JOSHU_OWNER_PROJECTS is on:
+ * - `display.busy_input_mode: queue`: a second message waits for the running reply.
+ * - `streaming.enabled: true`, with `display.platforms.<p>.streaming: false` for joshu_sms,
+ *   joshu_email, joshu_inbox, slack, and telegram, so that only jChat streams.
+ * - `platforms.joshu_sms`, `platforms.joshu_email`, and `platforms.joshu_inbox` on, with the one sender `owner`.
+ * - `gateway_restart_notification: false` and a home channel for the owner chat platforms: no restart notice
+ *   and no "No home channel is set" notice to the owner.
+ * - `strict_mention` for Slack channels: the companion answers a channel message only on a mention.
+ * Each key is set only when its value differs, so a second sync writes nothing. With the switch off,
+ * nothing new is written; the two platforms of the plugin leave the config when a rollback left them.
+ * Returns true when the config changed.
+ */
+export function syncOwnerProjectsGatewaySettings(
+  config: ConfigRecord,
+  opts: { enabled: boolean; homeChannels?: OwnerHomeChannels },
+): boolean {
+  let changed = false;
+  if (!opts.enabled) {
+    if (config.platforms && typeof config.platforms === "object") {
+      const platforms = asRecord(config.platforms);
+      for (const name of OWNER_PROJECTS_PLATFORMS) {
+        if (name in platforms) {
+          delete platforms[name];
+          changed = true;
+        }
+      }
+    }
+    const displayPlatforms = asRecord(asRecord(config.display).platforms);
+    for (const name of OWNER_PROJECTS_PLATFORMS) {
+      if (name in displayPlatforms) {
+        delete displayPlatforms[name];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  const homes: Record<string, string> = { ...(opts.homeChannels ?? {}), joshu_inbox: "owner", joshu_email: OWNER_EMAIL_HOME_CHAT };
+
+  const display = asRecord(config.display);
+  if (setIfDifferent(display, "busy_input_mode", "queue")) changed = true;
+  const displayPlatforms = asRecord(display.platforms);
+  for (const name of OWNER_CHAT_PLATFORMS) {
+    const entry = asRecord(displayPlatforms[name]);
+    if (setIfDifferent(entry, "streaming", false)) changed = true;
+    displayPlatforms[name] = entry;
+  }
+  display.platforms = displayPlatforms;
+  config.display = display;
+
+  const streaming = asRecord(config.streaming);
+  if (setIfDifferent(streaming, "enabled", true)) changed = true;
+  config.streaming = streaming;
+
+  const platforms = asRecord(config.platforms);
+  for (const name of OWNER_CHAT_PLATFORMS) {
+    const block = asRecord(platforms[name]);
+    const extra = asRecord(block.extra);
+    if (name === "joshu_sms" || name === "joshu_email" || name === "joshu_inbox") {
+      if (setIfDifferent(block, "enabled", true)) changed = true;
+      if (setIfDifferent(extra, "allow_from", ["owner"])) changed = true;
+    }
+    if (setIfDifferent(extra, "gateway_restart_notification", false)) changed = true;
+    if (name === "slack" && setIfDifferent(extra, "strict_mention", true)) changed = true;
+    block.extra = extra;
+    const chatId = homes[name];
+    if (chatId) {
+      const label = name === "joshu_inbox" ? "Owner inbox" : name === "joshu_email" ? "Owner email" : "Owner";
+      if (setIfDifferent(block, "home_channel", { platform: name, chat_id: chatId, name: label })) changed = true;
+    }
+    platforms[name] = block;
+  }
+  config.platforms = platforms;
+  return changed;
 }
 
 /**
@@ -405,23 +828,34 @@ export function syncResearchPlugin(
  * uses `platform_toolsets.api_server` — default `hermes-api-server` alone omits
  * native `kanban_*`, `desktop_open`, and `app_gui_action`. Pin them on interactive platforms.
  */
-export function syncInteractivePlatformKanbanToolsets(config: ConfigRecord): boolean {
+export function syncInteractivePlatformKanbanToolsets(
+  config: ConfigRecord,
+  ownerProjects = isOwnerProjectsEnabled(),
+  browserAgent = true,
+): boolean {
   const platformToolsets = asRecord(config.platform_toolsets);
   let changed = false;
+  // With switch JOSHU_OWNER_PROJECTS on, joshu-realtime-goals leaves the box (change owner-projects, 4.6).
+  // A box on Browser Use Cloud has no local browser agent (change worker-browsers): `browserAgent`
+  // is false there, and the toolset of the plugin leaves the platforms.
   const required = [
     "kanban",
     "joshu-desktop",
     "joshu-app-gui",
     "joshu-browser-handoff",
-    "joshu-browser-agent",
-    "joshu-realtime-goals",
+    ...(browserAgent ? ["joshu-browser-agent"] : []),
+    ...(ownerProjects ? [] : [REALTIME_GOALS_PLUGIN]),
     "joshu-research",
-  ] as const;
+    SKILL_HARNESS_PLUGIN,
+  ];
   for (const platform of INTERACTIVE_HERMES_PLATFORMS) {
     const existing = asStringArray(platformToolsets[platform]);
     // The last30days app is gone (change research-reports); Research reports replace it.
     const desired = (existing.length > 0 ? [...existing] : ["hermes-api-server"]).filter(
-      (name) => name !== RETIRED_LAST30DAYS_PLUGIN,
+      (name) =>
+        name !== RETIRED_LAST30DAYS_PLUGIN &&
+        !(ownerProjects && name === REALTIME_GOALS_PLUGIN) &&
+        !(!browserAgent && name === "joshu-browser-agent"),
     );
     for (const name of required) {
       if (!desired.includes(name)) desired.push(name);
@@ -612,7 +1046,15 @@ function parseToolsets(value: unknown): string[] {
   return [];
 }
 
-function buildHindsightConfig(): ConfigRecord {
+/**
+ * The config of the Hindsight plugin (`$HERMES_HOME/hindsight/config.json`). Mode `local_external`
+ * makes the plugin use the Hindsight server of the box and start no server of its own. Kanban
+ * workers and Hermes cron jobs keep the defaults of the plugin: a Kanban worker recalls but does
+ * not save, and a Hermes cron job neither recalls by itself nor saves. The recall status line
+ * stays out of owner replies (spec hindsight-memory, change hermes-v0234-upgrade, design.md
+ * decision 4).
+ */
+export function buildHindsightConfig(): ConfigRecord {
   const config: ConfigRecord = {
     mode: "local_external",
     api_url: envString("HINDSIGHT_API_URL", "http://127.0.0.1:8888"),
@@ -624,12 +1066,14 @@ function buildHindsightConfig(): ConfigRecord {
     retain_async: parseEnvBoolean("HINDSIGHT_RETAIN_ASYNC", true),
     retain_context: envString("HINDSIGHT_RETAIN_CONTEXT", "conversation between Hermes Agent and the User in Joshu"),
     retain_source: envString("HINDSIGHT_RETAIN_SOURCE", "joshu"),
+    retain_kanban: parseEnvBoolean("HINDSIGHT_RETAIN_KANBAN", false),
+    recall_cron: parseEnvBoolean("HINDSIGHT_RECALL_CRON", false),
+    retain_cron: parseEnvBoolean("HINDSIGHT_RETAIN_CRON", false),
+    recall_indicator: false,
   };
 
   const optionalEnv: Array<[string, string]> = [
     ["bank_id_template", "HINDSIGHT_BANK_ID_TEMPLATE"],
-    ["bank_mission", "HINDSIGHT_BANK_MISSION"],
-    ["bank_retain_mission", "HINDSIGHT_BANK_RETAIN_MISSION"],
     ["retain_tags", "HINDSIGHT_RETAIN_TAGS"],
     ["recall_tags", "HINDSIGHT_RECALL_TAGS"],
     ["recall_tags_match", "HINDSIGHT_RECALL_TAGS_MATCH"],
@@ -824,14 +1268,11 @@ export class HermesApiRunner extends EventEmitter {
   private lastSessionId?: string;
   private lastBrowserUrl?: string;
   private lastCamofoxUserId?: string;
-  private hitlBrowserPatchEnsured = false;
   private learningBootstrapPromise?: Promise<void>;
   private appSkillsSyncPromise?: Promise<void>;
   private workspaceScopeLogged = false;
   private syncedLangfuseUserId = "";
   private mcpGatewayWatchdogTimer: ReturnType<typeof setInterval> | null = null;
-  private kanbanOrphanReaperTimer: ReturnType<typeof setInterval> | null = null;
-  private kanbanOrphanReapInFlight = false;
   private ingressSweepTimer: ReturnType<typeof setInterval> | null = null;
   private lastConnectorsMcpHealthy = true;
   private gatewayMcpReloadPending = false;
@@ -851,7 +1292,13 @@ export class HermesApiRunner extends EventEmitter {
   constructor(
     private readonly opts: {
       binary: string;
+      /** CDP address of local Chromium. Leave it empty on Browser Use Cloud. */
       cdpUrl?: string;
+      /**
+       * Browser provider of Hermes (`browser.cloud_provider`). Browser Use Cloud sets
+       * JOSHU_BROWSER_PROVIDER, and Hermes then gets no CDP address (change worker-browsers).
+       */
+      browserProvider?: string;
       apiBaseUrl: string;
       apiKey: string;
       autoStartGateway: boolean;
@@ -1660,7 +2107,6 @@ export class HermesApiRunner extends EventEmitter {
       void this.reviveGatewayIfDead();
       void this.syncGatewayWithMcpHealth();
     }, 30_000);
-    this.startKanbanOrphanReaper();
     this.startIngressSweep();
   }
 
@@ -1671,41 +2117,6 @@ export class HermesApiRunner extends EventEmitter {
     this.ingressSweepTimer = setInterval(() => {
       void runIngressSweepOnce();
     }, INGRESS_SWEEP_INTERVAL_SECONDS * 1000);
-  }
-
-  /** Kill Hermes Kanban CLI workers when DB says task is no longer running. */
-  private startKanbanOrphanReaper(): void {
-    const raw = process.env.JOSHU_KANBAN_ORPHAN_REAP_SECONDS?.trim() ?? "60";
-    const seconds = Number.parseInt(raw, 10);
-    if (!Number.isFinite(seconds) || seconds <= 0) return;
-    if (this.kanbanOrphanReaperTimer) return;
-    this.kanbanOrphanReaperTimer = setInterval(() => {
-      void this.runKanbanOrphanReaper();
-    }, seconds * 1000);
-  }
-
-  private async runKanbanOrphanReaper(): Promise<void> {
-    if (this.kanbanOrphanReapInFlight) return;
-    this.kanbanOrphanReapInFlight = true;
-    try {
-      const { spawnHermesPython } = await import("./hermesVoiceRuntime.js");
-      const { stdout, stderr, code } = await spawnHermesPython("hermes-kanban-orphan-reaper.py", []);
-      if (code !== 0) {
-        const detail = stderr.trim() || stdout.trim();
-        if (detail) {
-          console.warn(`[hermes-api] kanban orphan reaper exit ${code}: ${detail}`);
-        }
-        return;
-      }
-      const parsed = JSON.parse(stdout.trim() || "{}") as { killed_count?: number };
-      if (parsed.killed_count && parsed.killed_count > 0) {
-        console.warn(`[hermes-api] kanban orphan reaper killed ${parsed.killed_count} worker(s)`);
-      }
-    } catch (err) {
-      console.warn(`[hermes-api] kanban orphan reaper failed: ${(err as Error).message}`);
-    } finally {
-      this.kanbanOrphanReapInFlight = false;
-    }
   }
 
   /** SIGTERM/pkill must not leave chat down until someone opens jChat status. */
@@ -1777,6 +2188,11 @@ export class HermesApiRunner extends EventEmitter {
 
   private startGateway(): void {
     if (this.gateway && !this.gateway.killed && this.gateway.exitCode === null) return;
+    const backupFailure = hermesUpgradeBackupFailure();
+    if (backupFailure) {
+      console.error(`[hermes-api] Hermes gateway not started: ${backupFailure}`);
+      return;
+    }
     const anthropicKey = resolveAnthropicApiKey();
     const openRouterKey = resolveOpenRouterApiKey();
     const hermesProvider = getJoshuHermesProvider();
@@ -1791,7 +2207,8 @@ export class HermesApiRunner extends EventEmitter {
     const langfuseUserId = resolveLangfuseUserId();
     const gateway = spawn(this.opts.binary, ["gateway", "run", "--replace", "--quiet", "--accept-hooks"], {
       env: {
-        ...hermesProcessEnv(process.env),
+        // A CDP address in the environment wins over the browser provider of Joshu.
+        ...hermesProcessEnv(process.env, this.opts.browserProvider ? HERMES_CDP_ENV_KEYS : []),
         API_SERVER_ENABLED: "true",
         API_SERVER_KEY: this.opts.apiKey,
         ANTHROPIC_API_KEY: anthropicKey,
@@ -1801,7 +2218,7 @@ export class HermesApiRunner extends EventEmitter {
         API_SERVER_HOST: "127.0.0.1",
         API_SERVER_PORT: "8642",
         ...(langfuseUserId ? { HERMES_LANGFUSE_USER_ID: langfuseUserId } : {}),
-        ...(this.opts.cdpUrl ? { BROWSER_CDP_URL: this.opts.cdpUrl } : {}),
+        ...(this.opts.cdpUrl && !this.opts.browserProvider ? { BROWSER_CDP_URL: this.opts.cdpUrl } : {}),
         // Project plugins live under <repo>/.hermes/plugins. This repo is trusted
         // by the Joshu host, so enable Hermes's opt-in project plugin scanner.
         HERMES_ENABLE_PROJECT_PLUGINS: process.env.HERMES_ENABLE_PROJECT_PLUGINS || "true",
@@ -1823,138 +2240,12 @@ export class HermesApiRunner extends EventEmitter {
     gateway.stderr.on("data", (chunk) => console.warn(`[hermes-api] ${String(chunk).trim()}`));
   }
 
-  /** Idempotent: apply the Joshu browser and terminal guard patches to the external Hermes checkout. */
-  private async ensureHermesHitlBrowserPatch(): Promise<boolean> {
-    if (this.hitlBrowserPatchEnsured) return false;
-    this.hitlBrowserPatchEnsured = true;
-
-    const hermesDir = resolveHermesCheckoutDir(this.opts.binary);
-    if (!hermesDir) return false;
-
-    const target = path.join(hermesDir, "tools/browser_tool.py");
-    try {
-      await execFile("test", ["-f", target]);
-    } catch {
-      return false;
-    }
-
-    try {
-      await execFile("bash", [APPLY_HERMES_HITL_PATCH_SCRIPT], {
-        env: { ...process.env, HERMES_DIR: hermesDir },
-        timeout: 15_000,
-      });
-      return false;
-    } catch (err) {
-      const execErr = err as NodeJS.ErrnoException & { code?: string | number; status?: number };
-      const exitCode = typeof execErr.status === "number" ? execErr.status : Number(execErr.code);
-      if (exitCode === 2) {
-        console.log("[hermes-api] Hermes guard patches applied; Hermes gateway will restart");
-        return true;
-      }
-      console.warn(`[hermes-api] Hermes guard patches skipped: ${(err as Error).message}`);
-      return false;
-    }
-  }
-
-  private async ensureHermesContentFilterPatch(): Promise<boolean> {
-    const hermesDir = resolveHermesCheckoutDir(this.opts.binary);
-    if (!hermesDir) return false;
-
-    const target = path.join(hermesDir, "run_agent.py");
-    try {
-      await execFile("test", ["-f", target]);
-    } catch {
-      return false;
-    }
-
-    try {
-      const { stdout } = await execFile("bash", [APPLY_HERMES_CONTENT_FILTER_PATCH_SCRIPT], {
-        env: { ...process.env, HERMES_DIR: hermesDir },
-        timeout: 15_000,
-      });
-      return stdout.includes("applying from");
-    } catch (err) {
-      console.warn(`[hermes-api] content filter patch skipped: ${(err as Error).message}`);
-      return false;
-    }
-  }
-
-  private async ensureHermesDsmlStreamScrubPatch(): Promise<boolean> {
-    const hermesDir = resolveHermesCheckoutDir(this.opts.binary);
-    if (!hermesDir) return false;
-
-    const helpers = path.join(hermesDir, "agent", "chat_completion_helpers.py");
-    try {
-      await execFile("test", ["-f", helpers]);
-    } catch {
-      return false;
-    }
-
-    let hadEosFlush = false;
-    try {
-      const text = await readFile(helpers, "utf8");
-      hadEosFlush = text.includes("_joshu_dsml_scrub_eos");
-    } catch {
-      return false;
-    }
-
-    try {
-      await execFile("bash", [APPLY_HERMES_DSML_STREAM_SCRUB_SCRIPT], {
-        env: { ...process.env, HERMES_DIR: hermesDir },
-        timeout: 20_000,
-      });
-    } catch (err) {
-      console.warn(`[hermes-api] DSML stream scrub patch skipped: ${(err as Error).message}`);
-      return false;
-    }
-
-    if (hadEosFlush) return false;
-    let nowHasEosFlush = false;
-    try {
-      nowHasEosFlush = (await readFile(helpers, "utf8")).includes("_joshu_dsml_scrub_eos");
-    } catch {
-      return false;
-    }
-    if (!nowHasEosFlush) return false;
-    console.log("[hermes-api] DSML stream end-of-stream flush applied; Hermes gateway will restart");
-    return true;
-  }
-
-  private async ensureHermesReadFileUtf8Patch(): Promise<boolean> {
-    const hermesDir = resolveHermesCheckoutDir(this.opts.binary);
-    if (!hermesDir) return false;
-
-    const target = path.join(hermesDir, "tools", "file_operations.py");
-    try {
-      await execFile("test", ["-f", target]);
-    } catch {
-      return false;
-    }
-
-    try {
-      const { stdout } = await execFile("bash", [APPLY_HERMES_READ_FILE_UTF8_PATCH_SCRIPT], {
-        env: { ...process.env, HERMES_DIR: hermesDir },
-        timeout: 15_000,
-      });
-      return stdout.includes("applied →") || stdout.includes("applied ->");
-    } catch (err) {
-      console.warn(`[hermes-api] read_file UTF-8 patch skipped: ${(err as Error).message}`);
-      return false;
-    }
-  }
-
   private async ensureJoshuHermesConfig(): Promise<void> {
-    const resyncPatchApplied = await this.ensureHermesHitlBrowserPatch();
-    const contentFilterPatchApplied = await this.ensureHermesContentFilterPatch();
-    const readFileUtf8PatchApplied = await this.ensureHermesReadFileUtf8Patch();
-    const dsmlStreamScrubPatchApplied = await this.ensureHermesDsmlStreamScrubPatch();
-    if (resyncPatchApplied || contentFilterPatchApplied || readFileUtf8PatchApplied || dsmlStreamScrubPatchApplied) {
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
-    }
-
     const hermesHome = getHermesHome();
     const configPath = path.join(hermesHome, "config.yaml");
+    await syncHermesLocaleOverlay(hermesHome).catch((err) => {
+      console.warn(`[hermes-api] Hermes locale overlay skipped: ${(err as Error).message}`);
+    });
     const hindsightConfigPath = path.join(hermesHome, "hindsight", "config.json");
     const skillDir = path.resolve(process.env.JOSHU_HERMES_SKILLS_DIR || DEFAULT_JOSHU_HERMES_SKILLS_DIR);
     const pluginNames = getConfiguredJoshuPluginNames();
@@ -2033,6 +2324,10 @@ export class HermesApiRunner extends EventEmitter {
       plugins.enabled = enabled;
       config.plugins = plugins;
     }
+    if (syncLangfusePluginEntries(config, process.env.JOSHU_HERMES_PLUGIN_NAMES)) {
+      changed = true;
+      pluginsChanged = true;
+    }
 
     // Product sandboxes need an explicit default model; skills/browser alone are not enough.
     const modelBlock = asRecord(config.model);
@@ -2048,7 +2343,7 @@ export class HermesApiRunner extends EventEmitter {
     }
     config.model = modelBlock;
 
-    const desiredToolsetsRaw = envString("JOSHU_HERMES_TOOLSETS", DEFAULT_JOSHU_HERMES_TOOLSETS);
+    const desiredToolsetsRaw = envString("JOSHU_HERMES_TOOLSETS", defaultJoshuHermesToolsets());
     let toolsets = parseToolsets(config.toolsets);
     if (toolsets.length === 0) {
       toolsets = parseToolsets(desiredToolsetsRaw);
@@ -2111,7 +2406,36 @@ export class HermesApiRunner extends EventEmitter {
       toolsets.push("joshu-browser-handoff");
       changed = true;
     }
-    const cdpUrlForSidecar = (this.opts.cdpUrl || envString("BROWSER_CDP_URL") || "").trim();
+    // Safety rails as Hermes hooks (change hermes-v0234-upgrade): the plugin has no tools,
+    // so it needs no toolset.
+    {
+      const plugins = asRecord(config.plugins);
+      const enabled = asStringArray(plugins.enabled);
+      if (!enabled.includes("joshu-runtime-guard")) {
+        enabled.push("joshu-runtime-guard");
+        changed = true;
+        pluginsChanged = true;
+      }
+      plugins.enabled = enabled;
+      config.plugins = plugins;
+    }
+    // A skill that the companion loads itself keeps its stops (change technical-writing-box-skill).
+    // Hooks only, so no toolset.
+    {
+      const plugins = asRecord(config.plugins);
+      const enabled = asStringArray(plugins.enabled);
+      if (!enabled.includes("joshu-skill-activation")) {
+        enabled.push("joshu-skill-activation");
+        changed = true;
+        pluginsChanged = true;
+      }
+      plugins.enabled = enabled;
+      config.plugins = plugins;
+    }
+    // Browser Use Cloud: Hermes has no CDP address, and the local browser agent does not run.
+    const cdpUrlForSidecar = this.opts.browserProvider
+      ? ""
+      : (this.opts.cdpUrl || envString("BROWSER_CDP_URL") || "").trim();
     const sidecarBrowser = usesBrowserAgentSidecar(cdpUrlForSidecar);
     if (sidecarBrowser) {
       const plugins = asRecord(config.plugins);
@@ -2150,46 +2474,40 @@ export class HermesApiRunner extends EventEmitter {
       const research = syncResearchPlugin(config, toolsets);
       if (research.changed) changed = true;
       if (research.pluginsChanged) pluginsChanged = true;
+      const harness = syncSkillHarnessPlugin(config, toolsets);
+      if (harness.changed) changed = true;
+      if (harness.pluginsChanged) pluginsChanged = true;
     }
-    {
+    // Change owner-projects: with switch JOSHU_OWNER_PROJECTS on, plugin joshu-owner-projects
+    // replaces joshu-realtime-goals (tasks 4.1 and 4.6). With it off, the box keeps the old plugin.
+    const ownerProjects = isOwnerProjectsEnabled();
+    if (!ownerProjects) {
       const plugins = asRecord(config.plugins);
       const enabled = asStringArray(plugins.enabled);
-      if (!enabled.includes("joshu-realtime-goals")) {
-        enabled.push("joshu-realtime-goals");
+      if (!enabled.includes(REALTIME_GOALS_PLUGIN)) {
+        enabled.push(REALTIME_GOALS_PLUGIN);
         changed = true;
         pluginsChanged = true;
       }
       plugins.enabled = enabled;
       config.plugins = plugins;
+      if (!toolsets.includes(REALTIME_GOALS_PLUGIN)) {
+        toolsets.push(REALTIME_GOALS_PLUGIN);
+        changed = true;
+      }
     }
-    if (!toolsets.includes("joshu-realtime-goals")) {
-      toolsets.push("joshu-realtime-goals");
-      changed = true;
+    {
+      const owner = syncOwnerProjectsPlugins(config, toolsets, ownerProjects);
+      if (owner.changed) changed = true;
+      if (owner.pluginsChanged) pluginsChanged = true;
     }
 
-    // Shared browser. Hermes built-in browser tools use the CDP endpoint of local
-    // Chromium (BROWSER_CDP_URL) or the CDP relay of Browser Use Cloud. Hermes never
-    // uses Camofox: drop old Camofox keys (change remove-camofox).
+    // Shared browser. Local Chromium: the browser tools of Hermes use its CDP address
+    // (BROWSER_CDP_URL). Browser Use Cloud: Hermes asks the browser provider of plugin
+    // joshu-runtime-guard for the browser of each session (change worker-browsers).
     const browser = asRecord(config.browser);
-    const cdpUrl = (this.opts.cdpUrl || envString("BROWSER_CDP_URL") || "").trim();
-    if (browser.cloud_provider === "camofox") {
-      delete browser.cloud_provider;
-      changed = true;
-    }
-    if (browser.camofox != null) {
-      delete browser.camofox;
-      changed = true;
-    }
-    if (cdpUrl) {
-      if (browser.backend !== "off") {
-        browser.backend = "off";
-        changed = true;
-      }
-      if (browser.cdp_url !== cdpUrl) {
-        browser.cdp_url = cdpUrl;
-        changed = true;
-      }
-    }
+    const cdpUrl = cdpUrlForSidecar;
+    if (applyJoshuBrowserConfig(browser, { cdpUrl, provider: this.opts.browserProvider })) changed = true;
     config.browser = browser;
 
     // Web backend of web_search / web_extract (change you-web-provider): You.com when the box
@@ -2368,7 +2686,7 @@ export class HermesApiRunner extends EventEmitter {
     }
     config.cron = cron;
 
-    if (syncInteractivePlatformKanbanToolsets(config)) {
+    if (syncInteractivePlatformKanbanToolsets(config, isOwnerProjectsEnabled(), !this.opts.browserProvider)) {
       changed = true;
     }
 
@@ -2380,6 +2698,15 @@ export class HermesApiRunner extends EventEmitter {
       changed = true;
     }
     if (syncJoshuSlackSuggestedPrompts(config)) {
+      changed = true;
+    }
+    // Gateway settings of design decision 8 (change owner-projects, task 4.5), only with the switch on.
+    if (
+      syncOwnerProjectsGatewaySettings(config, {
+        enabled: ownerProjects,
+        homeChannels: ownerProjects ? ownerHomeChannelsFromBox(process.cwd()) : undefined,
+      })
+    ) {
       changed = true;
     }
 
@@ -2405,23 +2732,10 @@ export class HermesApiRunner extends EventEmitter {
     config.auxiliary = auxiliary;
 
     // No-training routing and the excluded upstream providers for main turns, Hermes cron jobs,
-    // workers, and subagents. scripts/patch-hermes-openrouter-data-collection.py applies the same
-    // values to auxiliary tasks.
+    // workers, subagents, and each auxiliary task (spec model-provider-privacy).
     if (syncJoshuOpenRouterDataPolicy(config)) changed = true;
-
-    // Slack + Telegram: idle-reset after 30m (override with JOSHU_HERMES_MESSAGING_IDLE_MINUTES).
-    // jChat stays on session_reset.mode none. Per-platform policy is also merged into
-    // gateway.json because current Hermes yaml only maps session_reset → default policy.
-    const messagingResetChanged = syncJoshuMessagingSessionReset(config);
-    if (messagingResetChanged) changed = true;
-    let gatewayJsonResetChanged = false;
-    try {
-      gatewayJsonResetChanged = await mergeHermesGatewayJsonMessagingReset(hermesHome);
-    } catch (err) {
-      console.warn(
-        `[hermes-api] gateway.json messaging reset merge skipped: ${(err as Error).message}`,
-      );
-    }
+    // OpenRouter counts main turns, cron jobs, workers, and subagents toward the Joshu app.
+    if (syncJoshuOpenRouterAttribution(config)) changed = true;
 
     const memory = asRecord(config.memory);
     const hindsightEnabled = isJoshuHindsightEnabled();
@@ -2435,6 +2749,32 @@ export class HermesApiRunner extends EventEmitter {
       changed = true;
     }
     if (Object.keys(memory).length > 0) config.memory = memory;
+    // Hermes installs no plugin from the network at start; the image carries every plugin
+    // (spec hermes-pin, change hermes-v0234-upgrade).
+    const security = asRecord(config.security);
+    if (security.allow_lazy_installs !== false) {
+      security.allow_lazy_installs = false;
+      config.security = security;
+      changed = true;
+    }
+    if (syncJoshuAgentLimits(config)) changed = true;
+    if (syncHermesSessionAutoPrune(config)) changed = true;
+    if (syncHermesReviewNotifications(config)) changed = true;
+    {
+      const ownerPrompts = syncOwnerPromptApprovalConfig(config);
+      if (ownerPrompts.changed) changed = true;
+      if (ownerPrompts.pluginsChanged) pluginsChanged = true;
+    }
+    // The Joshu SMS gateway owns SMS. Hermes v0.23 keeps its own Twilio SMS platform off when
+    // config.yaml disables it, even with Twilio keys in the environment (change hermes-v0234-upgrade).
+    const platforms = asRecord(config.platforms);
+    const smsPlatform = asRecord(platforms.sms);
+    if (smsPlatform.enabled !== false) {
+      smsPlatform.enabled = false;
+      platforms.sms = smsPlatform;
+      config.platforms = platforms;
+      changed = true;
+    }
     // Room in MEMORY.md and USER.md for owner rules and box notes (spec hermes-memory).
     if (syncJoshuHermesMemoryLimits(config)) changed = true;
 
@@ -2467,6 +2807,11 @@ export class HermesApiRunner extends EventEmitter {
     if (!this.learningBootstrapPromise) {
       this.learningBootstrapPromise = (async () => {
         await bootstrapHermesLearning();
+        // After the seed, so the box skill exists: lock the skills of list `locked`.
+        await lockProductHermesSkills(
+          this.opts.binary,
+          process.env.HERMES_HOME?.trim() || path.join(process.env.HOME || "/root", ".hermes"),
+        ).catch((err) => console.warn(`[hermes-skill-locks] ${(err as Error).message}`));
         await trySyncHermesLearningGitCron();
         // After the skills seed: a new release may have made box notes untrue.
         await tryScheduleReleaseFactsCheck();
@@ -2474,7 +2819,7 @@ export class HermesApiRunner extends EventEmitter {
     }
     await this.learningBootstrapPromise;
 
-    if (pluginsChanged || skillsDisabledChanged || messagingResetChanged || gatewayJsonResetChanged) {
+    if (pluginsChanged || skillsDisabledChanged) {
       const reason = pluginsChanged
         ? "Langfuse hooks"
         : skillsDisabledChanged
@@ -2557,7 +2902,7 @@ export class HermesApiRunner extends EventEmitter {
       dotenvSync.JOSHU_TERMINAL_MAIL_GUARD = terminalMailGuard;
     }
 
-    await syncHermesDotenv(dotenvSync);
+    await syncHermesDotenv(dotenvSync, this.opts.browserProvider ? HERMES_CDP_ENV_KEYS : []);
 
     if (
       langfuseUserId &&
@@ -2626,7 +2971,8 @@ export class HermesApiRunner extends EventEmitter {
 
   private async stopGatewayDaemon(): Promise<void> {
     try {
-      await execFile(this.opts.binary, ["gateway", "stop"], { timeout: 10_000 });
+      // --yes: Hermes v0.23 asks before it interrupts live turns and refuses without a terminal.
+      await execFile(this.opts.binary, ["gateway", "stop", "--yes"], { timeout: 10_000 });
     } catch {
       // Fallback below handles older/broken gateway stop behavior.
     }

@@ -2,7 +2,7 @@
  * POST /joshu/api/apps/:appId/invoke — unified app action entry (GUI, cron, MCP, AG-UI tools).
  */
 
-import type { Request, Response, Router } from "express";
+import type { NextFunction, Request, Response, Router } from "express";
 import {
   getAppActionHandler,
   getAppManifest,
@@ -11,6 +11,9 @@ import {
   type JoshuAppManifest,
 } from "./appRegistry.js";
 import { registerManifestInvokeHandlers } from "./appInvokeRegistry.js";
+import { verifyArozosDesktopSession } from "./httpLocalhost.js";
+import { resolveJoshuPublicApiBase } from "./ownerChannel/publicUrl.js";
+import { whiteboardViewPath } from "./whiteboardViewPage.js";
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -52,10 +55,77 @@ export function registerBuiltInAppActions(apiBase: string): void {
   registerAppAction("schedules", "listCronJobs", async () =>
     joshuJson(apiBase, "/cron/jobs", { cache: "no-store" }),
   );
+
+  // jWhiteboard: what the companion does with a whiteboard when no window is open. Each action
+  // calls a route of src/excalidrawMediaApi.ts on localhost.
+  const post = (pathname: string, payload: Record<string, unknown>): Promise<unknown> =>
+    joshuJson(apiBase, pathname, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  const whiteboardPath = (args: Record<string, unknown>): string =>
+    encodeURIComponent(readString(args.path));
+  // The companion sends the whiteboard link to the owner, also before a whiteboard has a media
+  // card, for example with a storyboard. So each answer about one whiteboard carries the link.
+  const withWhiteboardLink = async (answer: Promise<unknown>): Promise<unknown> => {
+    const result = await answer;
+    const boardPath = readString((result as { path?: unknown } | null)?.path);
+    if (!boardPath) return result;
+    return { ...(result as Record<string, unknown>), whiteboardLink: `${resolveJoshuPublicApiBase()}${whiteboardViewPath("", boardPath)}` };
+  };
+
+  registerAppAction("excalidraw", "listBoards", async () =>
+    joshuJson(apiBase, "/excalidraw/boards", { cache: "no-store" }),
+  );
+  registerAppAction("excalidraw", "listMedia", async (args) =>
+    withWhiteboardLink(joshuJson(apiBase, `/excalidraw/media?path=${whiteboardPath(args)}`, { cache: "no-store" })),
+  );
+  registerAppAction("excalidraw", "createBoard", async (args) =>
+    withWhiteboardLink(post("/excalidraw/boards", { name: args.name, path: args.path })),
+  );
+  registerAppAction("excalidraw", "addMedia", async (args) =>
+    post("/excalidraw/media", {
+      path: args.path,
+      file: args.file,
+      description: args.description,
+      mediaKind: args.mediaKind,
+      role: args.role,
+      sceneId: args.sceneId,
+    }),
+  );
+  registerAppAction("excalidraw", "describeMedia", async (args) =>
+    post("/excalidraw/media/describe", { path: args.path, id: args.id, description: args.description }),
+  );
+  registerAppAction("excalidraw", "setStoryboard", async (args) =>
+    withWhiteboardLink(post("/excalidraw/storyboard", { path: args.path, scenes: args.scenes, status: args.status })),
+  );
 }
 
-export function registerAppInvokeRoutes(router: Router, projectRoot: string, apiBase: string): void {
+export interface AppInvokeRouteDeps {
+  /** The owner check of both routes. Tests pass their own. */
+  readonly allowRequest?: (req: Request) => boolean | Promise<boolean>;
+}
+
+export function registerAppInvokeRoutes(
+  router: Router,
+  projectRoot: string,
+  apiBase: string,
+  deps: AppInvokeRouteDeps = {},
+): void {
   registerBuiltInAppActions(apiBase);
+  // An action runs its route on localhost, where each owner check passes. So the caller of an
+  // action must be the owner or the box itself. Without this check, anyone who can reach the
+  // box could run each action of each app.
+  const allowed = deps.allowRequest ?? verifyArozosDesktopSession;
+  const refuse = (res: Response): void => {
+    res.status(401).json({ error: "desktop_session_required" });
+  };
+  router.use("/api/apps", (req: Request, res: Response, next: NextFunction) => {
+    void Promise.resolve(allowed(req))
+      .then((ok) => (ok ? next() : refuse(res)))
+      .catch(() => refuse(res));
+  });
   const boxOrigin = process.env.JOSHU_BOX_ORIGIN?.trim() || "http://127.0.0.1:8788";
   let manifestHandlersReady: Promise<number> | null = null;
   const ensureManifestHandlers = () => {

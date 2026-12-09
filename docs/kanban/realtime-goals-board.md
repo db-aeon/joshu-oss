@@ -1,5 +1,7 @@
 # The realtime-goals board
 
+Board `realtime-goals` is used only while switch `JOSHU_OWNER_PROJECTS` is off. When the switch turns on, each open realtime goal moves to a task in its project or in project `other`, and the board is archived. A follow-up change removes the board. See [`owner-projects.md`](../technical-reference/owner-projects.md).
+
 Board `realtime-goals` holds the owner's requests by SMS, phone, Slack, or Telegram that need more than a quick answer. The realtime-goal broker in the Joshu API owns the board: it creates the tasks, checks them every 5 seconds, relays questions and answers, and sends results. Message routing and the owner outbox are described in [`../realtime-goals.md`](../realtime-goals.md).
 
 ## Two records for one request

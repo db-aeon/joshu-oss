@@ -1,0 +1,322 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "How jChat reaches the Hermes gateway",
+  "output": ".archify/technical-reference/jchat.html",
+  "quality_profile": "showcase",
+  "locale": "en",
+  "repository": {
+   "url": "https://github.com/db-aeon/joshu.git",
+   "provider": "github",
+   "link_mode": "web",
+   "revision": "5bf38b2051c69a60446422faeb4bf7024688bc64"
+  }
+ },
+ "components": [
+  {
+   "id": "owner",
+   "type": "external",
+   "label": "Owner",
+   "sublabel": "desktop browser",
+   "pos": [
+    40,
+    280
+   ],
+   "size": [
+    130,
+    60
+   ]
+  },
+  {
+   "id": "window",
+   "type": "frontend",
+   "label": "jChat window",
+   "sublabel": "assistant-ui \u00b7 Streamdown",
+   "tag": "event store",
+   "pos": [
+    310,
+    280
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "apps/hermes-chat/src/App.tsx",
+     "line": 100,
+     "end_line": 140,
+     "label": "window state"
+    },
+    {
+     "path": "apps/hermes-chat/src/chatStore.ts",
+     "line": 120,
+     "end_line": 140,
+     "label": "event to parts"
+    },
+    {
+     "path": "apps/hermes-chat/src/relayClient.ts",
+     "line": 12,
+     "end_line": 40,
+     "label": "relay socket client"
+    }
+   ]
+  },
+  {
+   "id": "relay",
+   "type": "backend",
+   "label": "jChat relay",
+   "sublabel": "Joshu server :8788",
+   "tag": "operations, not methods",
+   "pos": [
+    640,
+    280
+   ],
+   "size": [
+    190,
+    64
+   ],
+   "sources": [
+    {
+     "path": "src/jchat/relay.ts",
+     "line": 81,
+     "end_line": 175,
+     "label": "browser operations"
+    },
+    {
+     "path": "src/server.ts",
+     "line": 1764,
+     "end_line": 1790,
+     "label": "upgrade, desktop session check"
+    }
+   ]
+  },
+  {
+   "id": "hermes",
+   "type": "backend",
+   "label": "Hermes gateway",
+   "sublabel": "/api/ws \u00b7 hermes-gateway-v1",
+   "pos": [
+    990,
+    280
+   ],
+   "size": [
+    200,
+    64
+   ],
+   "sources": [
+    {
+     "path": "packages/hermes-gateway-client/README.md",
+     "line": 1,
+     "end_line": 12,
+     "label": "copied client"
+    }
+   ]
+  },
+  {
+   "id": "control",
+   "type": "backend",
+   "label": "Control socket",
+   "sublabel": "resolve-profile \u00b7 session-ticket",
+   "pos": [
+    990,
+    90
+   ],
+   "size": [
+    200,
+    60
+   ],
+   "sources": [
+    {
+     "path": "src/jchat/gatewaySocket.ts",
+     "line": 91,
+     "end_line": 121,
+     "label": "dial with a fresh ticket"
+    }
+   ]
+  },
+  {
+   "id": "context",
+   "type": "backend",
+   "label": "Turn context",
+   "sublabel": "time \u00b7 browser \u00b7 setup mention",
+   "pos": [
+    640,
+    90
+   ],
+   "size": [
+    190,
+    60
+   ],
+   "sources": [
+    {
+     "path": "src/server.ts",
+     "line": 447,
+     "end_line": 505,
+     "label": "prepareJChatTurnContext"
+    }
+   ]
+  },
+  {
+   "id": "uploads",
+   "type": "database",
+   "label": "jChat state",
+   "sublabel": "session index \u00b7 uploads",
+   "pos": [
+    640,
+    470
+   ],
+   "size": [
+    190,
+    60
+   ],
+   "sources": [
+    {
+     "path": "src/jchat/sessionIndex.ts",
+     "line": 1,
+     "end_line": 40,
+     "label": "session index"
+    },
+    {
+     "path": "src/jchat/uploads.ts",
+     "line": 73,
+     "end_line": 140,
+     "label": "save and name files"
+    }
+   ]
+  },
+  {
+   "id": "sessiondb",
+   "type": "database",
+   "label": "Hermes SessionDB",
+   "sublabel": "stored chats \u00b7 legacy chats",
+   "pos": [
+    990,
+    470
+   ],
+   "size": [
+    200,
+    60
+   ]
+  },
+  {
+   "id": "voice",
+   "type": "backend",
+   "label": "Voice brain",
+   "sublabel": "old stream route",
+   "pos": [
+    310,
+    470
+   ],
+   "size": [
+    180,
+    60
+   ],
+   "sources": [
+    {
+     "path": "packages/voice-realtime/src/brainThink.ts",
+     "line": 225,
+     "end_line": 240,
+     "label": "think session"
+    }
+   ]
+  }
+ ],
+ "boundaries": [
+  {
+   "kind": "security-group",
+   "label": "Inside the box, loopback only",
+   "wraps": [
+    "relay",
+    "hermes",
+    "control",
+    "context",
+    "uploads",
+    "sessiondb"
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "id": "owner-window",
+   "from": "owner",
+   "to": "window",
+   "label": "types, drops files",
+   "variant": "emphasis"
+  },
+  {
+   "id": "window-relay",
+   "from": "window",
+   "to": "relay",
+   "label": "WS + desktop cookie",
+   "variant": "emphasis"
+  },
+  {
+   "id": "relay-hermes",
+   "from": "relay",
+   "to": "hermes",
+   "label": "JSON-RPC, ticket",
+   "variant": "emphasis"
+  },
+  {
+   "id": "relay-control",
+   "from": "relay",
+   "to": "control",
+   "label": "ticket per dial"
+  },
+  {
+   "id": "context-relay",
+   "from": "context",
+   "to": "relay",
+   "label": "api_text"
+  },
+  {
+   "id": "relay-uploads",
+   "from": "relay",
+   "to": "uploads",
+   "label": "index, files"
+  },
+  {
+   "id": "hermes-db",
+   "from": "hermes",
+   "to": "sessiondb",
+   "label": "transcript"
+  },
+  {
+   "id": "voice-db",
+   "from": "voice",
+   "to": "sessiondb",
+   "label": "voice turns"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "What the browser can ask",
+   "items": [
+    "list, open, create, send, stop, edit",
+    "clarify, rename, delete, transcript",
+    "No terminal, config, plugin, or approval method"
+   ]
+  },
+  {
+   "dot": "cyan",
+   "title": "What the window shows",
+   "items": [
+    "Steps as cards with inputs and results",
+    "Questions as buttons",
+    "Long code or writing in the side panel"
+   ]
+  },
+  {
+   "dot": "rose",
+   "title": "Kept on the box",
+   "items": [
+    "Gateway ticket and socket",
+    "Joshu context in api_text, not in the transcript",
+    "Uploads under the Joshu state folder"
+   ]
+  }
+ ]
+}

@@ -1,11 +1,11 @@
 {
-  "version": "0.1.68",
+  "version": "0.1.70",
   "channel": "stable",
-  "imageRef": "ghcr.io/db-aeon/joshu-oss:0.1.68",
-  "voiceImageRef": "ghcr.io/db-aeon/joshu-oss-voice-realtime:0.1.68",
-  "instanceAgentImageRef": "ghcr.io/db-aeon/joshu-oss-instance-agent:0.1.68",
-  "hermesRef": "3c27eb6234bf91b8ceee9e9071591b31e9b148cb",
-  "gbrainRef": "fa2c7a6990a7a57b251979ef6e1988ff09529021",
-  "builtAt": "2026-11-21T00:27:12.734Z",
-  "notes": "0.1.68 — Research reports get news, research papers, and SEC filings through content goals of the content router, and stock prices through a fixed Tiingo endpoint, after Composio retired its search toolkit; the route cache of the content router has no wait of one week after a failed route, and a removed route is replaced in the same report; a box on a sandbox runs restart, secret changes, and desktop password resets by a restart in place, and the fleet stage rebuilds it."
+  "imageRef": "ghcr.io/db-aeon/joshu-oss:0.1.70",
+  "voiceImageRef": "ghcr.io/db-aeon/joshu-oss-voice-realtime:0.1.70",
+  "instanceAgentImageRef": "ghcr.io/db-aeon/joshu-oss-instance-agent:0.1.70",
+  "hermesRef": "a428f5344f777ccafe389c79d5b09384abef1437",
+  "gbrainRef": "fbf608cf86ea7b2b912ce80151f856a1a47e9533",
+  "builtAt": "2026-12-08T22:50:58.784Z",
+  "notes": "0.1.70 — one owner prompt store for Hermes approvals and the action guard, with an approval card in jChat and YES or NO by number in Slack, Telegram, and SMS; the owner outbox reaches the owner on a direct channel in a channel order that the owner sets; a reply of the companion to an email thread is a reply-all from the headers and quotes the parent message; seven stock apps hidden and a Tango icon for each file type and app; each OpenRouter call names https://joshu.me."
 }

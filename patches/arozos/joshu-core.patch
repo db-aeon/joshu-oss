@@ -1,3 +1,19 @@
+diff --git a/src/auth.go b/src/auth.go
+index 7cf78a0b..1c0b7dfe 100644
+--- a/src/auth.go
++++ b/src/auth.go
+@@ -45,9 +45,9 @@ func AuthInit() {
+ 	}
+ 
+ 	//Register the API endpoints for the authentication UI
+-	http.HandleFunc("/system/auth/login", authAgent.HandleLogin)
++	http.HandleFunc("/system/auth/login", joshuOwnerLogin(authAgent.HandleLogin))
+ 	http.HandleFunc("/system/auth/logout", authAgent.HandleLogout)
+-	http.HandleFunc("/system/auth/register", authAgent.HandleRegister)
++	http.HandleFunc("/system/auth/register", joshuOwnerRegister(authAgent.HandleRegister))
+ 	http.HandleFunc("/system/auth/checkLogin", authAgent.CheckLogin)
+ 	http.HandleFunc("/api/auth/login", authAgent.HandleAutologinTokenLogin)
+ 
 diff --git a/src/auth_joshu.go b/src/auth_joshu.go
 new file mode 100644
 index 00000000..ca59eb71
@@ -70,11 +86,146 @@ index 00000000..ca59eb71
 +	log.Println("[joshu] admin desktop login as " + result.Username + " (one hour)")
 +	http.Redirect(w, r, "/", http.StatusFound)
 +}
+diff --git a/src/auth_joshu_owner.go b/src/auth_joshu_owner.go
+new file mode 100644
+index 00000000..715b7cd1
+--- /dev/null
++++ b/src/auth_joshu_owner.go
+@@ -0,0 +1,46 @@
++package main
++
++/*
++	Joshu owner user on the desktop (openspec change desktop-owner-account).
++
++	The box keeps the files of the companion under the ArozOS user named by
++	JOSHU_AROZ_USER. When the box has no account yet, /system/auth/register
++	takes only that username, compared without case, and stores it exactly as
++	the box sets it. Sign-in takes the owner username in any case. When
++	JOSHU_AROZ_USER is not set, both routes work as in upstream ArozOS.
++*/
++
++import (
++	"net/http"
++
++	"imuslab.com/arozos/mod/joshu/owneruser"
++)
++
++func joshuOwnerRegister(next http.HandlerFunc) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		owner := owneruser.Owner()
++		if owner != "" && authAgent.GetUserCounts() == 0 {
++			r.ParseForm()
++			name, ok := owneruser.Resolve(r.Form.Get("username"), owner)
++			if !ok {
++				w.Header().Set("Content-Type", "application/json")
++				w.Write([]byte(`{"error":"` + owneruser.ErrWrongUser + `"}`))
++				return
++			}
++			r.Form.Set("username", name)
++		}
++		next(w, r)
++	}
++}
++
++func joshuOwnerLogin(next http.HandlerFunc) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		if owner := owneruser.Owner(); owner != "" {
++			r.ParseForm()
++			if name, ok := owneruser.Resolve(r.Form.Get("username"), owner); ok {
++				r.Form.Set("username", name)
++			}
++		}
++		next(w, r)
++	}
++}
+diff --git a/src/mod/joshu/owneruser/owneruser.go b/src/mod/joshu/owneruser/owneruser.go
+new file mode 100644
+index 00000000..1cd3ca04
+--- /dev/null
++++ b/src/mod/joshu/owneruser/owneruser.go
+@@ -0,0 +1,37 @@
++// Package owneruser keeps the desktop account of a Joshu box on the owner user.
++//
++// A Joshu box keeps the files of the companion under the ArozOS user named by
++// JOSHU_AROZ_USER (the owner email). The first account on the box must have
++// that name, or the owner signs in to an empty desktop (OpenSpec change
++// desktop-owner-account).
++package owneruser
++
++import (
++	"os"
++	"strings"
++)
++
++// EnvName is the box setting that names the owner user.
++const EnvName = "JOSHU_AROZ_USER"
++
++// ErrWrongUser is the error text that the first-account page reads.
++const ErrWrongUser = "joshu-owner-user-mismatch"
++
++// Owner gives the owner user of the box, or "" when the box sets none.
++func Owner() string {
++	return strings.TrimSpace(os.Getenv(EnvName))
++}
++
++// Resolve compares a typed username with the owner user, without case and
++// without spaces at the ends. It gives the owner user exactly as the box
++// sets it, and true, when they match. When the box sets no owner user, it
++// gives the typed username and true.
++func Resolve(typed, owner string) (string, bool) {
++	if owner == "" {
++		return typed, true
++	}
++	if strings.EqualFold(strings.TrimSpace(typed), owner) {
++		return owner, true
++	}
++	return typed, false
++}
+diff --git a/src/mod/joshu/owneruser/owneruser_test.go b/src/mod/joshu/owneruser/owneruser_test.go
+new file mode 100644
+index 00000000..a699c5d1
+--- /dev/null
++++ b/src/mod/joshu/owneruser/owneruser_test.go
+@@ -0,0 +1,34 @@
++package owneruser
++
++import "testing"
++
++func TestResolve(t *testing.T) {
++	cases := []struct {
++		typed, owner, want string
++		ok                 bool
++	}{
++		{"erica@insofast.com", "erica@insofast.com", "erica@insofast.com", true},
++		{"Erica@insofast.com", "erica@insofast.com", "erica@insofast.com", true},
++		{"  ERICA@INSOFAST.COM ", "erica@insofast.com", "erica@insofast.com", true},
++		{"z4208997", "z4208997@gmail.com", "z4208997", false},
++		{"someone@else.com", "erica@insofast.com", "someone@else.com", false},
++		{"anything", "", "anything", true},
++	}
++	for _, c := range cases {
++		got, ok := Resolve(c.typed, c.owner)
++		if got != c.want || ok != c.ok {
++			t.Errorf("Resolve(%q, %q) = %q, %v; want %q, %v", c.typed, c.owner, got, ok, c.want, c.ok)
++		}
++	}
++}
++
++func TestOwner(t *testing.T) {
++	t.Setenv(EnvName, "  owner@example.com ")
++	if got := Owner(); got != "owner@example.com" {
++		t.Errorf("Owner() = %q", got)
++	}
++	t.Setenv(EnvName, "")
++	if got := Owner(); got != "" {
++		t.Errorf("Owner() = %q, want empty", got)
++	}
++}
 diff --git a/src/mod/modules/module.go b/src/mod/modules/module.go
-index f0d71f5b..2a33e372 100644
+index f0d71f5b..870c2996 100644
 --- a/src/mod/modules/module.go
 +++ b/src/mod/modules/module.go
-@@ -41,6 +41,68 @@ type ModuleHandler struct {
+@@ -41,6 +41,80 @@ type ModuleHandler struct {
  	OnModuleUninstall func(moduleName string)
  }
  
@@ -85,7 +236,10 @@ index f0d71f5b..2a33e372 100644
 +// The first group is the list from before the upstream update. The second
 +// group is the stock modules that upstream added between 8894ffe and e3819d1.
 +// The second group is hidden so that the update does not change the apps the
-+// owner sees. To show one of them, remove its line.
++// owner sees. The third group is the older stock modules that an owner does
++// not use (change desktop-apps-and-icons). Code Studio stays shown, because
++// it is the only app of the box for code files. To show one of them, remove
++// its line.
 +var HiddenModules = map[string]bool{
 +	"Browser":            true,
 +	"Clock":              true,
@@ -138,12 +292,21 @@ index f0d71f5b..2a33e372 100644
 +	"Terminal":          true,
 +	"Text":              true,
 +	"Zip File Manager":  true,
++
++	// Older stock modules that an owner does not use.
++	"3D Model Viewer":  true,
++	"Camera":           true,
++	"Gcode Viewer":     true,
++	"OfficeViewer":     true, // the Office app owns .docx, .xlsx, .pptx, .csv
++	"OnScreenKeyboard": true,
++	"Paint":            true,
++	"Recorder":         true,
 +}
 +
  func NewModuleHandler(userHandler *user.UserHandler, tmpFolderPath string) *ModuleHandler {
  	return &ModuleHandler{
  		LoadedModule:    []*ModuleInfo{},
-@@ -65,6 +127,11 @@ func (m *ModuleHandler) HandleGetExtIcons(w http.ResponseWriter, r *http.Request
+@@ -65,6 +139,11 @@ func (m *ModuleHandler) HandleGetExtIcons(w http.ResponseWriter, r *http.Request
  
  // Register endpoint. Provide moduleInfo datastructure or unparsed json
  func (m *ModuleHandler) RegisterModule(module ModuleInfo) {
@@ -412,7 +575,7 @@ index 3768e488..89a47d6d 100644
                          url: videoURL
                      },
 diff --git a/src/web/desktop.html b/src/web/desktop.html
-index a57cc685..2ba2db6a 100644
+index a57cc685..7411c6a3 100644
 --- a/src/web/desktop.html
 +++ b/src/web/desktop.html
 @@ -20,7 +20,8 @@
@@ -452,7 +615,21 @@ index a57cc685..2ba2db6a 100644
              pointer-events: auto;
          }
  
-@@ -1598,6 +1612,145 @@
+@@ -1220,9 +1234,11 @@
+                 Layer 3000: contextmenu
+             */
+     </style>
++    <script src="aroz-phone-device.js"></script>
+     <script>
+-        //Force redirection if it is on mobile
+-        if( /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ) {
++        //Force redirection if it is on mobile. Joshu: only a phone gets mobile.html; a tablet
++        //keeps the desktop (aroz-phone-device.js, change mobile-view).
++        if( window.joshuIsPhone ? window.joshuIsPhone() : /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ) {
+             window.location.href = "mobile.html";
+         }
+     </script>
+@@ -1598,6 +1614,145 @@
          var isMacOS = (navigator.appVersion.indexOf("Mac")!=-1);
          var isTouchScreen = window.matchMedia("(any-pointer: coarse)").matches;
  
@@ -598,7 +775,7 @@ index a57cc685..2ba2db6a 100644
          //Check and prepare localization
          if (typeof(applocale) != "undefined"){
              //Applocale found. Do localization
-@@ -1617,6 +1770,8 @@
+@@ -1617,6 +1772,8 @@
  
  
          function initDesktop(){
@@ -607,7 +784,7 @@ index a57cc685..2ba2db6a 100644
              //Fetch module-registered extension icons once so the desktop can use them
              $.get("system/modules/exticons", function(data) {
                  if (typeof data === "string") { try { data = JSON.parse(data); } catch(e) {} }
-@@ -1647,6 +1802,8 @@
+@@ -1647,6 +1804,8 @@
  
              //Activate all dropdowns
              $(".dropdown").dropdown();
@@ -616,7 +793,7 @@ index a57cc685..2ba2db6a 100644
          }
  
          function initFrameLoading(){
-@@ -1903,7 +2060,7 @@
+@@ -1903,7 +2062,7 @@
          }
  
          function showToolPanel(){
@@ -625,7 +802,7 @@ index a57cc685..2ba2db6a 100644
                  hideListMenu();
              }
              updateThemeToggleBtn();
-@@ -1926,7 +2083,7 @@
+@@ -1926,7 +2085,7 @@
                      if (currentGlobalVol != null && currentGlobalVol != undefined && currentGlobalVol != ""){
                          
                      }else{
@@ -634,7 +811,7 @@ index a57cc685..2ba2db6a 100644
                      }
  
                      var audio = new Audio("media?file=" + data);
-@@ -1985,7 +2142,7 @@
+@@ -1985,7 +2144,7 @@
              if (currentGlobalVol != null && currentGlobalVol != undefined && currentGlobalVol != ""){
                  $("#volumebar").css("width", currentGlobalVol * 100 + "%");
              }else{
@@ -643,7 +820,7 @@ index a57cc685..2ba2db6a 100644
                  localStorage.setItem("global_volume",currentGlobalVol);
              }
  
-@@ -2016,15 +2173,21 @@
+@@ -2016,15 +2175,21 @@
          }
  
          function toggleNotification(action=undefined){
@@ -670,7 +847,7 @@ index a57cc685..2ba2db6a 100644
                  }
              }
          }
-@@ -2271,7 +2434,7 @@
+@@ -2271,7 +2436,7 @@
                  fwmove($(this).parent(), evt);
  
                  //Add cusor change on resizble position reach
@@ -679,7 +856,7 @@ index a57cc685..2ba2db6a 100644
                  if (hoverOffset[1] <= 3 && !$(this).parent().hasClass("fixedsize")){
                      $(this).addClass("resizbleCursor");
                      if (hoverOffset[0] < 15) {
-@@ -2440,26 +2603,26 @@
+@@ -2440,26 +2605,26 @@
                  if ($(object).hasClass("fixedsize")) {
                      return false;
                  }
@@ -716,7 +893,7 @@ index a57cc685..2ba2db6a 100644
                  }
              });
  
-@@ -2639,27 +2802,10 @@
+@@ -2639,27 +2804,10 @@
                  return false;
              }
  
@@ -746,7 +923,7 @@ index a57cc685..2ba2db6a 100644
  
              if (dx < 10 && dy > $(object).height() - 10) {
                  //Left Bottom Corner
-@@ -2683,6 +2829,30 @@
+@@ -2683,6 +2831,30 @@
                  $(object).find(".iframewrapper").css('cursor', 's-resize');
              }
  
@@ -777,7 +954,7 @@ index a57cc685..2ba2db6a 100644
              //For upper edge, see fwdown() handler
          }
  
-@@ -2765,8 +2935,9 @@
+@@ -2765,8 +2937,9 @@
          function resizeUp(object, event) {
              resizingWindow = false;
              resizingEdgeID = 0;
@@ -789,7 +966,7 @@ index a57cc685..2ba2db6a 100644
              $('.floatWindow.topmost').css("pointer-events", "auto");
              $('.floatWindow.topmost').css("opacity", 1);
  
-@@ -2782,6 +2953,7 @@
+@@ -2782,6 +2955,7 @@
              resizingWindowTarget = undefined;
  
              $(".topmost").show();
@@ -797,7 +974,7 @@ index a57cc685..2ba2db6a 100644
  
          }
  
-@@ -2846,17 +3018,17 @@
+@@ -2846,17 +3020,17 @@
              //Hide all contenxt menus
              hideAllContextMenus();
  
@@ -820,7 +997,7 @@ index a57cc685..2ba2db6a 100644
              }
              
              
-@@ -2901,7 +3073,7 @@
+@@ -2901,7 +3075,7 @@
                          height: originalSize[1],
                          left: newLeft,
                          right: "auto",
@@ -829,7 +1006,7 @@ index a57cc685..2ba2db6a 100644
                      });
                      clickDownOffset[0] = clickRatio * originalSize[0];
                      clickDownOffset[1] = 2;
-@@ -2978,8 +3150,8 @@
+@@ -2978,8 +3152,8 @@
          function fwup(object, event) {
              event = mapEventFromTouch(event);
              if (movingWindow) {
@@ -840,7 +1017,7 @@ index a57cc685..2ba2db6a 100644
                  $('.floatWindow.topmost').css("pointer-events", "auto");
                  $('.floatWindow.topmost').css("opacity", 1);
  
-@@ -3000,6 +3172,7 @@
+@@ -3000,6 +3174,7 @@
  
                  $("#fwdockRightIndicator").hide();
                  $("#fwdockLeftIndicator").hide();
@@ -848,7 +1025,7 @@ index a57cc685..2ba2db6a 100644
              }else if (resizingWindow && (resizingEdgeID == 6 || resizingEdgeID == 7 || resizingEdgeID == 8)){
                  // Top edge (6), top-left corner (7), top-right corner (8)
                  resizeUp($(object), event);
-@@ -3188,7 +3361,7 @@
+@@ -3188,7 +3363,7 @@
              return false;
          }
  
@@ -857,7 +1034,7 @@ index a57cc685..2ba2db6a 100644
              var windowID = $(object).attr("windowId");
              var windowZindex = $(object).css("z-index");
              //Shift down all floatWindows that has z-index higher than this window by 2
-@@ -3259,9 +3432,11 @@
+@@ -3259,9 +3434,11 @@
                  $(object).fadeIn(100);
              }
  
@@ -872,7 +1049,7 @@ index a57cc685..2ba2db6a 100644
  
          }
  
-@@ -3585,6 +3760,7 @@
+@@ -3585,6 +3762,7 @@
  
          //Actiave background cross fade changing animation
          function initBackgroundSwitchingAnimation() {
@@ -880,7 +1057,7 @@ index a57cc685..2ba2db6a 100644
              if (localStorage.getItem("ao/desktop/backgroundInterval") !== null && !isNaN(parseInt(localStorage.getItem("ao/desktop/backgroundInterval")))){
                  //Localstorage has interval setting that is not NaN
                  backgroundCrossfadeInterval = parseInt(localStorage.getItem("ao/desktop/backgroundInterval")) * 1000;
-@@ -3608,6 +3784,7 @@
+@@ -3608,6 +3786,7 @@
  
          //Function for changing the desktop theme
          function changeDesktopTheme(targetThemeName) {
@@ -888,7 +1065,7 @@ index a57cc685..2ba2db6a 100644
              currentUserTheme = targetThemeName;
  
              if (currentUserTheme.includes(":/") == false){
-@@ -3629,6 +3806,7 @@
+@@ -3629,6 +3808,7 @@
                  }
                  setTimeout(function() {
                      $("#dbg0").addClass("showBackground");
@@ -896,7 +1073,7 @@ index a57cc685..2ba2db6a 100644
                  }, 300);
  
                  if (currentBackgroundList.length == 1) {
-@@ -3659,6 +3837,7 @@
+@@ -3659,6 +3839,7 @@
                          }
                          setTimeout(function() {
                              $("#dbg0").addClass("showBackground");
@@ -904,7 +1081,7 @@ index a57cc685..2ba2db6a 100644
                          }, 300);
  
                          if (currentBackgroundList.length == 1) {
-@@ -3904,17 +4083,22 @@
+@@ -3904,17 +4085,22 @@
                  endMultiSelection(event);
              }
  
@@ -938,7 +1115,7 @@ index a57cc685..2ba2db6a 100644
              }
              
          }
-@@ -4063,9 +4247,9 @@
+@@ -4063,9 +4249,9 @@
                  //Folder objects
                  icon = "folder outline";
                  if (isEmptyDir){
@@ -950,7 +1127,7 @@ index a57cc685..2ba2db6a 100644
                  }
                  
                  type = "folder";
-@@ -4163,7 +4347,8 @@
+@@ -4163,7 +4349,8 @@
                  if (updateObject !== undefined){
                      //Check if content identical. If yes, skip rewrite
                      if (updateObject.attr("filedata") == compressedFiledata){
@@ -960,7 +1137,7 @@ index a57cc685..2ba2db6a 100644
                      }else{
                          //Update its contents
                          updateObject.attr("type", type);
-@@ -4174,6 +4359,7 @@
+@@ -4174,6 +4361,7 @@
                          updateObject.css("height", iheight + "px");
                          updateObject.css("left", screenX + "px");
                          updateObject.css("top", screenY + "px");
@@ -968,7 +1145,7 @@ index a57cc685..2ba2db6a 100644
                      }
                  }else{
                      //No exists. Append to wrapper
-@@ -5330,13 +5516,7 @@
+@@ -5330,13 +5518,7 @@
                  shiftHold = true;
              }else if (keycode == "27"){
                  //Cancel all floatwindow events and key events
@@ -983,7 +1160,7 @@ index a57cc685..2ba2db6a 100644
                  ctrlHold = false;
                  shiftHold = false;
              }else if (keycode == "46"){
-@@ -5429,6 +5609,7 @@
+@@ -5429,6 +5611,7 @@
              }else if (keycode == "27"){
                  //ESC key, stop all floatWindow operations
                  console.log("%c[Desktop] Dragging function killed. Restarting all dragging elements.", 'color: #e64747');
@@ -991,7 +1168,7 @@ index a57cc685..2ba2db6a 100644
                  movingWindow = false;
                  resizingWindow = false;
                  event.preventDefault();
-@@ -6774,6 +6955,9 @@
+@@ -6774,6 +6957,9 @@
                  //Find the correct file in the current directory and place its image
                  let thumbData = JSON.parse(event.data);
                  $(".launchIcon").each(function(){
@@ -1001,7 +1178,7 @@ index a57cc685..2ba2db6a 100644
                      if (thumbData[1].length > 0){
                          if ($(this).attr("filename") == thumbData[0]){
                              let imageContainer = $(this).find(".launchIconImage");
-@@ -6815,6 +6999,9 @@
+@@ -6815,6 +7001,9 @@
  
          function startFallbackThumbnailLoader(){
                  $(".launchIcon").each(function(){
@@ -1011,3 +1188,16 @@ index a57cc685..2ba2db6a 100644
                      let fd = JSON.parse(decodeURIComponent($(this).attr("filedata"))) 
                      let filepath = fd.Filepath;
                      let targetDOM = $(this);
+diff --git a/src/web/script/ao_module.js b/src/web/script/ao_module.js
+index 56c851c9..db3b1552 100644
+--- a/src/web/script/ao_module.js
++++ b/src/web/script/ao_module.js
+@@ -1071,7 +1071,7 @@ if (typeof window.ao_module_utils === 'undefined') {
+                 css:"file code outline",
+                 xml:"file code outline",
+                 json:"file code outline",
+-                csv:"file code outline",
++                csv:"file excel outline", // Joshu: a CSV file is a spreadsheet
+                 odf:"file code outline",
+                 bmp:"file image outline",
+                 rtf:"file text outline",

@@ -4,17 +4,22 @@ import {
   normalizeCwmPhase,
   normalizeCwmWorkspace,
 } from "./normalize.js";
+import { mediaCardNumber } from "./operations.js";
 import {
   CWM_ACTION_CLASSES,
   CWM_ACTORS,
   CWM_ENTITY_KINDS,
   CWM_EVENT_KINDS,
+  CWM_MEDIA_KINDS,
+  CWM_MEDIA_ROLES,
+  CWM_MEDIA_SOURCES,
   CWM_MODES,
   CWM_OBJECT_KINDS,
   CWM_PHASES,
   CWM_PROPOSAL_STATUSES,
   CWM_PROVENANCE_KINDS,
   CWM_RELATION_KINDS,
+  CWM_STORYBOARD_STATUSES,
   type CwmActor,
   type CwmEvent,
   type CwmFocus,
@@ -325,6 +330,56 @@ class Validator {
       this.idArray(object.tags, `${path}.tags`, this.limits.maxTagsPerObject);
     }
     if (object.metadata !== undefined) this.json(object.metadata, `${path}.metadata`);
+    if (kind === "media") {
+      if (typeof object.id === "string" && mediaCardNumber(object.id) === null) {
+        this.issue(`${path}.id`, 'must have the form "obj-0001" for a media card');
+      }
+      this.media(object.media, `${path}.media`);
+    } else if (object.media !== undefined) {
+      this.issue(`${path}.media`, 'is allowed only on an item of kind "media"');
+    }
+    if (kind === "scene") {
+      this.scene(object.scene, `${path}.scene`);
+    } else if (object.scene !== undefined) {
+      this.issue(`${path}.scene`, 'is allowed only on an item of kind "scene"');
+    }
+  }
+
+  /** A path inside the media folder: relative, with no step up and no empty part. */
+  mediaPath(value: unknown, path: string): void {
+    if (!this.string(value, path)) return;
+    const parts = value.split("/");
+    if (
+      value.includes("\\") ||
+      value.includes("\0") ||
+      parts.some((part) => part === "" || part === "." || part === "..")
+    ) {
+      this.issue(path, "must be a clean relative path inside the media folder");
+    }
+  }
+
+  media(value: unknown, path: string): void {
+    const media = this.record(value, path);
+    if (media === null) return;
+    this.enumeration(media.mediaKind, CWM_MEDIA_KINDS, `${path}.mediaKind`);
+    this.mediaPath(media.file, `${path}.file`);
+    if (media.thumbnail !== undefined) this.mediaPath(media.thumbnail, `${path}.thumbnail`);
+    if (media.durationSeconds !== undefined) {
+      this.finite(media.durationSeconds, `${path}.durationSeconds`, 0);
+    }
+    this.enumeration(media.source, CWM_MEDIA_SOURCES, `${path}.source`);
+    if (media.role !== undefined) this.enumeration(media.role, CWM_MEDIA_ROLES, `${path}.role`);
+    this.optionalString(media.sceneId, `${path}.sceneId`, { id: true });
+  }
+
+  scene(value: unknown, path: string): void {
+    const scene = this.record(value, path);
+    if (scene === null) return;
+    this.integer(scene.number, `${path}.number`, 1);
+    this.string(scene.sees, `${path}.sees`, { allowEmpty: true });
+    this.string(scene.hears, `${path}.hears`, { allowEmpty: true });
+    this.finite(scene.seconds, `${path}.seconds`, 0);
+    this.enumeration(scene.status, CWM_STORYBOARD_STATUSES, `${path}.status`);
   }
 
   entityRef(value: unknown, path: string): void {
@@ -643,6 +698,9 @@ export function validateCwmWorkspace(
   validator.string(workspace.id, "$.id", { id: true });
   validator.enumeration(workspace.mode, CWM_MODES, "$.mode");
   validator.integer(workspace.headSequence, "$.headSequence");
+  if (workspace.mediaCounter !== undefined) {
+    validator.integer(workspace.mediaCounter, "$.mediaCounter");
+  }
 
   const objects = validateRecordCollection(
     validator,
@@ -676,6 +734,18 @@ export function validateCwmWorkspace(
   if (workspace.focus !== null) validator.focus(workspace.focus, "$.focus");
   if (workspace.openingBrief !== null) {
     validator.openingBrief(workspace.openingBrief, "$.openingBrief");
+  }
+
+  // The counter must cover each media card, or a new media card could get an id in use.
+  if (objects !== null) {
+    const counter = typeof workspace.mediaCounter === "number" ? workspace.mediaCounter : 0;
+    for (const [objectId, objectValue] of Object.entries(objects)) {
+      if (!isRecord(objectValue) || objectValue.kind !== "media") continue;
+      const number = mediaCardNumber(objectId);
+      if (number !== null && number > counter) {
+        validator.issue("$.mediaCounter", `must be at least ${number} for media card "${objectId}"`);
+      }
+    }
   }
 
   if (regions !== null && objects !== null) {

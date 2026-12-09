@@ -14,7 +14,8 @@ import { computeReportCounts, itemsByDaySvg, themesBySourceSvg } from "../src/re
 import { FAKE_PAGES, fakeDeps as sharedFakeDeps, fakeModel, fakePictureFetch } from "./lib/research-test-fakes.mjs";
 import { portraitDataUri } from "../src/research/identity.ts";
 import { embeddedFontCss } from "../src/research/fonts.ts";
-import { renderReportHtml } from "../src/research/template.ts";
+import { renderReportHtml, sourceListHtml, sourceListText } from "../src/research/template.ts";
+import { updateMarkdown } from "../src/research/recurring/run.ts";
 import { makeResearchReport, newsPages, STEP_LIMITS_MS } from "../src/research/make.ts";
 import { groupMaxTokens } from "../src/research/recurring/stories.ts";
 import { findReports, listReports, newReportId, readReport, reportFolder, researchDir, slugifyTopic } from "../src/research/store.ts";
@@ -169,7 +170,7 @@ async function testQuietHtml() {
 /** A model that answers every step but the write step. */
 function failingWriter() {
   const { fetchImpl } = fakeModel();
-  return { fetchImpl: async (url, init) => (init.headers["X-Title"].includes("(write)") ? { ok: false, status: 500, json: async () => ({}) } : fetchImpl(url, init)) };
+  return { fetchImpl: async (url, init) => (init.headers["X-Joshu-Call"].includes("(write)") ? { ok: false, status: 500, json: async () => ({}) } : fetchImpl(url, init)) };
 }
 
 async function testStoreAndMake() {
@@ -391,7 +392,71 @@ async function testRoutes() {
   }
 }
 
+/** The "Sources searched" list groups the sources by state, one line for each state (issue #248). */
+function testSourceList() {
+  const state = (label, st, engineStatus = "ok") => ({ name: label.toLowerCase(), label, state: st, engineStatus });
+  // The sources of the Research report of 2026-11-03 that issue #248 quotes.
+  const sources = [
+    state("Web (Exa)", "returned items"),
+    state("News (Google News)", "returned items"),
+    state("Reddit", "returned items"),
+    state("YouTube", "could not be reached", "could not be read"),
+    state("TikTok", "returned items"),
+    state("Instagram", "could not be reached", "error"),
+    state("X", "returned no items"),
+    state("LinkedIn company and leadership updates", "could not be reached", "could not be read"),
+  ];
+  assert.equal(
+    sourceListHtml(sources),
+    "<div>Returned items: Web (Exa), News (Google News), Reddit, TikTok</div>" +
+      "<div>Returned no items: X</div>" +
+      '<div class="down">Could not be read: YouTube, LinkedIn company and leadership updates</div>' +
+      '<div class="down">Could not be reached: Instagram</div>',
+  );
+  assert.deepEqual(sourceListText(sources), [
+    "Sources searched:",
+    "- Returned items: Web (Exa), News (Google News), Reddit, TikTok",
+    "- Returned no items: X",
+    "- Could not be read: YouTube, LinkedIn company and leadership updates",
+    "- Could not be reached: Instagram",
+  ]);
+
+  // The two reasons with a message each get their own line, and only the wallet line links to the usage billing page.
+  const previous = process.env.CONTROL_PLANE_URL;
+  process.env.CONTROL_PLANE_URL = "https://cp.example";
+  const reasons = sourceListHtml([
+    state("Web", "returned items"),
+    state("Reddit", "could not be reached", "usage wallet empty"),
+    state("TikTok", "could not be reached", "usage wallet empty"),
+    state("Instagram", "could not be reached", "error"),
+    state("X", "could not be reached", "no router API key"),
+  ]);
+  if (previous === undefined) delete process.env.CONTROL_PLANE_URL;
+  else process.env.CONTROL_PLANE_URL = previous;
+  assert.equal(
+    reasons,
+    "<div>Returned items: Web</div>" +
+      '<div class="down">Could not be reached: Instagram</div>' +
+      '<div class="down">Could not be reached because the usage wallet is empty (<a href="https://cp.example/joshu#usage-billing">add money</a>): Reddit, TikTok</div>' +
+      '<div class="down">Could not be reached because the social sources need a router API key in Connectors: X</div>',
+  );
+
+  // Every source returns items: one line.
+  assert.equal(sourceListHtml([state("Web", "returned items"), state("Reddit", "returned items")]), "<div>Returned items: Web, Reddit</div>");
+  // A label is escaped and listed once; no source gives an empty list.
+  assert.equal(sourceListHtml([state("A <b>", "returned items"), state("A <b>", "returned items")]), "<div>Returned items: A &lt;b&gt;</div>");
+  assert.equal(sourceListHtml([]), "");
+  assert.deepEqual(sourceListText([]), ["Sources searched: none."]);
+
+  // update.md of a report update has the same groups.
+  const md = updateMarkdown({ name: "Robots", sources, digest: { text: "Nothing new.", channel: "email", dropped: 0 } }, "October 30");
+  assert.ok(md.includes("Sources searched:\n- Returned items: Web (Exa), News (Google News), Reddit, TikTok\n- Returned no items: X\n"), md);
+  assert.doesNotMatch(md, /^Sources: /m);
+  console.log("ok sources searched: one line for each state, wallet and router key lines, update.md");
+}
+
 testCountsAndCharts();
+testSourceList();
 await testReportHtml();
 await testQuietHtml();
 await testStoreAndMake();

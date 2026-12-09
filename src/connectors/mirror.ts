@@ -1,7 +1,7 @@
 /**
  * Idempotent markdown mirror writer for connector sync workers.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
 import { safeEventFilename, safeThreadFilename } from "./paths.js";
@@ -101,15 +101,29 @@ export async function writeMailThreadMirror(opts: {
   return filePath;
 }
 
+/** The mirror text without its `synced_at` line, to compare two versions of one mirror file. */
+function withoutSyncedAt(content: string): string {
+  return content.replace(/^synced_at: .*$/m, "");
+}
+
+/**
+ * Writes the mirror file of one calendar event. The connector sync lists the same events on
+ * each run, so the file is written only when its content changes apart from `synced_at`.
+ * An unchanged file keeps its old `synced_at`, and it starts no File Brain reindex.
+ */
 export async function writeCalendarEventMirror(opts: {
   eventsDir: string;
   eventId: string;
   frontmatter: CalendarEventFrontmatter;
   bodyMarkdown: string;
-}): Promise<string> {
+}): Promise<{ filePath: string; written: boolean }> {
   await mkdir(opts.eventsDir, { recursive: true });
   const filePath = path.join(opts.eventsDir, safeEventFilename(opts.eventId));
   const content = `---\n${yamlBlock(opts.frontmatter as unknown as Record<string, unknown>)}\n---\n\n${opts.bodyMarkdown.trim()}\n`;
+  const existing = await readFile(filePath, "utf8").catch(() => null);
+  if (existing !== null && withoutSyncedAt(existing) === withoutSyncedAt(content)) {
+    return { filePath, written: false };
+  }
   await writeFile(filePath, content, "utf8");
-  return filePath;
+  return { filePath, written: true };
 }

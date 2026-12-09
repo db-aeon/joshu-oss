@@ -762,7 +762,7 @@ try {
   assert.match(noDecomposePatch, /"realtime-goals"/);
   // Multiplayer team boards (change box-teams-standup): keep blocked, no auto-decompose.
   assert.ok(noDecomposePatch.includes('startswith(("project-", "team-"))'), "team-<slug> boards stay blocked");
-  assert.ok(noDecomposePatch.includes('str(slug).startswith(\\"team-\\")'), "team-<slug> boards skip auto-decompose");
+  assert.ok(noDecomposePatch.includes('str(slug).startswith("team-")'), "team-<slug> boards skip auto-decompose");
 
   const voiceCallback = await readFile(
     path.join(process.cwd(), "src", "realtimeGoals", "voiceCallback.ts"),

@@ -1,0 +1,5 @@
+name: joshu-runtime-guard
+version: 1.1.0
+description: Safety rails of the box. The terminal secrets guard and the terminal mail guard check each terminal command and each execute_code script before it runs, the browser guards wake the browser of the caller, set its session name, and respect a browser handoff before each browser tool call, the browser provider joshu gives Hermes the browser of each session on Browser Use Cloud, and the DSML scrub removes DeepSeek tool markup from the final reply.
+author: Joshu
+kind: standalone

@@ -123,7 +123,14 @@ process.env.JOSHU_AROZ_USER = ownerEmail;
 
 // formatApprovalMessage includes visibility note when ownerOnThread: false
 {
-  const msg = formatApprovalMessage("nylas_send_message", {
+  const prompt = {
+    id: 3,
+    kind: "action_guard",
+    step: "Send an email",
+    requestLabel: "",
+    expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  };
+  const msg = formatApprovalMessage(prompt, "nylas_send_message", {
     to: [{ email: externalEmail }],
     cc: [{ email: ownerEmail }],
     subject: "Re: Planning",
@@ -136,6 +143,7 @@ process.env.JOSHU_AROZ_USER = ownerEmail;
   assert.match(msg, /Owner CC added/);
   assert.match(msg, /Context: Can we reschedule to next week/);
   assert.match(msg, /Proposed times below/);
+  assert.match(msg, /Reply YES 3 to allow it or NO 3 to deny it\. If you don't answer in 30 minutes, it won't run\./);
 }
 
 console.log("test-owner-mail-visibility: all passed");

@@ -4,7 +4,7 @@ description: Finish one deferred owner request; block or summarize.
 metadata:
   hermes:
     category: productivity
-    version: "2.4.0"
+    version: "2.5.0"
 ---
 
 # Realtime Goal
@@ -23,7 +23,7 @@ or Telegram.
   acknowledgment verbatim. Do not continue the long work in that turn.
 - A reminder request ("remind me tomorrow at 9") is quick work: call
   `owner_reminder_create` in the current turn. Do not defer it, and do not use
-  the Hermes `cronjob` tool. See skill `joshu-proactive`, section Owner reminders.
+  the Hermes `cronjob_manage` tool. See skill `joshu-proactive`, section Owner reminders.
 
 ## Kanban worker turns
 
@@ -61,10 +61,9 @@ run stopped and end properly this time.
 
 Each run has a fixed number of steps (the step limit, 90 by default).
 
-- **Step-limit warning.** When a tool result ends with
-  `[Joshu step-limit warning]`, stop the current work at once. Do not start a
-  new action. End the run with `kanban_complete` when you have the result, or
-  with `kanban_block` and one question that says what you found (for example:
+- **Long flows.** When a website flow keeps failing the same way, stop and end
+  the run with `kanban_complete` when you have the result, or with
+  `kanban_block` and one question that says what you found (for example:
   "Saturday is sold out at the airport office. Keep Sunday, or try the
   downtown office?").
 - **Step-limit note.** A comment that starts with `## Step-limit note` holds

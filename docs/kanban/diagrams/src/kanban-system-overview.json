@@ -273,12 +273,6 @@
           "line": 99,
           "end_line": 127,
           "label": "EA board names"
-        },
-        {
-          "path": "scripts/hermes-kanban-orphan-reaper.py",
-          "line": 34,
-          "end_line": 38,
-          "label": "board folders"
         }
       ]
     },
@@ -319,12 +313,6 @@
         64
       ],
       "sources": [
-        {
-          "path": "scripts/hermes-kanban-orphan-reaper.py",
-          "line": 173,
-          "end_line": 173,
-          "label": "work kanban task command"
-        },
         {
           "path": "scripts/hermes-kanban-bridge.py",
           "line": 749,

@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt/browser
 COPY package.json package-lock.json* ./
 RUN npm install --omit=dev --no-audit --no-fund
-COPY supervisor.mjs localProxy.mjs entrypoint.sh ./
+COPY supervisor.mjs localProxy.mjs idleTabs.mjs entrypoint.sh ./
 RUN chmod +x /opt/browser/entrypoint.sh
 
 EXPOSE 9222 9377

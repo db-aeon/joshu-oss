@@ -435,7 +435,7 @@ async function syncGoogleCalendarAccount(
       ]
         .filter(Boolean)
         .join("\n\n");
-      await writeCalendarEventMirror({
+      const mirror = await writeCalendarEventMirror({
         eventsDir,
         eventId: ev.id,
         frontmatter: {
@@ -455,7 +455,7 @@ async function syncGoogleCalendarAccount(
         },
         bodyMarkdown: body || "(no description)",
       });
-      eventsWritten += 1;
+      if (mirror.written) eventsWritten += 1;
     }
     return { eventsWritten };
   } catch (err) {

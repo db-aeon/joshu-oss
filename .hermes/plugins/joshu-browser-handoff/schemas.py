@@ -31,7 +31,7 @@ BROWSER_HANDOFF_STATUS_SCHEMA = {
     "name": "browser_handoff_status",
     "description": (
         "Poll owner mobile browser handoff status (pending, completed, expired, cancelled). "
-        "After completed, browser_snapshot to verify outcome before kanban_complete."
+        "After completed, check the page with browser_exec (page_info()) to verify the outcome before kanban_complete."
     ),
     "parameters": {
         "type": "object",
@@ -48,9 +48,11 @@ BROWSER_HANDOFF_STATUS_SCHEMA = {
 BROWSER_HANDOFF_COMPLETE_SCHEMA = {
     "name": "browser_handoff_complete",
     "description": (
-        "Mark an owner mobile browser handoff complete when the owner confirms done in SMS, jChat, "
-        "or voice — they do not need to tap I'm done on the handoff link. Unlocks agent browser "
-        "navigate/click. Call as soon as the owner clearly says they finished the handoff step."
+        "Mark a browser handoff done for the owner, when the owner wrote to you (SMS, jChat, voice, "
+        "Slack, Telegram) after you made the handoff and said that they finished the step. The owner "
+        "then does not need to tap I'm done on the handoff page. Unlocks the browser. Joshu refuses "
+        "the call when no message of the owner came after the handoff: only the owner ends a handoff. "
+        "If the handoff shows the wrong page, call browser_handoff_cancel instead."
     ),
     "parameters": {
         "type": "object",
@@ -71,5 +73,26 @@ BROWSER_HANDOFF_COMPLETE_SCHEMA = {
             },
         },
         "required": [],
+    },
+}
+
+BROWSER_HANDOFF_CANCEL_SCHEMA = {
+    "name": "browser_handoff_cancel",
+    "description": (
+        "Cancel a pending browser handoff that the owner should not finish: it shows the wrong page, "
+        "or the owner no longer wants the step. The handoff link stops working and the browser unlocks. "
+        "A cancelled handoff is not done: do not tell the owner that the step happened. To try again, "
+        "stage the page with browser_exec and call browser_handoff_request. If the owner already has the "
+        "old link, say in your next message that the new link replaces it."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "handoff_id": {
+                "type": "string",
+                "description": "Handoff id returned by browser_handoff_request.",
+            },
+        },
+        "required": ["handoff_id"],
     },
 }

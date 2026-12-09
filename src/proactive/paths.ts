@@ -16,6 +16,11 @@ export function hygienePlanPath(projectRoot = process.cwd()): string {
   return path.join(proactiveConfigDir(projectRoot), "hygiene-plan.json");
 }
 
+/** Times of the queued split tasks, by project slug (src/ea/projectSplit.ts). */
+export function projectSplitStatePath(projectRoot = process.cwd()): string {
+  return path.join(proactiveConfigDir(projectRoot), "project-splits.json");
+}
+
 export function ensureProactiveConfigDir(projectRoot = process.cwd()): string {
   const dir = proactiveConfigDir(projectRoot);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

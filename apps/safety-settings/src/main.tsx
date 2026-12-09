@@ -57,6 +57,7 @@ type SafetySettings = {
     ownerChannelLinked: boolean;
     smsConfigured: boolean;
     gateEnabled: boolean;
+    approvalChannel?: "sms" | "none";
   };
   browser: {
     backend: "local" | "cloud";
@@ -65,6 +66,12 @@ type SafetySettings = {
     requiresStackRestart: boolean;
   };
 };
+
+/** Whether approvals work. Without an approval channel, a guarded write does not run. */
+function approvalsLabel(status: SafetySettings["status"]): string {
+  if (!status.gateEnabled) return "Off";
+  return status.approvalChannel === "none" ? "On, but no way to ask you" : "On, by SMS";
+}
 
 function SourceBadge({ source }: { source: SettingSource | "unset" }) {
   if (source === "unset") return null;
@@ -290,8 +297,8 @@ function App() {
       {settings && (
         <div className="status-grid">
           <div className="status-pill">
-            <strong>Gate</strong>
-            {settings.status.gateEnabled ? "Active" : "Off / not linked"}
+            <strong>Approvals</strong>
+            {approvalsLabel(settings.status)}
           </div>
           <div className="status-pill">
             <strong>Owner SMS</strong>
@@ -356,7 +363,11 @@ function App() {
             {ag && <SourceBadge source={ag.enabledSource} />}
           </label>
         </div>
-        <p className="hint">Requires owner SMS — set your mobile in Telephone (or TWILIO_OWNER_CALLER) plus Twilio account/number/webhook.</p>
+        <p className="hint">
+          Approvals go by SMS to your mobile: set your mobile in Telephone (or TWILIO_OWNER_CALLER) plus Twilio
+          account, number, and webhook. While approvals are on and SMS is not set up, the actions that need your
+          approval do not run. On a self-hosted box, approvals are on by default.
+        </p>
 
         <div className="field">
           <label htmlFor="gateMode">
@@ -454,7 +465,9 @@ function App() {
             ? settings.ownerChannel.ownerPhone
               ? `Owner phone ***${settings.ownerChannel.ownerPhone.replace(/^\*+/, "")}`
               : "SMS gateway configured"
-            : "SMS not configured — gate will be unavailable until Twilio owner SMS is set up"}
+            : settings?.status.gateEnabled
+              ? "SMS not configured. The actions that need your approval do not run until you set it up."
+              : "SMS not configured."}
         </p>
       </section>
 

@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How the owner opens and saves an office file on the box",
+    "output": ".archify/technical-reference/office-editor.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "aad8c55906d542a46093e3db52e742792b22b6ac"
+    }
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Office app",
+      "sublabel": "desktop window of the owner",
+      "tag": "loads api.js, DocEditor",
+      "pos": [
+        40,
+        260
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "apps/office/src/main.ts",
+          "line": 40,
+          "end_line": 65,
+          "label": "open a file"
+        },
+        {
+          "path": "arozos/web-overlays-vanilla/aroz-office-defaults.js",
+          "line": 20,
+          "end_line": 36,
+          "label": "default app"
+        }
+      ]
+    },
+    {
+      "id": "caddy",
+      "type": "security",
+      "label": "Caddy :8080",
+      "sublabel": "/joshu/ and /onlyoffice/",
+      "pos": [
+        380,
+        260
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "deploy/scripts/render-caddyfile.sh",
+          "line": 48,
+          "end_line": 54,
+          "label": "/onlyoffice/ route"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Joshu API :8788",
+      "sublabel": "office routes",
+      "tag": "config \u00b7 file \u00b7 callback",
+      "pos": [
+        720,
+        120
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/office/routes.ts",
+          "line": 44,
+          "end_line": 117,
+          "label": "office routes"
+        },
+        {
+          "path": "src/office/officeEditor.ts",
+          "line": 100,
+          "end_line": 130,
+          "label": "signed editor config"
+        },
+        {
+          "path": "src/office/officeEditor.ts",
+          "line": 232,
+          "end_line": 250,
+          "label": "save callback"
+        }
+      ]
+    },
+    {
+      "id": "nginx",
+      "type": "backend",
+      "label": "ONLYOFFICE nginx",
+      "sublabel": "127.0.0.1:8793",
+      "pos": [
+        720,
+        400
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "scripts/lib/office-editor.sh",
+          "line": 81,
+          "end_line": 99,
+          "label": "loopback, 1024 connections"
+        }
+      ]
+    },
+    {
+      "id": "docservice",
+      "type": "backend",
+      "label": "docservice",
+      "sublabel": "127.0.0.1:8000 \u00b7 editing sessions",
+      "pos": [
+        1060,
+        400
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "sources": [
+        {
+          "path": "scripts/lib/office-editor.sh",
+          "line": 101,
+          "end_line": 135,
+          "label": "start without supervisord"
+        }
+      ]
+    },
+    {
+      "id": "converter",
+      "type": "backend",
+      "label": "converter",
+      "sublabel": "builds the saved file",
+      "pos": [
+        1400,
+        400
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "desktop",
+      "type": "database",
+      "label": "Owner Desktop",
+      "sublabel": ".docx .xlsx .pptx .csv .md",
+      "pos": [
+        1060,
+        120
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/office/officeEditor.ts",
+          "line": 216,
+          "end_line": 228,
+          "label": "replace in one step"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Hermes worker",
+      "sublabel": "office skill",
+      "tag": "soffice = office convert command",
+      "pos": [
+        1400,
+        120
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": "scripts/office-convert.mjs",
+          "line": 110,
+          "end_line": 135,
+          "label": "convert one file"
+        },
+        {
+          "path": "src/hermesSkillsConfig.ts",
+          "line": 13,
+          "end_line": 26,
+          "label": "office skill on"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Box container: office editor secret",
+      "wraps": [
+        "caddy",
+        "api",
+        "nginx",
+        "docservice",
+        "converter",
+        "desktop",
+        "worker"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "app-to-caddy",
+      "from": "browser",
+      "to": "caddy",
+      "label": "HTTPS, desktop session",
+      "variant": "emphasis"
+    },
+    {
+      "id": "caddy-to-api",
+      "from": "caddy",
+      "to": "api",
+      "label": "GET config",
+      "variant": "emphasis"
+    },
+    {
+      "id": "caddy-to-nginx",
+      "from": "caddy",
+      "to": "nginx",
+      "label": "editor, WebSocket",
+      "variant": "emphasis"
+    },
+    {
+      "id": "nginx-to-docservice",
+      "from": "nginx",
+      "to": "docservice",
+      "label": "proxy"
+    },
+    {
+      "id": "docservice-to-converter",
+      "from": "docservice",
+      "to": "converter",
+      "label": "build file"
+    },
+    {
+      "id": "docservice-to-api",
+      "from": "docservice",
+      "to": "api",
+      "label": "file link, save callback (loopback, signed)",
+      "variant": "security"
+    },
+    {
+      "id": "api-to-desktop",
+      "from": "api",
+      "to": "desktop",
+      "label": "read, replace"
+    },
+    {
+      "id": "worker-to-nginx",
+      "from": "worker",
+      "to": "nginx",
+      "label": "Conversion API",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Signed with the office editor secret",
+      "items": [
+        "Editor config: every field, so the browser cannot change one",
+        "File link: one file, ends after 1 hour",
+        "Save callback: link token plus the token of the office editor"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "CSV and Markdown",
+      "items": [
+        "ONLYOFFICE edits them with loss",
+        "An .xlsx or .docx answer is converted back",
+        "The file keeps its name and type"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Limits",
+      "items": [
+        "Phones: viewing only (Community)",
+        "Unsaved edits are lost on a box restart",
+        "Single-container mode only"
+      ]
+    }
+  ]
+}

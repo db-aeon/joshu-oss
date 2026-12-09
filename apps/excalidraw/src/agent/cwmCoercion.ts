@@ -2,6 +2,7 @@ import {
   CWM_MODES,
   CWM_OBJECT_KINDS,
   CWM_RELATION_KINDS,
+  CWM_TEXT_OBJECT_KINDS,
   assertValidCwmOperation,
   normalizeCwmObjectKind,
   type CwmFocus,
@@ -9,6 +10,7 @@ import {
   type CwmProvenance,
   type CwmProvenanceKind,
   type CwmSemanticOperation,
+  type CwmTextObjectKind,
   type CwmWorkspace,
 } from "@joshu/whiteboard-cwm";
 
@@ -235,9 +237,22 @@ export function coerceStageOpening(
   ];
 }
 
-function classifyAgentKind(raw: unknown, body: string, title: string): CwmObjectKind {
+function classifyAgentKind(raw: unknown, body: string, title: string): CwmTextObjectKind {
   const normalized = normalizeCwmObjectKind(raw);
-  if (CWM_OBJECT_KINDS.includes(raw as CwmObjectKind)) return raw as CwmObjectKind;
+  // Only the Joshu API makes a media card, after it checked the media file, and only the
+  // storyboard action writes a storyboard row. An agent transaction cannot make either.
+  if (normalized === "media") {
+    throw new Error(
+      "A transaction cannot add or change a media card. Make the file with the media tool, which adds the media card.",
+    );
+  }
+  if (normalized === "scene") {
+    throw new Error(
+      "A transaction cannot add or change a storyboard row. Use the storyboard action of jWhiteboard.",
+    );
+  }
+  // A kind that the agent names exactly is kept, also `note` for text that reads like a decision.
+  if ((CWM_TEXT_OBJECT_KINDS as readonly unknown[]).includes(raw)) return raw as CwmTextObjectKind;
   if (normalized !== "note") return normalized;
   const haystack = `${title}\n${body}`.toLowerCase();
   if (

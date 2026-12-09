@@ -8,6 +8,22 @@ import { createRoot } from "react-dom/client";
 
 const API = "/joshu/api/telephone";
 
+type Channel = "sms" | "email" | "call" | "slack" | "telegram";
+
+const CHANNELS: readonly Channel[] = ["sms", "email", "call", "slack", "telegram"];
+
+const CHANNEL_LABELS: Record<Channel, string> = {
+  sms: "Text message",
+  email: "Email",
+  call: "Phone call",
+  slack: "Slack",
+  telegram: "Telegram",
+};
+
+function sameOrder(a: readonly Channel[], b: readonly Channel[]): boolean {
+  return a.length === b.length && a.every((c, i) => c === b[i]);
+}
+
 type TelephoneStatus = {
   phoneNumber: string;
   phoneNumberDisplay: string;
@@ -19,6 +35,12 @@ type TelephoneStatus = {
   pinConfigured: boolean;
   pinLength: number;
   trustVerifiedCallerId: boolean;
+  /** Channel choice: the first of sms and email in the channel order. */
+  ownerChannelChoice: "sms" | "email";
+  /** Channel order: the channels that Joshu tries, first one first. */
+  ownerChannelOrder: Channel[];
+  /** For each channel, whether it is set up on the box. */
+  channelSetup?: Record<Channel, boolean>;
   sources: {
     phoneNumber: "settings-file" | "env" | "unset";
     thinkPassword: "settings-file" | "env" | "unset";
@@ -29,7 +51,7 @@ type TelephoneStatus = {
 function App() {
   const [status, setStatus] = useState<TelephoneStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState<"passphrase" | "owner" | "pin" | "trust" | null>(null);
+  const [saving, setSaving] = useState<"passphrase" | "owner" | "pin" | "trust" | "channel" | null>(null);
   const [draftPin, setDraftPin] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -37,6 +59,8 @@ function App() {
   const [shownPassphrase, setShownPassphrase] = useState<string | null>(null);
   const [draftPassphrase, setDraftPassphrase] = useState("");
   const [draftOwnerCaller, setDraftOwnerCaller] = useState("");
+  /** The channel order as the owner edits it, before Save order. */
+  const [draftOrder, setDraftOrder] = useState<Channel[]>([]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -50,6 +74,7 @@ function App() {
       setDraftPassphrase("");
       setShownPassphrase(null);
       setDraftOwnerCaller(json.telephone.ownerCaller || "");
+      setDraftOrder(json.telephone.ownerChannelOrder ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -61,7 +86,7 @@ function App() {
     void refresh();
   }, [refresh]);
 
-  const putTelephone = async (body: Record<string, string | boolean>) => {
+  const putTelephone = async (body: Record<string, string | boolean | Channel[]>) => {
     const res = await fetch(API, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -72,6 +97,7 @@ function App() {
     if (json.telephone) {
       setStatus(json.telephone);
       setDraftOwnerCaller(json.telephone.ownerCaller || "");
+      setDraftOrder(json.telephone.ownerChannelOrder ?? []);
     }
     setMessage(json.note || "Saved.");
   };
@@ -146,6 +172,42 @@ function App() {
       setSaving(null);
     }
   };
+
+  /** Move the channel at `index` one place up (-1) or down (+1) in the draft order. */
+  const moveChannel = (index: number, step: -1 | 1) => {
+    setDraftOrder((order) => {
+      const target = index + step;
+      if (target < 0 || target >= order.length) return order;
+      const next = [...order];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const removeChannel = (channel: Channel) => {
+    setDraftOrder((order) => (order.length > 1 ? order.filter((c) => c !== channel) : order));
+  };
+
+  const addChannel = (channel: Channel) => {
+    setDraftOrder((order) => (order.includes(channel) ? order : [...order, channel]));
+  };
+
+  const saveChannelOrder = async () => {
+    setSaving("channel");
+    setError("");
+    setMessage("");
+    try {
+      await putTelephone({ ownerChannelOrder: draftOrder });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const savedOrder = status?.ownerChannelOrder ?? [];
+  const orderChanged = !sameOrder(draftOrder, savedOrder);
+  const removedChannels = CHANNELS.filter((c) => !draftOrder.includes(c));
 
   const copyNumber = async () => {
     if (!status?.phoneNumber) return;
@@ -238,6 +300,96 @@ function App() {
           >
             {saving === "owner" ? "Saving…" : "Save mobile"}
           </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>How should Joshu reach you?</h2>
+        <p className="hint muted" style={{ marginTop: 0 }}>
+          When your companion has a result or a question for you, it tries these channels in this order.
+          If a channel does not work, it tries the next one. A request that you made on a call gets a call
+          back first. Approval requests always come by text message. You can also tell your companion, for
+          example "Email me first, then text".
+        </p>
+        <ol className="channel-order" aria-label="Channel order">
+          {draftOrder.map((channel, index) => {
+            const setUp = status?.channelSetup ? status.channelSetup[channel] : true;
+            const label = CHANNEL_LABELS[channel];
+            return (
+              <li key={channel} className="channel-row">
+                <span className="channel-name">
+                  {index + 1}. {label}
+                  {!setUp ? (
+                    <span className="status-pill off" title="Your companion skips this channel until it is set up.">
+                      Not set up
+                    </span>
+                  ) : null}
+                </span>
+                <span className="channel-buttons">
+                  <button
+                    type="button"
+                    aria-label={`Move ${label} up`}
+                    disabled={saving !== null || index === 0}
+                    onClick={() => moveChannel(index, -1)}
+                  >
+                    Up
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move ${label} down`}
+                    disabled={saving !== null || index === draftOrder.length - 1}
+                    onClick={() => moveChannel(index, 1)}
+                  >
+                    Down
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${label}`}
+                    disabled={saving !== null || draftOrder.length <= 1}
+                    onClick={() => removeChannel(channel)}
+                  >
+                    Remove
+                  </button>
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+        {removedChannels.length ? (
+          <div className="channel-removed">
+            <p className="muted">Not in your order:</p>
+            <div className="actions">
+              {removedChannels.map((channel) => (
+                <button
+                  key={channel}
+                  type="button"
+                  aria-label={`Add ${CHANNEL_LABELS[channel]} back`}
+                  disabled={saving !== null || !status}
+                  onClick={() => addChannel(channel)}
+                >
+                  Add {CHANNEL_LABELS[channel]}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <p className="hint muted">
+          A channel marked Not set up stays in your order, and your companion skips it until it is set up.
+        </p>
+        <div className="actions">
+          <button
+            type="button"
+            className="primary"
+            disabled={saving !== null || !status || !orderChanged || draftOrder.length === 0}
+            onClick={() => void saveChannelOrder()}
+          >
+            {saving === "channel" ? "Saving…" : "Save order"}
+          </button>
+          {orderChanged ? (
+            <button type="button" disabled={saving !== null} onClick={() => setDraftOrder(savedOrder)}>
+              Undo changes
+            </button>
+          ) : null}
         </div>
       </section>
 

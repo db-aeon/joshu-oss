@@ -4,7 +4,7 @@ description: Mail tracks and filing rules: link, match, reconcile.
 metadata:
   hermes:
     category: executive-assistant
-    version: "1.0.0"
+    version: "1.1.0"
   joshu:
     split_from: ea-playbook
 ---
@@ -42,6 +42,8 @@ No gbrain write tools. No connector sync (Joshu polls automatically).
 | `Planning/time-block-*.excalidraw` | One linked diagram per day — visual plan; do not edit past days in place |
 | `scheduling/*.md` | **Legacy** — replaced by Kanban `ea-scheduling`; may remain for old cases |
 | `journal_YYYY-MM-DD.md` | Append-only daily log with links, not pasted bodies |
+
+**Keep `about.md` and `todo.md` short.** The "Active threads" list of `about.md` has one line for each thread: who or what the thread is about, its state in a few words, and a `joshu://` link, at most about 200 characters. When a thread changes, edit its line, and do not add a second line for the same thread. When a thread closes, remove its line. A `todo.md` row works the same way: one row for each task, edited in place. Write the details of each email (what each person said, dates, decisions) in `journal_YYYY-MM-DD.md` only. When a project file is over the project size limit, the proactive tick queues a split task, and skill `ea-project-split` splits the project; do not split a project yourself.
 
 ## Link discipline (required)
 
@@ -134,7 +136,7 @@ Workers on **`project-<slug>`** boards (including **`kind: mail_track`** cards a
 - Call **`google_calendar_find_free_slots`** for counterparty scheduling
 - Create parallel "Schedule … call" work that duplicates **`ea-scheduling`**
 
-**Scheduling execution lives only on board `ea-scheduling`.** **Owner replies live only on `ea-owner-reply`.** Project workers file docs, update `todo.md` / journal, and **`mail_*` track** state. If scheduling is needed, ingress should already have spawned **`scheduling_create_meeting_task`** (or owner review path C). If the owner asked the companion (path D), ingress should have spawned **`owner_reply_create_task`**. If you discover missing owner-reply on a project card, **`owner_reply_list_tasks`** by `thread_id` — hand off; do **not** send from the project board.
+**Scheduling execution lives only on board `ea-scheduling`.** **Owner replies live only on `ea-owner-reply`.** Project workers file docs, update `todo.md` / journal, and **`mail_*` track** state. If scheduling is needed, ingress should already have spawned **`scheduling_create_meeting_task`** (or owner review path C). If the owner asked the companion by email, a companion turn answers it (owner projects on), or ingress spawned **`owner_reply_create_task`** (path D, owner projects off). If you discover missing owner-reply on a project card, **`owner_reply_list_tasks`** by `thread_id` — hand off; do **not** send from the project board.
 
 If a project card title looks like scheduling but **`ea-scheduling`** already has an open/blocked meeting for that thread → **`kanban_complete`** with metadata `duplicate_of: <meeting task_id>` and a comment — do not compete with the meeting worker.
 

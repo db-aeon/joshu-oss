@@ -21,7 +21,6 @@ import type { AppGuiAction } from "./appGuiActionTypes.js";
 import { drainDesktopActionsForChat, desktopActionFromHermesToolRaw } from "./desktopActionApi.js";
 import { isComposioEnabled, syncComposioHermesMcp } from "./composioApi.js";
 import {
-  isDesktopBrowserOrLocalRequest,
   verifyArozosDesktopSession,
 } from "./httpLocalhost.js";
 import {
@@ -39,6 +38,7 @@ import {
   toHermesSessionId,
 } from "./agUiAppContext.js";
 import type { RealtimeGoalBroker } from "./realtimeGoals/broker.js";
+import { recordJchatTurn } from "./ownerChannel/outbox/recordWriters.js";
 import {
   buildClientToolNameSet,
   parseAgUiClientTools,
@@ -202,8 +202,8 @@ function isHermesChatMessage(m: HermesChatMessage): boolean {
   return m.role === "user" || m.role === "assistant" || m.role === "system" || m.role === "tool";
 }
 
-function isLocalhostAgUi(req: Request): boolean {
-  return isDesktopBrowserOrLocalRequest(req);
+function isLocalhostAgUi(req: Request): Promise<boolean> {
+  return verifyArozosDesktopSession(req);
 }
 
 /** Permit local ArozOS subservices on :8787 to stream AG-UI runs from :8788. */
@@ -349,6 +349,7 @@ export function registerAgUiRoutes(
       if (realtimeGoals && ownerText) {
         await realtimeGoals.recordOwnerTurn(aguiOrigin, ownerText);
       }
+      if (ownerText) await recordJchatTurn(projectRoot, { sessionId: threadId, direction: "in", text: ownerText });
       if (isComposioEnabled()) {
         await syncComposioHermesMcp(projectRoot).catch(() => undefined);
       }
@@ -527,6 +528,7 @@ export function registerAgUiRoutes(
       if (realtimeGoals && assistantText.trim()) {
         await realtimeGoals.recordBoxTurn(aguiOrigin, assistantText.trim(), "hermes");
       }
+      if (assistantText.trim()) await recordJchatTurn(projectRoot, { sessionId: threadId, direction: "out", text: assistantText.trim() });
       agUiSseSend(res, { type: EVENT.TEXT_MESSAGE_END, messageId });
       agUiSseSend(res, { type: EVENT.RUN_FINISHED, threadId, runId });
     } catch (err) {
@@ -539,8 +541,8 @@ export function registerAgUiRoutes(
     }
   });
 
-  router.delete("/api/ag-ui/session", (req: Request, res: Response) => {
-    if (!isLocalhostAgUi(req)) {
+  router.delete("/api/ag-ui/session", async (req: Request, res: Response) => {
+    if (!(await isLocalhostAgUi(req))) {
       return res.status(403).json({ error: "localhost only" });
     }
     const threadId = readString(req.query.threadId);

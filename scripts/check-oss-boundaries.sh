@@ -13,6 +13,7 @@ if ! command -v rg >/dev/null 2>&1; then
 fi
 
 SCAN_DIRS=(
+  .claude/skills/plain-writing
   .env.example
   .hermes
   .joshu
@@ -65,8 +66,22 @@ done < <(
   } | sed -E 's#^/##; s#/$##' | grep '/' || true
 )
 
+# A folder that prepare-oss-snapshot.sh includes with --include '/<dir>/***' is published even
+# when a broader --exclude (for example /.claude/**) matches it, because rsync uses the first
+# rule that matches and the include comes first.
+SNAPSHOT_INCLUDES=()
+while IFS= read -r included; do
+  [[ -n "${included}" ]] && SNAPSHOT_INCLUDES+=("${included}")
+done < <(
+  grep -oE -- "--include +['\"]?/[^'\" ]+/\*\*\*" "${ROOT_DIR}/scripts/prepare-oss-snapshot.sh" \
+    | sed -E "s/^--include +['\"]?\///; s#/\*\*\*\$##" || true
+)
+
 is_snapshot_excluded() {
-  local file="$1" excluded
+  local file="$1" excluded included
+  for included in ${SNAPSHOT_INCLUDES[@]+"${SNAPSHOT_INCLUDES[@]}"}; do
+    [[ "${file}" == "${included}"/* ]] && return 1
+  done
   for excluded in ${SNAPSHOT_EXCLUDES[@]+"${SNAPSHOT_EXCLUDES[@]}"}; do
     # Unquoted right side: the entry is a glob (for example scripts/hotpatch-*).
     [[ "${file}" == ${excluded} || "${file}" == ${excluded}/* ]] && return 0
@@ -96,7 +111,7 @@ should_skip() {
     docs/releases/*|docs/vps-sandbox/box-skill-reconcile-on-upgrade.md)
       return 0
       ;;
-    docs/design/brand-guidelines.md)
+    docs/design/brand-guidelines.md|docs/design/box-ui/*|docs/design/reference/*)
       return 0
       ;;
     README.md|CONTRIBUTING.md|README.oss.md|CONTRIBUTING.oss.md)
@@ -107,7 +122,7 @@ should_skip() {
       return 0
       ;;
     # Fleet-only scripts that prepare-oss-snapshot.sh removes from the OSS tree.
-    scripts/sync-hermes-to-vps.sh|scripts/patrick-travel-booking-owner-selection.md)
+    scripts/patrick-travel-booking-owner-selection.md)
       return 0
       ;;
   esac

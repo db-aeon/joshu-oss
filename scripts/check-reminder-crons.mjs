@@ -8,9 +8,13 @@
  *   npx tsx scripts/check-reminder-crons.mjs --box joe [--box clara …]
  *   npx tsx scripts/check-reminder-crons.mjs --file path/to/jobs.json
  * Exit code: 0 = nothing found, 1 = findings, 2 = a box or file could not be read.
+ *
+ * --box reads jobs.json on the Agent37 sandbox of the box through the sandbox exec API
+ * (scripts/lib/agent37-box.mjs). It needs AGENT37_API_KEY or ~/.config/agent37/key.
  */
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+
+import { boxExec } from "./lib/agent37-box.mjs";
 
 import { cronJobUndeliverableReason, isUnmanagedReminderJob, normalizeDeliver } from "../src/cronDelivery.ts";
 
@@ -35,21 +39,12 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (!sources.length) usage(2);
 
-/** jobs.json text of one box, read with `cat` in the stack container (read-only). */
-function readBox(slug) {
-  if (!/^[a-z0-9-]+$/.test(slug)) throw new Error(`invalid box slug "${slug}"`);
-  return execFileSync(
-    "ssh",
-    [
-      "-o",
-      "ConnectTimeout=10",
-      "-o",
-      "BatchMode=yes",
-      `root@${slug}.box.joshu.me`,
-      "docker exec deploy-joshu-stack-1 cat /root/.hermes/cron/jobs.json",
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 },
-  );
+/** jobs.json text of one box, read with `cat` on the sandbox of the box (read-only). */
+async function readBox(slug) {
+  const out = await boxExec(slug, "cat /root/.hermes/cron/jobs.json", { what: "read cron jobs" });
+  if (out.exit_code !== 0) throw new Error(`cat jobs.json failed with exit ${out.exit_code}: ${String(out.stderr).trim().slice(-200)}`);
+  if (out.truncated) throw new Error("the sandbox API cut jobs.json");
+  return String(out.stdout);
 }
 
 function jobsOf(text) {
@@ -68,7 +63,7 @@ for (const source of sources) {
   const label = source.kind === "box" ? source.value : source.value;
   let jobs;
   try {
-    jobs = jobsOf(source.kind === "box" ? readBox(source.value) : readFileSync(source.value, "utf8"));
+    jobs = jobsOf(source.kind === "box" ? await readBox(source.value) : readFileSync(source.value, "utf8"));
   } catch (error) {
     readErrors++;
     console.log(`${label}\tREAD-ERROR\t${oneLine(error instanceof Error ? error.message : error, 200)}`);

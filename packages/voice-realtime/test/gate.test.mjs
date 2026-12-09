@@ -53,6 +53,7 @@ const { mintUnlockToken, redeemUnlockToken, UNLOCK_TOKEN_TTL_MS } = await import
 const { resetPinFailures, PIN_FAILURE_LIMIT, verifyPin } = await import("../dist/gate/pin.js");
 const { clearLockPromptCache, LOCK_PROMPTS } = await import("../dist/lockPrompts.js");
 const { matchesGatePassphrase } = await import("../dist/phonePassphrase.js");
+const { ownerTextVerb } = await import("../dist/gate/settings.js");
 
 const app = express();
 app.use(createGateRouter());
@@ -271,6 +272,19 @@ test("callbacks: greeting names the assistant, voicemail leaves a notice, lockou
   ({ xml } = await twilioPost("/voice-rt/gate/voicemail?mode=callback&batch=b-1", {}));
   assert.ok(xml.includes(`<Say>${LOCK_PROMPTS.voicemail_notice}</Say><Hangup/>`));
   assert.doesNotMatch(xml, /<Pause/, "answering machine: the beep already happened");
+});
+
+test("voicemail notice says email for channel choice email", async () => {
+  writeSettings({ ownerCaller: OWNER, ownerChannelChoice: "email" });
+  try {
+    const { xml } = await twilioPost("/voice-rt/gate/voicemail?mode=callback&batch=b-1", {});
+    assert.ok(xml.includes(`<Say>${LOCK_PROMPTS.voicemail_notice_email}</Say><Hangup/>`));
+    assert.match(LOCK_PROMPTS.voicemail_notice_email, /by email\.$/);
+    assert.equal(ownerTextVerb(), "email");
+  } finally {
+    writeSettings({ ownerCaller: OWNER });
+  }
+  assert.equal(ownerTextVerb(), "text");
 });
 
 test("rendered clips are played from versioned WAV URLs", async () => {

@@ -62,6 +62,32 @@ export function ownerMailHasExternalRecipients(input: {
 }
 
 /**
+ * An email of the owner to the companion alone (change owner-email-companion-turn, capability
+ * owner-message-intake): the sender is an address of the owner, an address of the companion is in To
+ * or CC, and every other address in To, CC, and BCC is an address of the owner. A forward from the
+ * owner to the companion alone counts, whoever wrote the forwarded email. Any provider: the
+ * cross-mailbox dedup lets only one copy of the email through.
+ */
+export function isOwnerEmailToCompanionAlone(input: {
+  from?: string;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  ownerEmails: Iterable<string>;
+  agentEmails: Iterable<string>;
+}): boolean {
+  const fromAddr = parseEmailAddress(input.from);
+  if (!fromAddr || !normalizeOwnerEmailSet(input.ownerEmails).has(fromAddr)) return false;
+  const agents = normalizeOwnerEmailSet(input.agentEmails);
+  if (agents.size === 0) return false;
+  const companionAddressed = [...(input.to ?? []), ...(input.cc ?? [])].some((raw) => {
+    const addr = parseEmailAddress(raw);
+    return Boolean(addr && agents.has(addr));
+  });
+  return companionAddressed && !ownerMailHasExternalRecipients(input);
+}
+
+/**
  * Deterministic gate: skip LLM misroutes (info / owner_sent_update) for owner agent inbox.
  * Pure acks (Thanks, OK) may still flow through the classifier as info. Owner mail that
  * includes external recipients goes to the classifier (scheduling delegations, intros);

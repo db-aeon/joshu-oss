@@ -4,6 +4,8 @@ This page follows one email to an ingress task on `ea-mail-ingress`, then to a p
 
 A project board is always named `project-` plus the folder name, so `Projects/family-school-logistics/` belongs to `project-family-school-logistics` (`projectBoardSlug` in `src/ea/mailTypes.ts`). `ensureProjectBoard` creates the folder and the board together. An unknown slug becomes `other`.
 
+With switch `JOSHU_OWNER_PROJECTS` on, a project board also holds the tasks of the owner: goal-mode Kanban tasks with tenant `owner` that the task tools make ([`owner-projects.md`](../technical-reference/owner-projects.md)). Tracks stay Kanban tasks without that tenant, so they are not tasks. When the owner merges a project, mail ingress files a later email of the thread into the project that it was merged into (`resolveMergedProjectSlugSync` in `src/ownerTasks/projectsStore.ts`, called from `src/ea/mailCron.ts`). The ingress worker of an email of the owner gets the project block and the task tools, so an owner email can answer the open question of a task.
+
 ## From email to ingress task
 
 The mail sync runs every 10 minutes for the companion's inbox (Nylas) and the owner's Gmail (Composio). For each changed thread it writes the mail mirror (owner Gmail threads first pass `gmailThreadIngestKind` in `src/ea/gmailJunk.ts`) and calls `createTriageStubAfterMirror` (`src/ea/triageStub.ts`), which:
@@ -63,7 +65,7 @@ When a new email belongs to a track, the ingress worker hands it off (`handoffMa
 
 An owner Gmail reply gets the same handoff without an ingress task. When the newest message of an owner Gmail thread is the owner's reply after an inbound message, the Gmail sync mirrors the thread, does not triage it, and calls `handoffOwnerGmailReply` (`src/ea/ownerGmailReply.ts`). That function finds each open track of the thread on all project boards with one bridge call (action `find_open_by_text`) and hands off the reply. It skips the handoff when the companion is a recipient, because the Nylas sync and mail ingress handle that email.
 
-No Joshu code completes a track by itself. A track closes when a worker or a chat turn completes it: the track worker after a handoff, a later ingress worker during Project reconcile, the owner replying DONE to a nudge, or the daily hygiene cron.
+No Joshu code completes a track by itself. A track closes when a worker or a chat turn completes it: the track worker after a handoff, a later ingress worker during Project reconcile, the owner replying DONE to a nudge (switch `JOSHU_OWNER_PROJECTS` off), or the daily hygiene cron.
 
 ## Skills of the mail workers
 
@@ -84,6 +86,34 @@ The token counts are from tokenizer `o200k_base`. `ea-mail-track` has the filing
 ## Project folders and boards
 
 The folder and the board are linked by name. A track carries `project_slug:`, and the board's default workdir is `<files>/Projects/<slug>`. The frontmatter of `about.md` also matters to the board: the nudge only fires for projects whose `status` is `active` (or empty), and `urgency` and `deadline` affect which owner question is nudged first. The daily planning skills read project files, not boards.
+
+## Project size and split tasks
+
+The mail workers keep the project files short. Section "Project files" of `ea-mail-track` says that the "Active threads" list of `about.md` has one line for each thread, with a link and at most about 200 characters. A worker edits the line when the thread changes and removes it when the thread closes, and writes the details of each email only in the journal. A `todo.md` row works the same way.
+
+A project can still grow too large, for example when one project collects many threads of different kinds. Each hour, the proactive tick checks the size of `about.md` and `todo.md` of each project (`queueDueProjectSplits` in `src/ea/projectSplit.ts`). When a file is larger than the project size limit (30,000 bytes, or `JOSHU_PROJECT_SPLIT_MAX_BYTES`), the tick queues a split task on the project board:
+
+```
+kind: project_split
+project_slug: hiring
+about_md_bytes: 165000
+todo_md_bytes: 123000
+project_size_limit_bytes: 30000
+```
+
+The split task is `ready`, has the EA assignee, the project folder as its workspace, and the preloaded skill `ea-project-split`. The tick skips folders whose name starts with `_` or `.`, and projects whose `about.md` has `status: done`. Its idempotency key `project-split:<slug>` returns an open split task instead of a second one, and the tick writes the time of each split task to `proactive/project-splits.json` in the Joshu state folder and skips the project for 7 days after that time.
+
+The worker of the split task chooses the groups of work (a role, a client, or a workstream), makes a child project for each group, and moves the threads, rows, and notes of the group into it. The `about.md` of each child project names the parent project, and the parent `about.md` lists the child projects. Text that leaves the parent goes into a journal entry, so no text is lost. The worker does not touch open tracks and does not message the owner.
+
+### Design decisions
+
+- **Why the size matters.** File Brain stores a markdown file over 500,000 bytes without embeddings, so search cannot find it. Below that size, gbrain embeds a markdown file again in full after each write, so a file that grows all day costs embedding tokens in proportion to its size times the number of writes. Each mail worker also reads `about.md` and `todo.md` into its context. Before this rule, the "Active threads" list grew by one long bullet for each email and never got shorter.
+- **The trigger is in code, not in a skill.** A rule in the mail skills ("review project boundaries when a project gets large") existed before, and the workers did not act on it: a mail worker files one email and never looks at the size of the whole project. The size check reads file sizes with `fs.stat`, needs no LLM, and covers every writer (mail, chat, and cron jobs).
+- **The size check runs in the proactive tick.** The proactive tick already runs each hour with fixed rules on each box with a finished setup. A new Hermes cron job would need its own install step. A check when a track is queued would cover only mail.
+- **The limit counts bytes.** Bytes need no parsing. A row count of `todo.md` would need a table parser, and in the fleet data each project with more than 25 rows also had a file over 30,000 bytes.
+- **An LLM decides the groups.** The groups depend on the meaning of the threads (which role, which client), so a split by fixed rules, for example one child project for each heading, would split the wrong way. Code decides only when a project is due for a split.
+- **A wait of 7 days.** When a split does not get the files under the limit, for example because one thread is very large, a new split task each hour would loop. The wait counts from the time that the task was queued, so the tick does not need to read the done time of the task from Kanban.
+- **Open tracks stay on the parent board.** Moving a track would need a new Kanban action and a change of the thread match. The open tracks keep working, and the one-line rule keeps their writes short.
 
 ## Projects from chat
 

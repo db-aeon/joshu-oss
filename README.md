@@ -22,7 +22,7 @@
 </div>
 
 > [!NOTE]
-> Joshu is early. The self-hosted stack runs, but expect rough edges and breaking changes. The code is provided as is, with no warranty. If you would rather not run a server, [joshu.me](https://joshu.me) hosts a box for you with a 14-day free trial.
+> Joshu is early. The self-hosted stack runs, but expect rough edges and breaking changes. The code is provided as is, with no warranty. If you would rather not run a server, [joshu.me](https://joshu.me) hosts a box for you with a free trial.
 
 ## Why Joshu
 
@@ -131,14 +131,15 @@ A box runs as one container. You need a Linux machine with Docker and 8 GB of RA
 2. Make the settings file:
 
    ```bash
-   git clone --depth 1 --branch main https://github.com/db-aeon/joshu-oss.git
    sudo mkdir -p /srv/joshu/secrets
-   sudo cp joshu-oss/deploy/.env.vps.example /srv/joshu/secrets/instance.env
+   sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+     /opt/joshu/.image/host/deploy/.env.vps.example | sudo tee /srv/joshu/secrets/instance.env >/dev/null
+   sudo chmod 600 /srv/joshu/secrets/instance.env
    sudo nano /srv/joshu/secrets/instance.env
    ```
 
-   Set `CUSTOMER_DOMAIN` to your hostname, and set `JOSHU_AROZ_USER`.
-3. Start the box. The first start, with the download of the image, takes 10 to 20 minutes.
+   Set `CUSTOMER_DOMAIN` to your hostname, set `JOSHU_AROZ_USER`, and set `JOSHU_RELEASE_VERSION` and `JOSHU_IMAGE_REF` to the version and the image that you run. The self-host guide also shows how to fill in the internal secrets.
+3. Start the box. The first start takes some minutes.
 
    ```bash
    sudo docker run -d --name joshu --restart unless-stopped \
@@ -149,7 +150,7 @@ A box runs as one container. You need a Linux machine with Docker and 8 GB of RA
      bash /opt/joshu/.image/scripts/vps-start.sh
    ```
 
-4. Open `https://mybox.example.com` in your browser, and create your account with the same username as `JOSHU_AROZ_USER`. The Welcome app opens and asks for your OpenRouter key. You can also paste a Gemini key, which turns on voice in jChat and on phone calls.
+4. Open `https://mybox.example.com` in your browser, and create your account with the same username as `JOSHU_AROZ_USER`. The box refuses any other username. The Welcome app opens and asks for your OpenRouter key. You can also paste a Gemini key, which turns on voice in jChat and on phone calls.
 
 A box that runs with Docker Compose keeps working, but Docker Compose is deprecated. The self-host guide tells how to move such a box to one container.
 

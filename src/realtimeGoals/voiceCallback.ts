@@ -18,7 +18,8 @@ import {
   nextRealtimeGoalCallbackWindow,
   realtimeGoalCallbackWindow,
 } from "./callbackWindow.js";
-import type { OwnerCallBatch } from "./outbox.js";
+import type { OwnerCallBatch } from "../ownerChannel/outbox/outbox.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import { realtimeGoalDeliveryContentKey } from "./store.js";
 import type {
   OwnerHeardEvidence,
@@ -36,6 +37,7 @@ import {
   textOwner,
   type OwnerTextResult,
 } from "./voiceLinks.js";
+import { resolveOwnerChannelChoice } from "../telephoneSettings/resolve.js";
 
 const CALLBACK_OUTCOMES = new Set<RealtimeGoalVoiceCallbackOutcome>([
   "voicemail",
@@ -128,7 +130,10 @@ async function speakableCallbackText(
   const links = extractLinks(text);
   if (links.length === 0) return text;
   const contentKey = realtimeGoalDeliveryContentKey(kind, text);
-  let sent: OwnerTextResult = { texted: goal.linksTextedKey === contentKey };
+  let sent: OwnerTextResult = {
+    texted: goal.linksTextedKey === contentKey,
+    channel: resolveOwnerChannelChoice(broker.projectRoot),
+  };
   if (!sent.texted) {
     sent = await textLinksToOwner(broker.projectRoot, links, goal.title, async () => {
       // A carrier rejected the SMS: the goal no longer says that the links were texted.
@@ -307,12 +312,20 @@ async function offerPendingItems(
   callSid: string,
 ): Promise<Array<{ id: string; kind: string; title: string; text: string }>> {
   const pending = await broker.ownerOutbox.pendingForCall(callSid);
-  const offered = (await speakableBatchText(broker, pending)).items.map((item) => ({
+  // Switch JOSHU_OWNER_PROJECTS on: the owner is on the call, so it offers the items about tasks too.
+  const taskOutbox = isOwnerProjectsEnabled() ? await import("../ownerChannel/outbox/index.js") : null;
+  const taskItems = taskOutbox ? await taskOutbox.offerTaskItemsOnCall(broker.projectRoot, callSid).catch(() => []) : [];
+  const taskIds = new Set(taskItems.map((item) => item.id));
+  const offered = (await speakableBatchText(broker, [...pending, ...taskItems])).items.map((item) => ({
     ...item,
     text: item.text.slice(0, 4_000),
   }));
-  if (offered.length > 0) {
-    await broker.ownerOutbox.markOffered(offered.map((item) => item.id), callSid);
+  const goalOffered = offered.filter((item) => !taskIds.has(item.id)).map((item) => item.id);
+  if (goalOffered.length > 0) {
+    await broker.ownerOutbox.markOffered(goalOffered, callSid);
+  }
+  if (taskOutbox) {
+    await taskOutbox.markTaskItemsOfferedOnCall(broker.projectRoot, offered.filter((item) => taskIds.has(item.id)).map((item) => item.id), callSid);
   }
   return offered;
 }
@@ -539,6 +552,12 @@ export function registerRealtimeGoalVoiceRoutes(
         return;
       }
       await broker.recordVoicePresence(callSid, event);
+      if (isOwnerProjectsEnabled()) {
+        const tasks = await import("../ownerChannel/outbox/index.js");
+        // A call that ended: offered items that the owner did not hear take the next route.
+        if (event === "ended") await tasks.endTaskItemsCall(broker.projectRoot, callSid).catch(() => undefined);
+        else tasks.ownerProjectsOutbox(broker.projectRoot).dispatcher.kick();
+      }
       res.json({ ok: true });
     },
   );
@@ -562,6 +581,17 @@ export function registerRealtimeGoalVoiceRoutes(
         return;
       }
       const heard = await broker.ownerOutbox.markHeard(itemIds, "voice", evidence, callSid);
+      if (isOwnerProjectsEnabled()) {
+        const { markTaskItemsHeardOnCall } = await import("../ownerChannel/outbox/index.js");
+        heard.push(
+          ...(await markTaskItemsHeardOnCall(
+            broker.projectRoot,
+            itemIds,
+            evidence as "transcript_coverage" | "owner_reply" | "playback_complete",
+            callSid,
+          ).catch(() => [] as string[])),
+        );
+      }
       if (heard.length > 0) {
         console.info(`[owner-outbox] heard on call=${callSid ?? "-"} items=${heard.join(",")} evidence=${evidence}`);
       }
@@ -572,7 +602,8 @@ export function registerRealtimeGoalVoiceRoutes(
   /**
    * voice-realtime hands over text a caller cannot receive by voice: links in a
    * live answer (`mode: "links"`), or a whole answer that finished after the
-   * caller hung up (`mode: "full"`). Recipient is always the owner's phone.
+   * caller hung up (`mode: "full"`). The recipient is the owner: by SMS, or by
+   * email when the channel choice of the owner is `email`.
    */
   router.post(
     "/api/realtime-goals/voice/owner-text",

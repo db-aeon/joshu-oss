@@ -4,7 +4,7 @@ description: Cal Newport time-block plan for today as a linked Excalidraw diagra
 metadata:
   hermes:
     category: executive-assistant
-    version: "1.5.2"
+    version: "1.5.3"
 ---
 
 # EA Time Block (Cal Newport)
@@ -141,7 +141,7 @@ See `references/link-targets.md`. Renderer emits `joshu://<path-from-files-root>
 ## Pitfalls & tips
 
 - **Mirror glob by date fails** — event files are UUID-named; use gather script or live list_events.
-- **FreeBusy `items` omitted by default** — Joshu queries, for each calendar account (personal, work, …), `primary` + personal Gmail + selected calendars; use **`calendars.combined.free`** for scheduling. See [`calendar-api-quirks.md`](references/calendar-api-quirks.md).
+- **FreeBusy `items` omitted by default** — Joshu queries, for each calendar account (personal, work, …), `primary` + personal Gmail + other calendars of the owner (an owner address, or a secondary calendar the owner owns). Calendars of colleagues do not count, even when the owner shows them; give them in `items` when you need them; use **`calendars.combined.free`** for scheduling. See [`calendar-api-quirks.md`](references/calendar-api-quirks.md).
 - **End-of-day awareness** — if owner local time is past ~6 PM, confirm whether they want **tomorrow's** block, not today's.
 - **Journal paths** — `Projects/*/journal_YYYY-MM-DD.md` and `Projects/_system/journal_*.md` (not repo-root journals).
 

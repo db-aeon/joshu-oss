@@ -5,15 +5,13 @@
  * anchors that no longer match (upstream changed) are reported and skipped,
  * never fatal.
  *
- * title-coercion — page titles YAML reads as non-strings crashed import with
- *   "opts.title.toLowerCase is not a function" (core/content-sanity.ts), so the
- *   file never indexed. Trigger: a bare markdown file whose first heading is a
- *   date/number/bool (journals starting "# 2026-09-30").
- *
  * inferred-type-* — frontmatter inference ends its hardcoded folder rules with a
  *   catch-all `type: note` (all of `joshu's files/` lands there), and inferred
  *   frontmatter overrides the active schema pack, so Joshu pack types
  *   (journal, inbox, …) never applied. Leave the type empty instead.
+ *
+ * gbrain 0.60 fixed the title crash itself (`coerceFrontmatterString` in
+ * core/markdown.ts), so the former title-coercion patches are gone.
  *
  * Usage: node patch-gbrain.mjs [gbrain package dir]
  */
@@ -30,33 +28,6 @@ const pkgDir =
   path.join(os.homedir(), ".bun", "install", "global", "node_modules", "gbrain");
 
 const PATCHES = [
-  {
-    marker: "joshu-patch: title-coercion",
-    file: "src/core/frontmatter-inference.ts",
-    from: [
-      "  const needsQuote = /[:\"'#\\[\\]{}|>&*!?,]/.test(fm.title);",
-      "  lines.push(`title: ${needsQuote ? JSON.stringify(fm.title) : fm.title}`);",
-    ].join("\n"),
-    to: [
-      '  // joshu-patch: title-coercion: always quote — bare "2026-09-30" / "2026" / "true" parse as non-strings.',
-      "  lines.push(`title: ${JSON.stringify(fm.title)}`);",
-    ].join("\n"),
-  },
-  {
-    marker: "joshu-patch: title-coercion",
-    file: "src/core/markdown.ts",
-    from: "  const title = (frontmatter.title as string) || inferTitle(filePath);",
-    to: [
-      "  // joshu-patch: title-coercion: YAML can hand back Date/number/bool titles; downstream expects a string.",
-      "  const rawTitle = frontmatter.title as unknown;",
-      "  const title =",
-      "    (rawTitle instanceof Date",
-      "      ? rawTitle.toISOString().slice(0, 10)",
-      "      : rawTitle != null && rawTitle !== ''",
-      "        ? String(rawTitle)",
-      "        : '') || inferTitle(filePath);",
-    ].join("\n"),
-  },
   {
     marker: "joshu-patch: inferred-type-catchall",
     file: "src/core/frontmatter-inference.ts",

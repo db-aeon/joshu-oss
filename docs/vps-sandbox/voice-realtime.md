@@ -158,7 +158,7 @@ Set `GEMINI_LIVE_MODEL=gemini-3.8-live-extended-thinking` (or `gemini-3.8-live`)
 | --- | --- | --- |
 | Tools | Blocking; silent ack + handler "One moment." + injected result | `NON_BLOCKING`; result returned as a function response the model speaks |
 | Declared PSTN tools | `think` + dictation | `think` + `start_task` + dictation |
-| Long work | Broker classifier inside `think` | Model calls `start_task` → broker `defer` (classifier still backs up `think`) |
+| Long work | Broker classifier inside `think` | Model calls `start_task` → broker `defer` (classifier still backs up `think`). With switch `JOSHU_OWNER_PROJECTS` on, `start_task` makes a task on the project board through the Joshu task API instead, and a `think` call past the voice time budget becomes a task ([voice as a scribe](../technical-reference/voice-agent-tools.md#voice-as-a-scribe)) |
 | Organic speech during a job | Dropped / cancelled | Allowed (short ack); logged as `owner-fact-before-result candidate` for eval |
 | Session limits | Not handled | `sessionResumption` + `contextWindowCompression`; reconnect on `goAway` |
 
@@ -166,7 +166,7 @@ Set `GEMINI_LIVE_MODEL=gemini-3.8-live-extended-thinking` (or `gemini-3.8-live`)
 | --- | --- | --- |
 | `GEMINI_LIVE_MODEL` | `gemini-3.1-flash-live-preview` | `gemini-3.8-live*` enables the native path |
 | `GEMINI_LIVE_PHONE_THINKING_LEVEL` | `low` (or `GEMINI_LIVE_THINKING_LEVEL`) | Extended Thinking only; `low` / `medium` / `high` |
-| `GEMINI_LIVE_THINKING_LEVEL` | model default | Browser (and phone fallback) |
+| `GEMINI_LIVE_THINKING_LEVEL` | `low` on Extended Thinking (the model refuses a setup without a level, close 1007); else the model default | Browser (and phone fallback) |
 | `GEMINI_LIVE_RESULT_SCHEDULING` | unset | `WHEN_IDLE` / `INTERRUPT` / `SILENT` on function responses — Extended Thinking rejects scheduling, so leave unset there |
 | `JOSHU_OWNER_LANGUAGE` | `English` | Reply language pinned in every voice prompt. Native-audio models ignore `languageCode` and mirror what they hear — a noisy line heard as Spanish got a Spanish reply |
 
@@ -216,7 +216,7 @@ stream start → "Unlocked." clip ∥ fresh Gemini session (owner context in the
 | Verified caller ID | Joshu inbound webhook | Opt-in (Telephone app). Skips the passphrase only when `From` is the owner mobile **and** Twilio reports `StirVerstat=TN-Validation-Passed-A`. Callbacks always ask. |
 | Unlock token | [`gate/unlockToken.ts`](../../packages/voice-realtime/src/gate/unlockToken.ts) | HMAC over CallSid, mode, method, batch, expiry (2 min), key derived from `TWILIO_AUTH_TOKEN`; single use. A media stream **without** a valid token is closed (1008) — the media secret alone never reaches a conversation. |
 | Attempts | 3 wrong entries → `locked_out` + hang-up | Silence, fillers, and unclear speech ask again without spending an attempt (max 6 rounds per call). |
-| Callbacks | voicemail greeting heard at the gate, or AMD `DetectMessageEnd` | Leaves *"Hi, it's <name>. I have an update for you, and I've sent the details by text."* and reports `voicemail`; the owner outbox texts the full results. AMD never touches a call that already got through. |
+| Callbacks | voicemail greeting heard at the gate, or AMD `DetectMessageEnd` | Leaves *"Hi, it's <name>. I have an update for you, and I've sent the details by text."* (clip `voicemail_notice_email` says "by email" for channel choice `email`) and reports `voicemail`; the owner outbox texts or emails the full results. AMD never touches a call that already got through. |
 | Clips | `GET /voice-rt/gate/clips/<key>.wav?v=<version>` | The pre-rendered lock clips as 8 kHz WAV for `<Play>`; a missing clip falls back to `<Say>` with the same words. |
 | Opener | [`opener.ts`](../../packages/voice-realtime/src/opener.ts) + Joshu `POST /api/realtime-goals/voice/opener` | Records the owner as on a call, returns the owner context and unheard results (marked offered). If the owner starts talking first, the greeting is skipped. |
 | Language | [`languageGuard.ts`](../../packages/voice-realtime/src/languageGuard.ts) | A reply in another language logs `ANTIPATTERN language-mismatch` and adds one correction per call. |
@@ -266,6 +266,8 @@ Logs: voice `owner-mobile offer eligible number=…0199` or `owner-mobile no off
 The owner can view/change the passphrase (and set a keypad PIN) in the **Telephone** desktop app ([`telephone-arozos-app.md`](../telephone-arozos-app.md)). The override in `.joshu/telephone/settings.json` is preferred over `TWILIO_THINK_PASSWORD` in env (`thinkPassword.ts` / `telephoneSettings/resolve.ts`) and applies on the next call without recreate. Env value: wrapping quotes are stripped (`"Falken's Maze"` → `Falken's Maze`).
 
 Declared PSTN tools: `think` (+ `start_task`, `end_call` natively) and dictation (`PHONE_TOOL_NAMES` in [`realtimeTools.ts`](../../packages/voice-realtime/src/realtimeTools.ts)), plus `save_owner_mobile` on a call with an [owner mobile offer](#owner-mobile-offer). `start_dictation` is STT-gated (explicit dump cue).
+
+With switch `JOSHU_OWNER_PROJECTS` on, the voice agent also has `task_channel`, and `start_task` and the realtime-goal broker of the next section work differently: `start_task` makes a task with the Joshu task API and answers within a second, the opener and each `think` call get the project block, and the box calls back for a task from a call unless the owner named another channel. See [`voice-agent-tools.md`](../technical-reference/voice-agent-tools.md#voice-as-a-scribe) and [`owner-projects.md`](../technical-reference/owner-projects.md). The section below describes the box with the switch off.
 
 ### Realtime Goal Broker (same policy as chat)
 
@@ -390,7 +392,7 @@ Full phone vs browser behavior: [voice-think-speak.md](voice-think-speak.md).
 2. Joshu injects **"One moment."** via `injectProgressMessage` (single wait line)
 3. **Progress lines** (optional, for long jobs) — response-aware scheduling after that line finishes
 4. When Hermes SSE completes → result injected → Realtime relays it (answer first; times, prices, and names kept exact — no loose summary)
-5. At the 3rd progress tick (~35 s) the caller hears one offer: *“I'll text you the answer as soon as it's ready, so feel free to hang up.”*
+5. At the 3rd progress tick (~35 s) the caller hears one offer: *“I'll text you the answer as soon as it's ready, so feel free to hang up.”* For channel choice `email` (Telephone settings `ownerChannelChoice`) the line, the wrap-up line, and the link note say "email", and Joshu emails the answer and the links.
 6. **Hang-up does not cancel the brain job.** It keeps running (max 10 min) and a Hermes answer is texted to the owner; broker intake lines are not.
 7. URLs in an answer are never spoken — Joshu texts them and the spoken reply says so ([`realtime-goals.md`](../realtime-goals.md#pstn-callbacks)).
 

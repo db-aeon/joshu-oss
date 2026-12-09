@@ -97,7 +97,7 @@ try {
   });
 
   assert.equal(
-    isLocalhostRequest({
+    await isLocalhostRequest({
       ip: "127.0.0.1",
       hostname: "127.0.0.1",
       headers: { host: "127.0.0.1:8788" },
@@ -106,7 +106,7 @@ try {
     true,
   );
   assert.equal(
-    isLocalhostRequest({
+    await isLocalhostRequest({
       ip: "203.0.113.10",
       hostname: "example.test",
       headers: { host: "example.test" },

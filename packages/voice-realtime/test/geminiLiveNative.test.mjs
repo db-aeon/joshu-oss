@@ -94,6 +94,12 @@ test("3.8 ET setup: thinking level, NON_BLOCKING tools, resumption, compression"
   assert.equal(setup.realtimeInputConfig, undefined);
 });
 
+test("3.8 ET setup without a thinking level (browser) sends low: the model refuses a setup without one", () => {
+  const h = nativeClient({});
+  const { setup } = h.sockets[0].sent[0];
+  assert.deepEqual(setup.generationConfig.thinkingConfig, { thinkingLevel: "low" });
+});
+
 test("end_call is declared only natively and only for surfaces that name it (phone)", () => {
   const names = (toolNames, nativeAsyncTools) =>
     geminiToolDefinitions([], toolNames, { nativeAsyncTools })[0].functionDeclarations.map((d) => d.name);

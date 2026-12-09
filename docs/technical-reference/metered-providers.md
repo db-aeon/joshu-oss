@@ -6,7 +6,7 @@ A metered provider is an outside service that the companion uses through an MCP 
 
 On a fleet box, the calls go through the control plane with the agent token of the box. On a self-hosted box, the owner saves their own key in Connectors: a fal.ai key for fal, and a router API key, which the owner creates in their account on joshu.me, for Data Bodega.
 
-This document covers the box side: the provider definitions, the local metered MCP relay, the Hermes configuration, the Connectors card, the skill for social posts, the Hermes media plugin `joshu-media`, and what the social sources of Research reports do when the usage wallet is empty. How the box asks Data Bodega for the social sources of Research reports is in [Research reports](research-reports.md). The billing and the channels of Data Bodega are in the private documents of the control plane.
+This document covers the box side: the provider definitions, the local metered MCP relay, the Hermes configuration, the Connectors card, the skill for social posts, the Hermes media plugin `joshu-media` with its tool `media_make`, and what the social sources of Research reports do when the usage wallet is empty. How the box asks Data Bodega for the social sources of Research reports is in [Research reports](research-reports.md). The billing and the channels of Data Bodega are in the private documents of the control plane.
 
 ## Motivation
 
@@ -23,7 +23,7 @@ These constraints shaped the design:
 
 ## Architecture
 
-![Architecture diagram: Hermes on the box calls the metered MCP relay on port 8798, and the control plane passes the call to Data Bodega, which picks treg, fal, Composio, or a direct provider key and takes the cost plus the router markup from the usage wallet. The joshu-media plugin and the social sources reach Data Bodega through the router client of the Joshu API, the gateway sync turns the router toolset and the media backend on or off, and the shared browser is the fallback.](diagrams/metered-providers.svg)
+![Architecture diagram: Hermes on the box calls the metered MCP relay on port 8798, and the control plane passes the call to Data Bodega, which picks treg, fal, Composio, or a direct provider key and takes the cost plus the router markup from the usage wallet. The joshu-media plugin, with its providers and its tool media_make, and the social sources reach Data Bodega through the router client of the Joshu API, the gateway sync turns the router toolset and the media backend on or off, and the shared browser is the fallback.](diagrams/metered-providers.svg)
 
 Source of the diagram: [`diagrams/metered-providers.json`](diagrams/metered-providers.json).
 
@@ -35,9 +35,9 @@ The parts:
 - **MCP supervisor and health** (`src/mcpSupervisor.ts`, `src/mcpDependencyHealth.ts`). For each provider in relay mode, the health check probes `/health` of the local relay, and the supervisor restarts the relay when the probe fails.
 - **Hermes configuration** (`src/meteredProviders/hermesConfig.ts`, called by the gateway sync in `src/hermesApi.ts`). For each provider, the sync writes one MCP server into `~/.hermes/config.yaml` (`fal_ai`, `joshu_router`) and adds or removes its toolset (`mcp-fal`, `mcp-joshu-router`). `src/hermesMcpAllowlist.ts` lists both server names as servers that Joshu owns. The sync also removes the MCP server `treg` and toolset `mcp-treg` of the releases before Data Bodega (`RETIRED_METERED_PROVIDERS`), because port 8798 now serves Data Bodega.
 - **Connectors** (`src/connectors/meteredProviderRoutes.ts`, `apps/connectors/src/main.tsx`). One card for each provider in section "AI providers": the on or off switch, and either the balance with a link to the usage billing page (fleet box) or the key field with a line on where to get the key (self-hosted box).
-- **Skills** (`integrations/hermes/skills/research/`). Skill `joshu-content-router` tells the companion how to use the router tools, lists the default hints (for example "Seedance for the best video"), and tells how to write a hint of the owner into the box skill `joshu-content-cache`. Skill `joshu-social-posts` has the rule for a link to one post on Instagram, Facebook, TikTok, YouTube, Threads, or LinkedIn: the provider endpoint of the route cache for the post details, the transcript, and the comments, the limit of five calls for each link, and the fallback to the shared browser.
+- **Skills** (`integrations/hermes/skills/research/`). For a picture, a video, a voiceover, or music, skill `joshu-content-router` sends the companion to the skills `joshu-media-requests` and `joshu-video-ad` ([`whiteboard-media.md`](whiteboard-media.md)). Skill `joshu-content-router` tells the companion how to use the router tools, lists the default hints (for example "Seedance for the best video"), and tells how to write a hint of the owner into the box skill `joshu-content-cache`. Skill `joshu-social-posts` has the rule for a link to one post on Instagram, Facebook, TikTok, YouTube, Threads, or LinkedIn: the provider endpoint of the route cache for the post details, the transcript, and the comments, the limit of five calls for each link, and the fallback to the shared browser.
 - **Data Bodega client** (`src/contentRouter/client.ts`). The client of the router call route and of the public catalog routes of the control plane, used by the social sources and the media route. It runs in the Joshu API, never in Hermes.
-- **Media plugin `joshu-media`** (`.hermes/plugins/joshu-media/`) and the media route (`src/contentRouter/media.ts`). The plugin is the image provider and the video provider `joshu` of the Hermes tools `image_generate` and `video_generate`.
+- **Media plugin `joshu-media`** (`.hermes/plugins/joshu-media/`) and the media route (`src/contentRouter/media.ts`). The plugin is the image provider and the video provider `joshu` of the Hermes tools `image_generate` and `video_generate`. It also has the tool `media_make`, which makes a picture, a video, or an audio file and can put the file on a whiteboard as a media card. The media cards are in [`whiteboard-media.md`](whiteboard-media.md).
 
 ## Theory of operation
 
@@ -64,7 +64,7 @@ When a toolset is off, the sync sets `enabled: false` on its MCP server and remo
 
 ### One router call on a fleet box
 
-1. The owner sends a link to an Instagram reel and asks what the video says. Skill `joshu-social-posts` tells the companion to read the route cache, and to call `mcp_joshu_router_call` with `endpoint` `scrapecreators.x.v2-instagram-media-transcript` (the entry `instagram video transcript`) and `params` `{"url": "<link>"}`.
+1. The owner sends a link to an Instagram reel and asks what the video says. Skill `joshu-social-posts` tells the companion to read the route cache, and to call `mcp__joshu_router__call` with `endpoint` `scrapecreators.x.v2-instagram-media-transcript` (the entry `instagram video transcript`) and `params` `{"url": "<link>"}`.
 2. Hermes sends the MCP call to the local metered MCP relay of Data Bodega on port 8798.
 3. The relay sends `tools/call` as JSON-RPC to `JOSHU_ROUTER_RELAY_URL`, the router path of the metered MCP relay route of the control plane, with the agent token of the box.
 4. Data Bodega checks the balance of the usage wallet against the price of the provider endpoint, calls the cheapest channel that works, and takes the cost plus the router markup from the usage wallet. The reply is the reply of the provider, without the envelope of the channel.
@@ -73,7 +73,9 @@ When a toolset is off, the sync sets `enabled: false` on its MCP server and remo
 
 ### One picture or video
 
-1. The owner asks for a picture of a red bicycle. Hermes calls its tool `image_generate`. The gateway sync set `image_gen.provider` to `joshu`, so Hermes gives the call to the image provider of plugin `joshu-media`.
+The Hermes tools `image_generate` and `video_generate` take this path. For a file that the owner asks for, the skills send the companion to the tool `media_make` (section "One file for a whiteboard"), so this path is for a skill or a call that uses no whiteboard.
+
+1. Hermes calls its tool `image_generate` for a picture of a red bicycle. The gateway sync set `image_gen.provider` to `joshu`, so Hermes gives the call to the image provider of plugin `joshu-media`.
 2. The plugin posts the prompt, the options, and the provider endpoint, when the request names one, to `POST /api/router/media` of the Joshu API on localhost.
 3. The Joshu API calls the router call route with capability `image.generate` (or `video.generate`) and provider endpoint `auto`, or the provider endpoint of a hint. A video can take up to 10 minutes.
 4. Data Bodega reaches fal.ai and returns the fal result. The Joshu API downloads the file from the link in the result, saves it on the Desktop of the owner, and returns the path.
@@ -81,11 +83,25 @@ When a toolset is off, the sync sets `enabled: false` on its MCP server and remo
 
 The tool `video_generate` of the pinned Hermes has an argument `model`, so the companion can pass the provider endpoint of a hint, for example a Seedance endpoint for "the best video". The tool `image_generate` has no such argument, so a picture uses `auto` unless `image_gen.model` is set in the Hermes configuration.
 
-The gateway sync turns the media backend on together with the toolset `mcp-joshu-router`: it adds `joshu-media` to `plugins.enabled`, sets `image_gen.provider` and `video_gen.provider` to `joshu`, and adds the toolsets `image_gen` and `video_gen`. When the router toolset is off, the sync removes the plugin and the provider `joshu`, so Hermes has no media tool that would fail on each call. A media provider that the owner chose stays.
+The gateway sync turns the media backend on together with the toolset `mcp-joshu-router`: it adds `joshu-media` to `plugins.enabled`, sets `image_gen.provider` and `video_gen.provider` to `joshu`, and adds the toolsets `image_gen`, `video_gen`, and `joshu-media`. Toolset `joshu-media` has the tool `media_make`. The sync also adds it to `platform_toolsets.api_server`, because the list of a platform replaces the global list for jChat, the phone, and text messages. When the router toolset is off, the sync removes the plugin, the toolset `joshu-media`, and the provider `joshu`, so Hermes has no media tool that would fail on each call. A media provider that the owner chose stays.
+
+### One file for a whiteboard
+
+1. The owner asks for a clip of scene 2 of a video ad. The companion calls the tool `media_make` with the kind `video`, the request text, the provider endpoint, the whiteboard, a description, the scene, and the media card of the product photo as a reference input: `inputs: {"image_url": "obj-0002"}`.
+2. The tool posts the request to `POST /api/router/media` of the Joshu API on localhost.
+3. Before the purchase, the media route checks the request. The whiteboard must exist, the storyboard must have the row, and each reference input must be a media card of kind picture on the same whiteboard. The provider endpoint must be in the catalog under a capability of the kind: `image.generate`, `image.from_image`, or a capability that starts with `image-gen.` for a picture, `video.generate` or `video.from_image` for a video, and a capability that starts with `voice-gen.` or `music-gen.` for audio. A request with `inputs` needs a provider endpoint of capability `image.from_image` or `video.from_image`, and each name of `inputs` must be an input that the catalog lists for it. Another provider endpoint would make the file without the picture and still answer with a file, and the companion would tell the owner that it used the picture. A refused request costs nothing.
+4. For each reference input, the route makes a JPEG copy of the picture with a longest side of 1536 pixels (`makeReferenceCopy`, ffmpeg) and puts the copy into the parameters of the purchase as a data URI, under the name that the request gives.
+5. The route calls Data Bodega with the options, the reference copies, and the request text. The request text goes as input `prompt`, unless the catalog lists the inputs of the provider endpoint and `prompt` is not one of them. A voice provider endpoint, for example, takes its words as `text`, and the companion passes them in the options. The route then finds the file in the reply (`findMediaInReply`). A link goes through the safe download. Data inside the reply is decoded. Audio that a browser cannot play, for example raw samples, becomes an MP3 file (`convertAudioToMp3`, ffmpeg).
+6. The route writes the file into the media folder of the whiteboard and calls the media service, which checks the file, gives it its final name, makes the thumbnail, and adds the media card. With a scene, the media card belongs to the row of that scene.
+7. The answer has the id of the media card, the path of the media file, the whiteboard link, and the cost. It never has file data.
+
+A request without a whiteboard works as in section "One picture or video": the file goes to the Desktop, and no media card is made. An audio request always needs a provider endpoint, because Data Bodega picks none for audio.
+
+How the route finds the file in a reply, in the order of the reply: a text that is a link whose path ends in an extension of the kind; an object that has a media type of the kind and a link; an object that has a media type of the kind and base64 text; a data URI of the kind. When none is there, the first link below a field whose name tells the kind is used, for example `video.url`. The three replies that were seen on a box fit the rule: fal.ai gives `images[0].url` or `video.url` with a `content_type`, and the MiniMax voice gives a link in `data.audio` whose path ends in `.mp3`. The path for data inside a reply is tested with the answer shape that the catalog describes for the Gemini voice and for music, and not yet with a real reply.
 
 ### The social sources when the usage wallet is empty
 
-Data Bodega answers HTTP 402 when the balance is lower than the price of a call. The client of Data Bodega (`src/contentRouter/client.ts`) turns HTTP 402 into a `RouterError` of kind `usage wallet empty`, and makes no retry. The source gets the state "could not be reached" with engine status `usage wallet empty`, and the other sources of the run continue. `sourceListHtml` in `src/research/template.ts` writes the list "Sources searched" of a Research report and of a report update. For such a source, the list says that the usage wallet is empty and links to the usage billing page of the control plane (`controlPlaneUsageDashboardUrl()`). On a self-hosted box without a router API key, the list says that the social sources need a router API key.
+Data Bodega answers HTTP 402 when the balance is lower than the price of a call. The client of Data Bodega (`src/contentRouter/client.ts`) turns HTTP 402 into a `RouterError` of kind `usage wallet empty`, and makes no retry. The source gets the state "could not be reached" with engine status `usage wallet empty`, and the other sources of the run continue. `sourceListHtml` in `src/research/template.ts` writes the list "Sources searched" of a Research report and of a report update, with one line for each state. Such a source is on the line "Could not be reached because the usage wallet is empty", which links to the usage billing page of the control plane (`controlPlaneUsageDashboardUrl()`). On a self-hosted box without a router API key, the social sources are on the line that says that the social sources need a router API key in Connectors.
 
 ## Design decisions
 
@@ -115,9 +131,44 @@ Alternatives: keep `treg` next to `router`. Rejected, because the companion woul
 
 Plugin `joshu-media` registers an image provider and a video provider named `joshu`. Each provider posts to `POST /api/router/media` of the Joshu API, which calls Data Bodega with capability `image.generate` or `video.generate`, waits for the result, and saves the file on the Desktop. So the Hermes tools `image_generate` and `video_generate` work on a fleet box with no fal.ai key on the box, and each picture or video takes its cost from the usage wallet. The plugin calls the Joshu API and not the control plane, so the agent token stays out of the Hermes environment.
 
-The media route downloads the file only from an `https` link to a public host, checks the address of the host and of each redirect, and stops at 25 MB for an image and 200 MB for a video, because the link comes from the reply of a provider. It accepts a provider endpoint from a hint only when the catalog of Data Bodega lists it under `image.generate` or `video.generate`, so a request cannot reach another paid endpoint.
+The media route downloads the file only from an `https` link to a public host, checks the address of the host and of each redirect, and stops at 25 MB for an image and 200 MB for a video, because the link comes from the reply of a provider. It accepts a provider endpoint only when the catalog of Data Bodega lists it under a capability of the kind of the request, so a request cannot reach another paid endpoint.
 
 Alternatives: the managed tool gateway of Hermes. Rejected, because Hermes uses it only with a Nous Portal account. The fal tools of `mcp-fal` stay for the companion, but the Hermes media tools are the ones that skills and the Hermes model know.
+
+### 2026-11-30: One call makes the file and the media card
+
+The media route takes a whiteboard, a description, and a scene, and it adds the media card before it answers. The companion has one tool for it, `media_make`.
+
+Why one call: an earlier agent of ours made the file with one tool and registered it with a second tool, and it needed a guard that sent the model back when it forgot the second tool. One call needs no guard. The route also checks the whiteboard and the storyboard row before the purchase, so a wrong request costs nothing.
+
+Why a tool of our plugin and not the router tool of the MCP server: the reply of a voice purchase can be megabytes of base64 text. That text must not enter the context of the model, and the model has no safe way to save it.
+
+Why no rule for each provider in the code that reads a reply: a new provider endpoint in the catalog must work without a release of the box. The cost is that a reply with an unusual shape gives the error "the reply has no file", and the purchase is paid.
+
+When the media card cannot be added after the purchase, the paid file stays in the media folder under the name `incoming-<random>.<extension>`, and the error names it. Action `addMedia` of jWhiteboard can then add its media card. Only a file that is not usable, for example a page of text behind a picture link, is removed.
+
+The limits are 25 MB for a picture, 25 MB for an audio file, and 200 MB for a video. An error names the limit.
+
+Alternatives:
+
+- A change of the Hermes tools `image_generate` and `video_generate`. Rejected, because their arguments are fixed in the pinned Hermes, and Hermes has no tool for audio that fits music.
+- The Hermes hook for text to speech. Rejected, because it covers a voice and no music, and it has no argument for a whiteboard.
+
+### 2026-11-30: A reference input is a media card, sent as a small copy
+
+`inputs` maps the name of an input of the provider endpoint to one media card id or a list of ids. The route accepts at most four ids, only media cards of kind picture, and only media cards of the whiteboard of the request. A value that is not a media card id, for example a file path or a link, is refused.
+
+Why ids and no paths: a request can then send only a file that the owner or the companion put on that whiteboard. No other file of the Owner Desktop can leave the box through this route.
+
+Why a small copy: a call of the control plane has a size limit of a few megabytes, and a photo from a phone is larger. A copy with a longest side of 1536 pixels is under one megabyte. A test purchase on a box showed that fal.ai accepts a picture as a data URI for a video from a picture.
+
+Why a request with `inputs` needs a provider endpoint: the name of an input, for example `image_url`, comes from the provider endpoint, so `auto` cannot know it.
+
+Alternative: a route of the control plane that uploads a reference file to the provider and returns a link. Not chosen, because it needs a change in a second repository. It is the fallback when a provider endpoint refuses a data URI.
+
+### 2026-11-30: A reference picture is marked on its media card
+
+A request for a picture can have `role: "reference"`. The media card then has the role reference picture. The companion reads the step of a video ad from the whiteboard, and the reference pictures are one of the steps, so the mark must be on the whiteboard and not in the memory of a session.
 
 ### 2026-10-31: The rule for social post links is a factory skill
 
@@ -156,7 +207,7 @@ Alternatives: leave HTTP 402 as a plain error. Rejected, because the owner then 
 | Connectors card | `apps/connectors/src/main.tsx` |
 | Skills | `integrations/hermes/skills/research/joshu-content-router/SKILL.md`, `integrations/hermes/skills/research/joshu-social-posts/SKILL.md` |
 | Data Bodega client and HTTP 402 | `src/contentRouter/client.ts`, `src/research/template.ts` (`sourceListHtml`) |
-| Media plugin and media route | `.hermes/plugins/joshu-media/`, `src/contentRouter/media.ts` (`POST /api/router/media`), `syncMediaBackend` in `src/meteredProviders/hermesConfig.ts` |
+| Media plugin and media route | `.hermes/plugins/joshu-media/` (`providers.py`, and `tools.py` for `media_make`), `src/contentRouter/media.ts` (`POST /api/router/media`, `findMediaInReply`), `makeReferenceCopy` and `convertAudioToMp3` in `src/excalidraw/mediaTools.ts`, `syncMediaBackend` in `src/meteredProviders/hermesConfig.ts` |
 | Tests | `npm run test:metered-providers-config`, `npm run test:content-router`, `npm run test:joshu-media`, `npm run test:research-social` |
 
 Settings of a fleet box, which the control plane writes:

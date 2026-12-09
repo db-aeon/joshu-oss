@@ -1,0 +1,137 @@
+/*
+ * jChat in the box UI design language (change jchat-box-ui). The order of the imports is the one that
+ * docs/design/box-ui/README.md gives: Tailwind 4, the tokens, then the theme. Every color, size, radius, shadow,
+ * and duration comes from a --ui- token, so this file and the components set no value of their own.
+ */
+@import "tailwindcss" source("../");
+@import "@joshu/design-system/box-ui/tokens.css";
+@import "@joshu/design-system/box-ui/theme.css";
+
+/* Inter and JetBrains Mono, served from the box (SIL Open Font License). */
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+/* Streamdown renders markdown with Tailwind classes, so Tailwind must see them. */
+@source "../../../node_modules/streamdown/dist";
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--ui-border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    overflow: hidden;
+    background: var(--ui-canvas);
+    color: var(--ui-ink);
+    font-family: var(--ui-font-sans);
+    font-size: var(--ui-text-base);
+    font-weight: var(--ui-weight-regular);
+    line-height: var(--ui-leading-ui);
+    letter-spacing: var(--ui-tracking-ui);
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* One focus ring for every control, in the accent color. */
+  :focus-visible {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--ui-accent-tint);
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--ui-font-mono);
+  }
+}
+
+/*
+ * The answer of the companion: prose text, and markdown from Streamdown on the tokens. These rules are outside
+ * the Tailwind layers on purpose, so that they win over the Tailwind classes that Streamdown puts on each element.
+ */
+.jc-md {
+  --sd-duration: var(--ui-duration-medium);
+  --sd-easing: var(--ui-ease-out);
+  font-size: var(--ui-text-prose);
+  line-height: var(--ui-leading-prose);
+  overflow-wrap: anywhere;
+}
+
+.jc-md > :first-child {
+  margin-top: 0;
+}
+
+.jc-md > :last-child {
+  margin-bottom: 0;
+}
+
+.jc-md p {
+  margin: 0.5em 0;
+}
+
+.jc-md [data-streamdown="heading-1"],
+.jc-md [data-streamdown="heading-2"] {
+  margin: 1em 0 0.35em;
+  font-size: var(--ui-text-lg);
+  line-height: var(--ui-leading-tight);
+}
+
+.jc-md [data-streamdown="heading-3"],
+.jc-md [data-streamdown="heading-4"],
+.jc-md [data-streamdown="heading-5"],
+.jc-md [data-streamdown="heading-6"] {
+  margin: 0.9em 0 0.3em;
+  font-size: var(--ui-text-prose);
+}
+
+.jc-md [data-streamdown="link"] {
+  color: var(--ui-accent);
+  font-weight: var(--ui-weight-regular);
+  text-underline-offset: 2px;
+}
+
+.jc-md [data-streamdown="inline-code"] {
+  border-radius: var(--ui-radius-xs);
+  background: var(--ui-sunken);
+  font-size: 0.86em;
+}
+
+.jc-md [data-streamdown="code-block"] {
+  border-radius: var(--ui-radius-lg);
+  border-color: var(--ui-hairline);
+  background: var(--ui-sunken);
+}
+
+.jc-md [data-streamdown="code-block-body"] {
+  font-size: var(--ui-text-sm);
+}
+
+.jc-md [data-streamdown="table-wrapper"] {
+  border-radius: var(--ui-radius-md);
+}
+
+.jc-md [data-streamdown="table"] {
+  font-size: var(--ui-text-md);
+}
+
+.jc-md [data-streamdown="blockquote"] {
+  font-style: normal;
+}
+
+/* In the side panel, long code uses the full height of the panel. */
+.jc-panel-body [data-streamdown="code-block-body"] {
+  max-height: none !important;
+}

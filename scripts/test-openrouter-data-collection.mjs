@@ -105,195 +105,46 @@ assert.equal(syncJoshuOpenRouterDataPolicy(ownerIgnoreConfig), true);
 assert.deepEqual(ownerIgnoreConfig.provider_routing.ignore, ["novita", "relace"], "owner ignore list stays");
 assert.equal(syncJoshuOpenRouterDataPolicy(ownerIgnoreConfig), false, "second sync changes nothing");
 
-// --- 3. Python patches ------------------------------------------------------------------------
+// Auxiliary tasks: Hermes does not send provider_routing on them, so each task gets the same
+// provider preferences in auxiliary.<task>.extra_body.provider (change hermes-v0234-upgrade).
+const { HERMES_AUXILIARY_TASKS } = await import(path.join(root, "src/joshuOpenRouterDefaults.ts"));
+assert.ok(HERMES_AUXILIARY_TASKS.includes("compression") && HERMES_AUXILIARY_TASKS.includes("vision"));
+assert.ok(!HERMES_AUXILIARY_TASKS.includes("review"), "review runs a subagent, which follows provider_routing");
+for (const task of HERMES_AUXILIARY_TASKS) {
+  assert.deepEqual(
+    emptyConfig.auxiliary[task],
+    { extra_body: { provider: { data_collection: "deny", ignore: ["relace"] } } },
+    `auxiliary task ${task} uses no-training routing`,
+  );
+}
+const auxConfig = {
+  auxiliary: { compression: { timeout: 120, extra_body: { provider: { order: ["google"] }, plugins: [{ id: "x" }] } } },
+};
+assert.equal(syncJoshuOpenRouterDataPolicy(auxConfig), true);
+assert.deepEqual(auxConfig.auxiliary.compression, {
+  timeout: 120,
+  extra_body: { provider: { order: ["google"], data_collection: "deny", ignore: ["relace"] }, plugins: [{ id: "x" }] },
+}, "the other settings of an auxiliary task stay");
+assert.equal(syncJoshuOpenRouterDataPolicy(auxConfig), false, "second sync changes nothing");
+
+// Hindsight rerank: a rerank request carries no provider preferences, so the guardrail of the
+// OpenRouter workspace keeps it off providers that train on prompts, and start-hindsight.sh
+// keeps the OpenRouter reranker (change hermes-v0234-upgrade; test:hindsight-openrouter-rerank
+// runs the script).
+assert.doesNotMatch(
+  fs.readFileSync(path.join(root, "scripts/start-hindsight.sh"), "utf8"),
+  /export HINDSIGHT_API_RERANKER_PROVIDER=/,
+  "start-hindsight.sh keeps the reranker that the box sets",
+);
+
+
+// --- 4. start-hindsight.sh --------------------------------------------------------------------
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed:\n${r.stdout}\n${r.stderr}`);
   return r.stdout;
 }
-
-function write(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-}
-
-function pyCompile(...files) {
-  run("python3", ["-m", "py_compile", ...files]);
-}
-
-// Hermes: anchors from Hermes v0.20.0 (HERMES_AGENT_REF in deploy/Dockerfile).
-const hermesDir = path.join(tmp, "hermes");
-const profileFile = path.join(hermesDir, "plugins/model-providers/openrouter/__init__.py");
-const transportFile = path.join(hermesDir, "agent/transports/chat_completions.py");
-const auxiliaryFile = path.join(hermesDir, "agent/auxiliary_client.py");
-write(path.join(hermesDir, "agent/__init__.py"), "");
-write(
-  path.join(hermesDir, "hermes_cli/__init__.py"),
-  "",
-);
-write(
-  path.join(hermesDir, "hermes_cli/config.py"),
-  `import json, os
-def read_raw_config_readonly():
-    mode = os.environ.get("FIXTURE_CONFIG", "deny")
-    if mode == "raise":
-        raise RuntimeError("config unreadable")
-    if mode == "none":
-        return {}
-    return {"provider_routing": {"data_collection": mode, "ignore": ["relace"]}}
-`,
-);
-write(
-  profileFile,
-  `class OpenRouterProfile:
-    def build_extra_body(self, *, session_id=None, **context):
-        body = {}
-        prefs = context.get("provider_preferences")
-        if prefs:
-            body["provider"] = prefs
-        return body
-`,
-);
-write(
-  transportFile,
-  `def build(params):
-        extra_body = {}
-        is_openrouter = params.get("is_openrouter", False)
-        provider_prefs = params.get("provider_preferences")
-        if provider_prefs and is_openrouter:
-            extra_body["provider"] = provider_prefs
-        return extra_body
-`,
-);
-write(
-  auxiliaryFile,
-  `def build(profile, model, effective_base, reasoning_config, extra_body):
-        if True:
-            profile_body = profile.build_extra_body(
-                model=model,
-                base_url=effective_base,
-                reasoning_config=reasoning_config,
-            ) or {}
-        merged = dict(extra_body or {})
-        merged.update(profile_body)
-        return merged
-`,
-);
-const hermesPatch = path.join(root, "scripts/patch-hermes-openrouter-data-collection.py");
-run("python3", [hermesPatch], { env: { ...process.env, HERMES_DIR: hermesDir } });
-const afterFirst = [profileFile, transportFile, auxiliaryFile].map((f) => fs.readFileSync(f, "utf8"));
-const second = run("python3", [hermesPatch], { env: { ...process.env, HERMES_DIR: hermesDir } });
-assert.match(second, /already patched/, "Hermes patch is idempotent");
-assert.deepEqual(
-  [profileFile, transportFile, auxiliaryFile].map((f) => fs.readFileSync(f, "utf8")),
-  afterFirst,
-  "second Hermes patch run changes nothing",
-);
-pyCompile(profileFile, transportFile, auxiliaryFile, path.join(hermesDir, "agent/joshu_openrouter_privacy.py"));
-
-function hermesProbe(mode) {
-  const code = `
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("orp", ${JSON.stringify(profileFile)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-spec2 = importlib.util.spec_from_file_location("cc", ${JSON.stringify(transportFile)})
-t = importlib.util.module_from_spec(spec2); spec2.loader.exec_module(t)
-spec3 = importlib.util.spec_from_file_location("aux", ${JSON.stringify(auxiliaryFile)})
-a = importlib.util.module_from_spec(spec3); spec3.loader.exec_module(a)
-p = m.OpenRouterProfile()
-print(json.dumps({
-  "aux_task": p.build_extra_body().get("provider"),
-  "main_prefs": p.build_extra_body(provider_preferences={"only": ["together"]}).get("provider"),
-  "explicit": p.build_extra_body(provider_preferences={"data_collection": "allow"}).get("provider"),
-  "ignore_merge": p.build_extra_body(provider_preferences={"ignore": ["novita", "Relace"]}).get("provider").get("ignore"),
-  "transport": t.build({"is_openrouter": True}).get("provider"),
-  "transport_other": t.build({"is_openrouter": False}).get("provider"),
-  "aux_extra_body": a.build(p, "m", "", None, {"provider": {"order": ["google"]}}).get("provider"),
-}))
-`;
-  return JSON.parse(run("python3", ["-c", code], { cwd: hermesDir, env: { ...process.env, FIXTURE_CONFIG: mode, PYTHONPATH: hermesDir } }));
-}
-const deny = hermesProbe("deny");
-const DENY = { data_collection: "deny", ignore: ["relace"] };
-assert.deepEqual(deny.aux_task, DENY, "auxiliary task gets deny and the ignore list from config");
-assert.deepEqual(deny.main_prefs, { only: ["together"], ...DENY }, "main prefs keep only");
-assert.deepEqual(
-  deny.explicit,
-  { data_collection: "allow", ignore: ["relace"] },
-  "a data_collection value in the request prefs wins; the ignore list is still added",
-);
-assert.deepEqual(deny.ignore_merge, ["novita", "Relace"], "request ignore list stays, no slug twice");
-assert.deepEqual(deny.transport, DENY, "transport fallback path gets deny");
-assert.equal(deny.transport_other, null, "non-OpenRouter transport gets no provider field");
-assert.deepEqual(deny.aux_extra_body, { order: ["google"], ...DENY }, "aux extra_body order stays");
-assert.deepEqual(hermesProbe("raise").aux_task, DENY, "unreadable config fails closed");
-assert.equal(hermesProbe("none").aux_task, null, "no config value adds nothing");
-
-// The fallback list of the Hermes patch is the same as the list of src/joshuOpenRouterDefaults.ts.
-const moduleText = fs.readFileSync(path.join(hermesDir, "agent/joshu_openrouter_privacy.py"), "utf8");
-assert.match(
-  moduleText,
-  new RegExp(`DEFAULT_IGNORED_PROVIDERS: List\\[str\\] = \\[${JOSHU_OPENROUTER_IGNORED_PROVIDERS.map((s) => `'${s}'`).join(", ")}\\]`),
-  "Hermes patch fallback list matches JOSHU_OPENROUTER_IGNORED_PROVIDERS",
-);
-
-const hermesMissing = path.join(tmp, "hermes-missing");
-write(path.join(hermesMissing, "plugins/model-providers/openrouter/__init__.py"), "class X:\n    pass\n");
-write(path.join(hermesMissing, "agent/transports/chat_completions.py"), "\n");
-write(path.join(hermesMissing, "agent/auxiliary_client.py"), "\n");
-const missingRun = spawnSync("python3", [hermesPatch], {
-  encoding: "utf8",
-  env: { ...process.env, HERMES_DIR: hermesMissing },
-});
-assert.notEqual(missingRun.status, 0, "Hermes patch fails when an anchor is missing");
-
-// Hindsight rerank: anchor from hindsight-api-slim 0.7.2 engine/cross_encoder.py.
-const crossEncoder = path.join(tmp, "hindsight/cross_encoder.py");
-write(
-  crossEncoder,
-  `class _CohereCompatibleRerankClient:
-    def __init__(self, rerank_url, client):
-        self.rerank_url = rerank_url
-        self.include_top_n = True
-        self._async_client = client
-
-    async def predict(self, texts):
-        for _ in [0]:
-            body = {"model": "cohere/rerank-v3.5", "documents": texts}
-            if self.include_top_n:
-                body["top_n"] = len(texts)
-
-            response = await self._async_client.post(self.rerank_url, json=body)
-        return response
-`,
-);
-const rerankPatch = path.join(root, "scripts/patch-hindsight-openrouter-rerank.py");
-run("python3", [rerankPatch, crossEncoder]);
-assert.match(run("python3", [rerankPatch, crossEncoder]), /already patched/, "rerank patch is idempotent");
-pyCompile(crossEncoder);
-const rerankBodies = JSON.parse(
-  run("python3", [
-    "-c",
-    `
-import asyncio, importlib.util, json
-spec = importlib.util.spec_from_file_location("ce", ${JSON.stringify(crossEncoder)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-class C:
-    async def post(self, url, json):
-        return json
-out = {}
-for url in ("https://openrouter.ai/api/v1/rerank", "https://api.cohere.example/v2/rerank"):
-    out[url] = asyncio.run(m._CohereCompatibleRerankClient(url, C()).predict(["a"])).get("provider")
-print(json.dumps(out))
-`,
-  ]),
-);
-assert.deepEqual(rerankBodies["https://openrouter.ai/api/v1/rerank"], { data_collection: "deny" });
-assert.equal(rerankBodies["https://api.cohere.example/v2/rerank"], null, "other rerank hosts get no provider field");
-
-
-// --- 4. start-hindsight.sh --------------------------------------------------------------------
 
 const startHindsight = fs.readFileSync(path.join(root, "scripts/start-hindsight.sh"), "utf8");
 const block = startHindsight.match(/^# No-training routing[\s\S]*?^fi$/m)?.[0];

@@ -3,8 +3,10 @@
 # Agent-created skills in ~/.hermes/skills/ are never auto-disabled (Hermes learning loop).
 # Optional extras: JOSHU_HERMES_SKILLS_ENABLED=name1,name2
 # Regenerate after Hermes pin bump: npm run hermes:sync-skills-policy
-# Bundled discovered: 190 | Enabled: 14 | Computed disabled: 177
+# Bundled discovered: 210 | Enabled: 33 | Computed disabled: 181
 enabled:
+  - diagram-design
+  - docx
   - ea-mail-ingress
   - ea-mail-track
   - ea-morning-review
@@ -12,6 +14,7 @@ enabled:
   - ea-owner-reply
   - ea-playbook
   - ea-project-kanban
+  - ea-project-split
   - ea-scheduling
   - ea-shutdown
   - ea-time-block
@@ -23,9 +26,19 @@ enabled:
   - joshu-content-router
   - joshu-mail
   - joshu-manual
+  - joshu-media-requests
   - joshu-proactive
   - joshu-social-posts
+  - joshu-video-ad
   - mcporter
+  - microsoft-office
+  - powerpoint
   - realtime-goal
   - research-report
   - team-standup
+  - technical-writing
+  - xlsx
+# Locked: Joshu runs `hermes curator lock` for each, so the companion cannot change the box skill.
+locked:
+  - joshu-browser-handoff
+  - technical-writing

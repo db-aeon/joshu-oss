@@ -24,6 +24,8 @@ PUBLIC_AROZ_PORT="${PUBLIC_AROZ_PORT:-8787}"
 IMAGE_SCRIPTS="${JOSHU_IMAGE_SCRIPTS:-${APP_DIR}/.image/scripts}"
 HOTFIX_SCRIPTS="${JOSHU_HOTFIX_SCRIPTS:-${APP_DIR}/hotfix/scripts}"
 JOSHU_SCRIPTS_ROOT="${JOSHU_SCRIPTS_ROOT:-/run/joshu-boot-scripts}"
+# The Hermes pin of the image, before instance.env can replace it (scripts/lib/image-hermes-pin.sh).
+IMAGE_HERMES_AGENT_REF="${HERMES_AGENT_REF:-}"
 
 # Single-container mode (change single-container-mode): JOSHU_DATA_ROOT is the persistent
 # disk of a host with no Docker. Owner data and /etc/joshu become links to folders on it
@@ -162,10 +164,33 @@ if [[ -n "${JOSHU_SINGLE_CONTAINER}" && -f /etc/joshu/instance.env ]]; then
     || echo "[vps-start] WARN: could not drop the control plane model lines from instance.env" >&2
 fi
 
+# Office editor (change office-editor): the office editor secret must be in instance.env before
+# the file is loaded, so that the Joshu API and the office editor get the same secret.
+if [[ "${JOSHU_SINGLE_CONTAINER}" == "1" ]]; then
+  # shellcheck source=/dev/null
+  source "${IMAGE_SCRIPTS}/lib/office-editor.sh"
+  if [[ -x "${OFFICE_EDITOR_DS_DIR}/server/DocService/docservice" ]]; then
+    office_editor_ensure_secret /etc/joshu/instance.env \
+      || echo "[vps-start] WARN: could not make the office editor secret" >&2
+  fi
+fi
+
+# The Hermes .env is in the persistent Hermes volume, and the line below loads it into the
+# environment of the whole box. An old operator script wrote JOSHU_HERMES_MODEL into it, and a
+# release update cleans only instance.env. So drop a control plane model from the Hermes .env at
+# each start, in each mode (change box-update-fixes). Another value is a deliberate override.
+if [[ -f "${HERMES_HOME}/.env" ]]; then
+  node "${IMAGE_SCRIPTS}/drop-control-plane-models.mjs" --file "${HERMES_HOME}/.env" \
+    || echo "[vps-start] WARN: could not drop the control plane model lines from ${HERMES_HOME}/.env" >&2
+fi
+
 # instance.env (provisioned secrets) must override stale keys in the persistent Hermes volume.
 load_env_file "${HERMES_HOME}/.env"
 unset_safety_messaging_env
 load_env_file "/etc/joshu/instance.env"
+# shellcheck source=/dev/null
+source "${IMAGE_SCRIPTS}/lib/image-hermes-pin.sh"
+use_image_hermes_pin "${IMAGE_HERMES_AGENT_REF}" "${JOSHU_SINGLE_CONTAINER:+/etc/joshu/instance.env}"
 
 # Relay mode: instance.env omits Langfuse pk/sk, but sourcing ~/.hermes/.env first would
 # leave stale secrets exported. Unset so sync + Node never re-seed them onto the box.
@@ -231,6 +256,10 @@ if [[ "${JOSHU_SINGLE_CONTAINER}" == "1" ]]; then
   run_supervised caddy single_container_caddy
   if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
     run_supervised cloudflared single_container_tunnel
+  fi
+  if office_editor_enabled && [[ -n "${JOSHU_OFFICE_JWT_SECRET:-}" ]]; then
+    export JOSHU_OFFICE_JWT_SECRET
+    run_supervised office office_editor_run
   fi
   echo "[vps-start] single-container mode: Caddy on :8080${CLOUDFLARE_TUNNEL_TOKEN:+, Cloudflare Tunnel}"
 fi
@@ -395,7 +424,12 @@ EOF
       grep -v -E "^($(IFS='|'; echo "${strip[*]}"))=" "${dotenv}" 2>/dev/null || true
       printf '%s\n' "${written[@]}"
     } >"${tmp}"
-    cat "${tmp}" >"${dotenv}"
+    # Keep one line for each key, the last one: `source` and Hermes read the last line. Images
+    # before 0.1.60 added the Telegram and Langfuse lines again at each start, and a key that this
+    # function does not write (one box: 218 copies of TELEGRAM_BOT_TOKEN) keeps its copies otherwise.
+    awk -F= -v key_re='^[A-Za-z_][A-Za-z0-9_]*=' \
+      'NR == FNR { if ($0 ~ key_re) last[$1] = FNR; next } $0 !~ key_re || last[$1] == FNR' \
+      "${tmp}" "${tmp}" >"${dotenv}"
     rm -f "${tmp}"
     chmod 600 "${dotenv}" 2>/dev/null || true
     echo "[vps-start] synced Hermes keys into ${dotenv}"
@@ -409,11 +443,13 @@ EOF
   # finds only the user plugins. Copy every Joshu plugin of the image into $HERMES_HOME/plugins at
   # each boot, so workers get the tools of this release (for example the research tools for a
   # request by text message). A project plugin overrides a user plugin with the same name, so the
-  # gateway is not changed. The copy also comes before `plugins enable`, which fails with "not
-  # installed or bundled" for a plugin that is not there.
+  # gateway is not changed.
+  # The image also carries the Hindsight plugin and the Langfuse plugin in /opt/hermes-plugins
+  # (change hermes-v0234-upgrade): Hermes installs no plugin from the network at start
+  # (security.allow_lazy_installs: false).
   local plugin_src plugin_name
   mkdir -p "${HERMES_HOME}/plugins"
-  for plugin_src in "${APP_DIR}"/.hermes/plugins/*/; do
+  for plugin_src in "${APP_DIR}"/.hermes/plugins/*/ /opt/hermes-plugins/*/; do
     [[ -f "${plugin_src}plugin.yaml" ]] || continue
     plugin_name="$(basename "${plugin_src}")"
     rm -rf "${HERMES_HOME}/plugins/${plugin_name}"
@@ -421,45 +457,11 @@ EOF
     echo "[vps-start] installed Hermes plugin ${plugin_name} → ${HERMES_HOME}/plugins/${plugin_name}"
   done
 
-  # Enable Langfuse (and other) plugins before gateway start — gateway only reads plugins.enabled at boot.
-  if [[ -n "${JOSHU_HERMES_PLUGIN_NAMES:-}" && -x "${HERMES_BIN:-}" ]]; then
-    local p
-    IFS=',' read -ra _joshu_plugins <<< "${JOSHU_HERMES_PLUGIN_NAMES}"
-    for p in "${_joshu_plugins[@]}"; do
-      p="${p// /}"
-      [[ -n "${p}" ]] || continue
-      # Relay mode must not keep stock observability/langfuse (no keys on box).
-      if [[ "${p}" == "joshu-langfuse-relay" ]]; then
-        "${HERMES_BIN}" plugins disable observability/langfuse 2>/dev/null || true
-      fi
-      if "${HERMES_BIN}" plugins enable "${p}" 2>/dev/null; then
-        echo "[vps-start] Hermes plugin enabled: ${p}"
-      else
-        echo "[vps-start] WARN: Hermes plugin enable failed: ${p}" >&2
-      fi
-    done
-  fi
-
-  # You.com web_search / web_extract backend (plugin joshu-web-you, change you-web-provider). The
-  # plugin was copied into $HERMES_HOME/plugins above. It holds no key: it calls the Joshu API,
-  # which reaches You.com in relay mode or with the own key of a self-hosted box. The Joshu API
-  # sets web.backend to "you".
-  if [[ "${JOSHU_YOU_MODE:-}" != "off" && ( "${JOSHU_YOU_MODE:-}" == "relay" || -n "${YDC_API_KEY:-}" ) && -x "${HERMES_BIN:-}" ]]; then
-    if "${HERMES_BIN}" plugins enable joshu-web-you 2>/dev/null; then
-      echo "[vps-start] Hermes plugin enabled: joshu-web-you (You.com access present)"
-    else
-      echo "[vps-start] WARN: Hermes joshu-web-you plugin enable failed" >&2
-    fi
-  fi
-
-  # Exa web_search / web_extract backend (plugins/web/exa — manifest name web-exa).
-  if [[ -n "${EXA_API_KEY:-}" && -x "${HERMES_BIN:-}" ]]; then
-    if "${HERMES_BIN}" plugins enable web-exa 2>/dev/null; then
-      echo "[vps-start] Hermes plugin enabled: web-exa (EXA_API_KEY present)"
-    else
-      echo "[vps-start] WARN: Hermes web-exa plugin enable failed" >&2
-    fi
-  fi
+  # The Joshu API enables the plugins in config.yaml before it starts the gateway
+  # (ensureJoshuHermesConfig: JOSHU_HERMES_PLUGIN_NAMES, the Joshu plugins, joshu-web-you, and
+  # web-exa). Box start does not run `hermes plugins enable`: at Hermes v0.23 the command goes
+  # through the package manager of Hermes, which builds a new Hermes environment from the network
+  # in $HERMES_HOME (change hermes-v0234-upgrade, design.md decision 3).
 }
 
 # Gateway reads ~/.hermes/.env at process start; restart if already running with stale env.
@@ -486,12 +488,6 @@ sync_companion_identity() {
   fi
 }
 
-apply_hermes_langfuse_patches() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-langfuse-patches.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" || echo "[vps-start] WARN: Langfuse Hermes patches failed" >&2
-}
-
 apply_hermes_kanban_ws_patch() {
   if [[ "${JOSHU_HERMES_DASHBOARD_DIRECT:-true}" =~ ^(1|true|yes)$ ]]; then
     return 0
@@ -499,125 +495,6 @@ apply_hermes_kanban_ws_patch() {
   local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-kanban-ws-base-path-patch.sh"
   [[ -f "${script}" ]] || return 0
   HERMES_DIR="${HERMES_DIR}" bash "${script}" || echo "[vps-start] WARN: Kanban WebSocket base-path patch failed" >&2
-}
-
-apply_hermes_content_filter_patch() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-content-filter-patch.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" || echo "[vps-start] WARN: content filter patch failed" >&2
-}
-
-# head -c sample + errors=replace → trailing U+FFFD was false-binary on UTF-8 .md.
-apply_hermes_read_file_utf8_patch() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-read-file-utf8-patch.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" || echo "[vps-start] WARN: read_file UTF-8 patch failed" >&2
-}
-
-# DeepSeek DSML markup scrub + end-of-stream 32-char hold-back flush.
-apply_hermes_dsml_stream_scrub() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-dsml-stream-scrub.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" || echo "[vps-start] WARN: DSML stream scrub patch failed" >&2
-}
-
-# No-training routing for OpenRouter auxiliary tasks (openspec model-provider-privacy).
-apply_hermes_openrouter_data_collection() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-openrouter-data-collection.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: OpenRouter data_collection patch failed" >&2
-}
-
-# EA scheduling/mail: one card → one worker. Skip auto_decompose + keep block_loop off triage.
-apply_hermes_ea_kanban_no_autodecompose() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-ea-kanban-no-autodecompose.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: EA kanban no-autodecompose patch failed" >&2
-}
-
-# Kanban worker self-exit after complete/block + orphan reap (Finn zombie #61923).
-apply_hermes_kanban_worker_terminate_on_complete() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-kanban-worker-terminate-on-complete.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: kanban worker terminate-on-complete patch failed" >&2
-}
-
-# Keepalive frames must not refresh stale-stream timer (Slack hang 2026-08-24).
-apply_hermes_stale_stream_keepalive() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-stale-stream-keepalive.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: stale-stream keepalive patch failed" >&2
-}
-
-# Kanban worker prompt must not leak into owner api_server sessions when kanban tools are pinned.
-apply_hermes_kanban_guidance_gate() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-kanban-guidance-gate.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: kanban guidance gate patch failed" >&2
-}
-
-# Joshu twilioSmsGateway owns SMS ingress — not Hermes' native SMS platform.
-apply_hermes_joshu_disable_native_sms_platform() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-joshu-disable-native-sms-platform.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: disable native SMS platform patch failed" >&2
-}
-
-# Pairing reply tells the owner to enter the code in the Safety app (slack-connect).
-apply_hermes_pairing_reply() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-pairing-reply.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: pairing reply patch failed" >&2
-}
-
-# No Always choice and no permanent approvals in Hermes approval prompts (change companion-runtime-guard).
-apply_hermes_approval_no_permanent() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-approval-no-permanent.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: approval no-permanent patch failed" >&2
-}
-
-# The owner can address the companion by name in a Slack group DM (issue #170).
-apply_hermes_slack_group_dm() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-slack-group-dm.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: Slack group DM patch failed" >&2
-}
-
-# Block Hermes terminal and execute_code from reading secrets and changing runtime files
-# (jterm zero-shared-keys, change companion-runtime-guard).
-# Bind-mounted from host until baked into the next sandbox image.
-apply_hermes_terminal_secrets_guard() {
-  local script="${JOSHU_SCRIPTS_ROOT}/patch-hermes-terminal-secrets-guard.mjs"
-  local terminal_tool="${HERMES_DIR}/tools/terminal_tool.py"
-  [[ -f "${script}" && -f "${terminal_tool}" ]] || return 0
-  node "${script}" "${terminal_tool}" \
-    || echo "[vps-start] WARN: Hermes terminal secrets-guard patch failed" >&2
-}
-
-apply_hermes_browser_cdp_guards() {
-  local script="${JOSHU_SCRIPTS_ROOT}/patch-hermes-browser-cdp-guards.mjs"
-  local browser_tool="${HERMES_DIR}/tools/browser_tool.py"
-  [[ -f "${script}" && -f "${browser_tool}" ]] || return 0
-  node "${script}" "${browser_tool}" \
-    || echo "[vps-start] WARN: Hermes CDP browser guard patch failed" >&2
-}
-
-# Background review may patch seeded factory skills without curator adopt.
-apply_hermes_factory_skill_background_writes() {
-  local script="${JOSHU_SCRIPTS_ROOT}/apply-hermes-factory-skill-background-writes.sh"
-  [[ -f "${script}" ]] || return 0
-  HERMES_DIR="${HERMES_DIR}" bash "${script}" \
-    || echo "[vps-start] WARN: factory skill background-write patch failed" >&2
 }
 
 bootstrap_hermes_learning_skills() {
@@ -646,8 +523,26 @@ clear_stale_kanban_block_kinds() {
 # Delete old Kanban and cron sessions from the Hermes session history (change
 # hermes-session-prune). The call is here because the Hermes gateway is not running yet,
 # so no other process writes state.db. The start waits for the script, so the time limit
-# must stay well under the time that an update waits for a healthy box (600 seconds).
+# must stay well under the time that an update waits for a healthy box (1500 seconds).
 # A failure or a timeout does not stop the start.
+# Hermes upgrade backup (spec hermes-pin, change hermes-v0234-upgrade): before the first start on a
+# new Hermes pin, save the Hermes files and the Hindsight database, and restore them on a rollback.
+# A failed step leaves a marker file; the Joshu API then does not start the Hermes gateway, and
+# the health report names the failure.
+hermes_upgrade_backup() {
+  local phase="$1" state="${JOSHU_STATE_DIR:-${APP_DIR}/.joshu}"
+  local marker="${state}/hermes-upgrade-backup-failed"
+  mkdir -p "${state}"
+  if JOSHU_STATE_DIR="${state}" HERMES_HOME="${HERMES_HOME}" HERMES_AGENT_REF="${HERMES_AGENT_REF}" \
+    HINDSIGHT_POSTGRES_BIN_DIR="${HINDSIGHT_POSTGRES_BIN_DIR}" \
+    bash "${JOSHU_SCRIPTS_ROOT}/hermes-upgrade-backup.sh" "${phase}"; then
+    [[ "${phase}" == "hindsight" ]] && rm -f "${marker}"
+    return 0
+  fi
+  echo "Hermes upgrade backup failed in phase ${phase} at $(date -u +%FT%TZ)" > "${marker}"
+  echo "[vps-start] ERROR: Hermes upgrade backup failed (${phase}); the Hermes gateway will not start" >&2
+}
+
 prune_hermes_session_history() {
   local script="${JOSHU_SCRIPTS_ROOT}/hermes-session-prune.py"
   local python="${HERMES_DIR}/venv/bin/python"
@@ -668,23 +563,8 @@ prune_hermes_session_history() {
   fi
 }
 
-apply_hermes_langfuse_patches
 apply_hermes_kanban_ws_patch
-apply_hermes_content_filter_patch
-apply_hermes_read_file_utf8_patch
-apply_hermes_dsml_stream_scrub
-apply_hermes_openrouter_data_collection
-apply_hermes_ea_kanban_no_autodecompose
-apply_hermes_kanban_worker_terminate_on_complete
-apply_hermes_stale_stream_keepalive
-apply_hermes_kanban_guidance_gate
-apply_hermes_joshu_disable_native_sms_platform
-apply_hermes_pairing_reply
-apply_hermes_approval_no_permanent
-apply_hermes_slack_group_dm
-apply_hermes_terminal_secrets_guard
-apply_hermes_browser_cdp_guards
-apply_hermes_factory_skill_background_writes
+hermes_upgrade_backup files
 bootstrap_hermes_learning_skills
 clear_stale_kanban_block_kinds
 prune_hermes_session_history
@@ -896,6 +776,7 @@ start_gbrain_empty_index_watchdog() {
   (
     while true; do
       sleep "${interval_sec}"
+      rotate_log "${GBRAIN_HOME}/gbrain-ensure-indexed.log"
       if [[ -f "${GBRAIN_HOME:-/root/.gbrain}/.joshu-gbrain-needs-full-sync" ]]; then
         echo "[vps-start] gbrain empty-index flag present — running ensure-gbrain-indexed" >&2
         rm -f "${GBRAIN_HOME}/.joshu-gbrain-needs-full-sync" 2>/dev/null || true
@@ -933,7 +814,7 @@ export HITL_CAMOFOX_SINGLE_TAB="${HITL_CAMOFOX_SINGLE_TAB:-true}"
 # Idle stop for the Browser Use Cloud session when CLOUD_BROWSER_IDLE_TIMEOUT_MS is unset.
 export BROWSER_IDLE_TIMEOUT_MS="${BROWSER_IDLE_TIMEOUT_MS:-300000}"
 export HERMES_BIN="${HERMES_BIN:-${HERMES_DIR}/venv/bin/hermes}"
-export HINDSIGHT_API_BIN="${HINDSIGHT_API_BIN:-${HERMES_DIR}/venv/bin/hindsight-api}"
+export HINDSIGHT_API_BIN="${HINDSIGHT_API_BIN:-/opt/hindsight/venv/bin/hindsight-api}"
 export HINDSIGHT_API_URL="${HINDSIGHT_API_URL:-http://127.0.0.1:8888}"
 export HINDSIGHT_API_DATABASE_URL="${HINDSIGHT_API_DATABASE_URL:-${HINDSIGHT_LOCAL_DATABASE_URL}}"
 
@@ -944,7 +825,9 @@ start_hindsight_postgres_if_needed() {
     *) echo "[vps-start] external Hindsight DB; skipping local Postgres"; return 0 ;;
   esac
   [[ -x "${HINDSIGHT_POSTGRES_BIN_DIR}/postgres" ]] || return 1
-  chown -R postgres:postgres "$(dirname "${HINDSIGHT_POSTGRES_DATA_DIR}")" "$(dirname "${HINDSIGHT_POSTGRES_LOG_FILE}")" 2>/dev/null || true
+  # -H follows the links of the data root (scripts/lib/data-root.sh), so the folders behind them
+  # get the owner too. Without it, initdb fails on a new data root.
+  chown -R -H postgres:postgres "$(dirname "${HINDSIGHT_POSTGRES_DATA_DIR}")" "$(dirname "${HINDSIGHT_POSTGRES_LOG_FILE}")" 2>/dev/null || true
   if [[ ! -s "${HINDSIGHT_POSTGRES_DATA_DIR}/PG_VERSION" ]]; then
     runuser -u postgres -- "${HINDSIGHT_POSTGRES_BIN_DIR}/initdb" -D "${HINDSIGHT_POSTGRES_DATA_DIR}" --encoding=UTF8 --locale=C.UTF-8
   fi
@@ -975,6 +858,9 @@ ensure_shared_chromium() {
     if [[ -f "${bundle}/package-lock.json" ]]; then
       cp -a "${bundle}/package-lock.json" /opt/browser/
     fi
+    if [[ -f "${bundle}/idleTabs.mjs" ]]; then
+      cp -a "${bundle}/idleTabs.mjs" /opt/browser/
+    fi
     chmod +x /opt/browser/entrypoint.sh
     ( cd /opt/browser && npm install --omit=dev --no-audit --no-fund ) \
       || echo "[vps-start] WARN: /opt/browser npm install failed" >&2
@@ -1002,6 +888,7 @@ else
 fi
 
 start_hindsight_postgres_if_needed
+hermes_upgrade_backup hindsight
 if ! bash "${JOSHU_SCRIPTS_ROOT}/start-hindsight.sh"; then
   if [[ "${JOSHU_HINDSIGHT_OPTIONAL:-true}" =~ ^(1|true|yes)$ ]]; then
     echo "[vps-start] Hindsight did not start; continuing (JOSHU_HINDSIGHT_OPTIONAL)"
@@ -1131,6 +1018,7 @@ if [[ "${HERMES_API_AUTO_START:-true}" =~ ^(1|true|yes)$ ]]; then
   load_env_file "${HERMES_HOME}/.env"
   unset_safety_messaging_env
   load_env_file "/etc/joshu/instance.env"
+  use_image_hermes_pin "${IMAGE_HERMES_AGENT_REF}"
   ensure_hermes_runtime_config
   # Legacy image dist/hermesApi.js runs on health probes and omits gbrain MCP.
   ensure_hermes_gbrain_mcp_config
@@ -1166,7 +1054,8 @@ if [[ "${JOSHU_HERMES_DASHBOARD_ENABLED:-true}" =~ ^(1|true|yes)$ ]]; then
     if [[ "${AROZOS_ENABLED:-false}" =~ ^(1|true|yes)$ ]]; then
       # shellcheck source=../../scripts/lib/arozos-desktop-shortcuts.sh
       source "${JOSHU_SCRIPTS_ROOT}/lib/arozos-desktop-shortcuts.sh"
-      install_hermes_admin_shortcuts
+      # With owner projects on, a box that Joshu runs gets no shortcut (an old one is removed).
+      sync_hermes_admin_shortcuts
     fi
   fi
 fi

@@ -10,7 +10,18 @@ import {
   sendMessage,
   updateEvent,
   updateMessage,
+  type NylasMessageDetail,
 } from "./client.js";
+import {
+  buildQuotedParentHtml,
+  buildReplyRecipientError,
+  recipientsNotOnThread,
+  replyAllRecipients,
+  REPLY_RECIPIENT_NOT_ON_THREAD,
+  withAddedRecipients,
+} from "./replyAll.js";
+import { resolveOwnerEmails } from "../ea/agentAuthorization.js";
+import { resolveJoshuAgentEmails } from "../ea/ingestFilters.js";
 import { isNylasConfigured } from "./config.js";
 import { DEFAULT_ASSISTANT_NAME, readAgentProfile, updateAgentProfile, type NylasAgentProfile } from "./profile.js";
 import { resolveJoshuIdentity } from "../joshuIdentity.js";
@@ -18,22 +29,42 @@ import { resolveEventWindow, resolveListEventsWindow, type LocalSlotInput } from
 import { buildJoshuSignedEmailHtml } from "../email/joshuEmailSignature.js";
 import { readAgentGrant, writeAgentGrant } from "./store.js";
 import { companionGrantPushAllowed } from "../connectors/apiAccess.js";
-import { parseOptionalRecipients, parseRequiredTo } from "./recipients.js";
+import { parseOptionalRecipients, parseRequiredTo, type MailRecipient } from "./recipients.js";
 import { agentRestWriteBlocked } from "../actionGuard/agentRestGate.js";
 import { gateNylasSendRequest, isJmailOwnerSend } from "../actionGuard/nylasSendGate.js";
 import { respondNylasSendGate } from "../actionGuard/nylasSendGateResponse.js";
 import { applySchedulingSendFollowup } from "../ea/schedulingSendFollowup.js";
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
-import { authorizeCompanionSend, recordCompanionSend } from "./sendAuthorization.js";
+import { authorizeCompanionSend, OWNER_OK_NOT_NEEDED, recordCompanionSend } from "./sendAuthorization.js";
 import {
   ensureOwnerCcOnExternalSend,
   resolveOwnerThreadVisibilityFromSourcePath,
 } from "../ea/ownerMailVisibility.js";
 import { buildReplySubjectMismatchError, replySubjectsMatch } from "./replySubject.js";
 import { loadNylasSendAttachments } from "./attachments.js";
+import { TaskFileStore } from "../ownerTasks/taskFile.js";
+import { taskFilesDir } from "../ownerTasks/paths.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * The task of the owner whose worker sends this email, or undefined (change
+ * owner-email-companion-turn, task 3.1). The worker passes kanbanTaskId; it counts only when the
+ * owner-projects switch is on and the Kanban task has a task file, so a send of another worker
+ * records no task.
+ */
+async function ownerTaskOfSend(projectRoot: string, body: Record<string, unknown>): Promise<string | undefined> {
+  const id = readString(body.kanbanTaskId) || readString(body.kanban_task_id);
+  if (!id || !isOwnerProjectsEnabled()) return undefined;
+  try {
+    const file = await new TaskFileStore(taskFilesDir(projectRoot)).read(id);
+    return file ? file.taskId : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readNumber(value: unknown): number | undefined {
@@ -154,10 +185,14 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
     let to: ReturnType<typeof parseRequiredTo>;
     let cc: ReturnType<typeof parseOptionalRecipients>;
     let bcc: ReturnType<typeof parseOptionalRecipients>;
+    let addRecipients: MailRecipient[];
     try {
       to = parseRequiredTo(body.to);
       cc = parseOptionalRecipients(body.cc, "cc");
       bcc = parseOptionalRecipients(body.bcc, "bcc");
+      // People the owner asked to add to a thread. They go in CC when the worker did not place them.
+      addRecipients = parseOptionalRecipients(body.addRecipients, "addRecipients") ?? [];
+      cc = withAddedRecipients({ to, cc, bcc, add: addRecipients });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
       return;
@@ -184,16 +219,22 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
       replyToMessageId,
       sourcePath,
       ownerSentFromJmail: isJmailOwnerSend(req),
+      ownerOkQuestion: body.ownerOkQuestion === true || body.owner_ok_question === true,
     });
     if (!sendAuth.allowed) {
+      if (sendAuth.ownerOkNotNeeded) {
+        res.status(409).json({ error: OWNER_OK_NOT_NEEDED, reason: sendAuth.reason });
+        return;
+      }
       res.status(403).json({ error: "mail_send_not_authorized", reason: sendAuth.reason });
       return;
     }
     // Fail (do not mutate) when a reply would fork Gmail threading via subject decoration.
     // Runs before action guard so the owner is not asked to approve a send that cannot thread.
+    let parent: NylasMessageDetail | undefined;
     if (replyToMessageId) {
       try {
-        const parent = await getMessage(agent.grantId, replyToMessageId);
+        parent = await getMessage(agent.grantId, replyToMessageId);
         const expectedSubject = (parent.subject ?? "").trim();
         if (expectedSubject && !replySubjectsMatch(subject, expectedSubject)) {
           res.status(400).json(
@@ -208,6 +249,32 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
           hint: "replyToMessageId must be a Nylas message id that exists in the agent mailbox. Use the message_id / external_id from the thread mirror.",
         });
         return;
+      }
+    }
+    // A reply of the companion goes only to the reply-all recipients of the parent message and the
+    // owner (spec companion-email-send). The owner writing in jMail picks recipients freely.
+    const companionReplyParent = parent && !isJmailOwnerSend(req) ? parent : undefined;
+    let addedRecipients: string[] = [];
+    if (companionReplyParent) {
+      const replyAll = replyAllRecipients(companionReplyParent, resolveJoshuAgentEmails(opts.projectRoot));
+      const ownerEmails = resolveOwnerEmails(opts.projectRoot);
+      const notOnThread = recipientsNotOnThread({
+        recipients: [...to, ...(cc ?? []), ...(bcc ?? [])],
+        replyAll: [...replyAll, ...addRecipients.map((r) => r.email.toLowerCase())],
+        ownerEmails,
+      });
+      if (notOnThread.length > 0) {
+        console.warn(
+          `[nylas-send] ${REPLY_RECIPIENT_NOT_ON_THREAD} reply_to=${replyToMessageId} refused=${notOnThread.join(",")}`,
+        );
+        res.status(400).json(buildReplyRecipientError({ recipients: notOnThread, allowed: replyAll }));
+        return;
+      }
+      addedRecipients = recipientsNotOnThread({ recipients: addRecipients, replyAll, ownerEmails });
+      if (addedRecipients.length > 0) {
+        console.info(
+          `[nylas-send] reply_recipients_added reply_to=${replyToMessageId} added=${addedRecipients.join(",")}`,
+        );
       }
     }
     // Owner visibility: auto-CC primary work email on external sends; surface thread context for action guard.
@@ -252,6 +319,7 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
       cc,
       ...(ownerOnThread !== undefined ? { ownerOnThread } : {}),
       ...(ownerCcAdded ? { ownerCcAdded: true } : {}),
+      ...(addedRecipients.length > 0 ? { addedRecipients } : {}),
       ...(threadContextSnippet ? { threadContextSnippet } : {}),
     };
     const gate = await gateNylasSendRequest(req, gateBody, opts.projectRoot);
@@ -260,11 +328,17 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
     }
     try {
       const identity = resolveJoshuIdentity(opts.projectRoot);
-      const bodyHtml = buildJoshuSignedEmailHtml(text, {
+      const signedHtml = buildJoshuSignedEmailHtml(text, {
         name: identity.name,
         portraitImageUrl: identity.imageUrl ?? undefined,
         ownerDisplayName: identity.owner.displayName,
       });
+      // The quoted parent message goes after the signature, as in Gmail. It is safe: every
+      // recipient of the reply already got the parent message, or is the owner.
+      const bodyHtml = companionReplyParent
+        ? signedHtml +
+          buildQuotedParentHtml(companionReplyParent, readAgentProfile(opts.projectRoot)?.timezone)
+        : signedHtml;
       const id = await sendMessage(agent.grantId, {
         from: agent.email,
         to,
@@ -275,7 +349,15 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
         replyToMessageId,
         attachments,
       });
-      await recordCompanionSend({ filesRoot, sendAuth, messageId: id, replyToMessageId, sourcePath, subject });
+      await recordCompanionSend({
+        filesRoot,
+        sendAuth,
+        messageId: id,
+        replyToMessageId,
+        sourcePath,
+        subject,
+        ownerTaskId: await ownerTaskOfSend(opts.projectRoot, body),
+      });
       // After sync approval (or guard off), rewrite meeting block_reason so
       // "awaiting owner approval" does not linger once mail has left.
       void applySchedulingSendFollowup({

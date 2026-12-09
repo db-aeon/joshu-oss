@@ -34,6 +34,8 @@ export interface OnboardingDraft {
   workingHoursEnd?: string;
   batchQuestions?: string;
   vips?: OnboardingVipRow[];
+  /** Channel choice (openspec/glossary.md). Saved to the Telephone settings with the owner mobile. */
+  ownerChannelChoice?: "sms" | "email";
 
   /** Legacy free-text fields (older drafts / migrations). */
   biggestOffPlate?: string;

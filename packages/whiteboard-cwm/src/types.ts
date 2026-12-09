@@ -1,9 +1,58 @@
 /**
- * Simplified object vocabulary. Auto-classification maps freeform AI/human intent onto these
- * three kinds; legacy 11-kind sidecars are normalized on load.
+ * Simplified object vocabulary. Auto-classification maps freeform AI/human intent onto the
+ * first three kinds; legacy 11-kind sidecars are normalized on load.
+ *
+ * `media` is a media card and `scene` is a storyboard row. Only the Joshu API makes an item
+ * of kind `media`, so that each media card has a media file that the box checked.
  */
-export const CWM_OBJECT_KINDS = ["note", "open_question", "decision"] as const;
+export const CWM_OBJECT_KINDS = ["note", "open_question", "decision", "media", "scene"] as const;
 export type CwmObjectKind = (typeof CWM_OBJECT_KINDS)[number];
+
+/** The kinds that auto-classification of freeform text can produce. */
+export const CWM_TEXT_OBJECT_KINDS = ["note", "open_question", "decision"] as const;
+export type CwmTextObjectKind = (typeof CWM_TEXT_OBJECT_KINDS)[number];
+
+export const CWM_MEDIA_KINDS = ["picture", "video", "audio"] as const;
+export type CwmMediaKind = (typeof CWM_MEDIA_KINDS)[number];
+
+export const CWM_MEDIA_SOURCES = ["companion", "owner"] as const;
+export type CwmMediaSource = (typeof CWM_MEDIA_SOURCES)[number];
+
+export const CWM_MEDIA_ROLES = ["reference"] as const;
+export type CwmMediaRole = (typeof CWM_MEDIA_ROLES)[number];
+
+/** The typed field of an item of kind `media`. The description is the `body` of the item. */
+export interface CwmMedia {
+  readonly mediaKind: CwmMediaKind;
+  /** Path of the media file, relative to the media folder of the whiteboard. */
+  readonly file: string;
+  /** Path of the thumbnail, relative to the media folder. An audio file has none. */
+  readonly thumbnail?: string;
+  /** Length of a video or an audio file. */
+  readonly durationSeconds?: number;
+  readonly source: CwmMediaSource;
+  /** `reference` marks a reference picture. */
+  readonly role?: CwmMediaRole;
+  /** Id of the storyboard row that the media card belongs to. */
+  readonly sceneId?: string;
+}
+
+export const CWM_STORYBOARD_STATUSES = ["draft", "approved"] as const;
+export type CwmStoryboardStatus = (typeof CWM_STORYBOARD_STATUSES)[number];
+
+/** The typed field of an item of kind `scene`, one row of a storyboard. */
+export interface CwmScene {
+  /** Number of the scene, from 1. */
+  readonly number: number;
+  /** What the owner sees in the scene. */
+  readonly sees: string;
+  /** What the owner hears in the scene. */
+  readonly hears: string;
+  /** Length of the scene. */
+  readonly seconds: number;
+  /** The storyboard is approved when each of its rows is approved. */
+  readonly status: CwmStoryboardStatus;
+}
 
 /** Lifecycle for curated items. Notes/questions are usually `accepted` once applied. */
 export const CWM_PHASES = ["pending", "accepted", "dismissed"] as const;
@@ -111,6 +160,10 @@ export interface CwmObject {
   readonly sceneBinding?: CwmSceneBinding;
   readonly tags?: readonly string[];
   readonly metadata?: Readonly<Record<string, CwmJsonValue>>;
+  /** Present exactly when `kind` is `media`. */
+  readonly media?: CwmMedia;
+  /** Present exactly when `kind` is `scene`. */
+  readonly scene?: CwmScene;
 }
 
 export const CWM_RELATION_KINDS = [
@@ -275,6 +328,12 @@ export interface CwmWorkspace {
   readonly focus: CwmFocus | null;
   readonly openingBrief: CwmOpeningBrief | null;
   readonly headSequence: number;
+  /**
+   * The highest number that a media card id of this whiteboard ever had. It never goes down,
+   * so the id of a deleted media card is not used again. A whiteboard with no media card has
+   * no counter.
+   */
+  readonly mediaCounter?: number;
 }
 
 export interface CwmLimits {

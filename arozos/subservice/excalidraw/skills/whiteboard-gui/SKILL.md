@@ -1,7 +1,7 @@
 ---
 name: whiteboard-gui
 description: Curatorial jWhiteboard orientation — notes, questions, and decisions apply immediately with small action notes on the canvas.
-version: 0.3.0
+version: 0.4.0
 metadata:
   hermes:
     category: whiteboard
@@ -24,6 +24,28 @@ Everything applies immediately in a whiteboard session. There are no Accept chip
 ghost previews. When an **existing** sticky is acted on, the canvas shows a small plain
 Excalidraw text note under it (for example `↳ July 20 call happened`). Freshly created
 cards do not get that stamp — the sticky itself is enough.
+
+## Media cards and the storyboard
+
+A whiteboard can also hold media cards (a picture, a video, or an audio file with a thumbnail) and
+the rows of a storyboard. These two kinds of item are not sticky notes:
+
+- Only the box makes a media card. Never send an item of kind `media` or `scene` through
+  `proposeTransaction`: the box refuses it. To make a picture, a clip, a voiceover, or music, use
+  skill `joshu-media-requests` (tool `media_make` with the path of this whiteboard as `board`).
+  For a video ad, use skill `joshu-video-ad`, which writes the storyboard with action
+  `setStoryboard`.
+- The path of the open whiteboard is `loadedFile` in the GUI snapshot.
+- A `selectedItems` entry with `mediaKind` is a media card: `cwmObjectId` is its id (for example
+  `obj-0002`), `mediaKind` is `picture`, `video`, or `audio`, and `text` is its description. When
+  the user selects media cards and says "this" or "these" ("put this bottle on a beach"), those
+  media cards are the reference pictures of the request. Pass their ids in `inputs` of
+  `media_make`, as skill `joshu-media-requests` tells. Only a picture can be a reference.
+- A new media card appears on the open whiteboard by itself within a few seconds. Do not draw it,
+  and do not add a sticky note that stands for it.
+- To change the description of a media card, use action `describeMedia`. Do not add a sticky note
+  with the new text.
+- Say that a file is on the board only after `media_make` answered `ok: true` with an `id`.
 
 ## Non-negotiable authority boundary
 

@@ -91,12 +91,22 @@ export function joshuFilesPathEnv(paths: JoshuFilesPaths): Record<string, string
 /** Folder for scratch scripts of the companion and workers. The owner does not see it. */
 export const HERMES_SCRATCH_DIR = "/tmp/joshu-scratch";
 
+/**
+ * The scratch folder that Hermes v0.23.5 names in its system prompt ("Scratch directory:
+ * <HERMES_HOME>/cache/scratch"; `get_scratch_dir` in `hermes_constants.py`). Hermes points TMPDIR
+ * there, and the model writes its draft files there.
+ */
+export function hermesHomeScratchDir(): string {
+  const home = envTrim("HERMES_HOME") || path.join(process.env.HOME || "/root", ".hermes");
+  return path.join(home, "cache", "scratch");
+}
+
 export interface JoshuHermesWorkspaceScope {
   /** Hermes terminal.cwd — ArozOS Desktop working folder. */
   terminalCwd: string;
   /**
    * Hermes HERMES_WRITE_SAFE_ROOT — blocks write_file/patch outside these trees.
-   * Default: the Desktop and HERMES_SCRATCH_DIR, joined with path.delimiter.
+   * Default: the Desktop, HERMES_SCRATCH_DIR, and the Hermes scratch folder, joined with path.delimiter.
    */
   writeSafeRoot: string;
 }
@@ -107,6 +117,6 @@ export function resolveJoshuHermesWorkspaceScope(paths: JoshuFilesPaths): JoshuH
     terminalCwd: envTrim("JOSHU_HERMES_TERMINAL_CWD") || paths.desktopRoot,
     writeSafeRoot:
       envTrim("JOSHU_HERMES_WRITE_SAFE_ROOT") ||
-      [paths.desktopRoot, HERMES_SCRATCH_DIR].join(path.delimiter),
+      [paths.desktopRoot, HERMES_SCRATCH_DIR, hermesHomeScratchDir()].join(path.delimiter),
   };
 }

@@ -43,9 +43,10 @@ The reconcile runs when Welcome finishes, after a connectors change, after the o
 
 ## How the owner hears about it
 
-Only required setup steps remind the owner. Setup tips never get a nudge or a setup mention.
+Required setup steps get the nudge and a daily setup mention. A setup tip never gets a nudge, and gets one setup mention at most, after required setup is done.
 
 - **Nudge.** Each open required setup card is an owner question, so the hourly nudge can send it. While a required step is open, onboarding cards rank first, with at most one onboarding nudge a day.
 - **Setup mention.** While a required step is open, the companion ends one reply each day on each channel (web chat, SMS, phone, Slack, Telegram, and email replies to the owner) with the `mention` sentence of the first open required setup step. The day is the local day of the owner. The dates are in the onboarding prompt state (`.joshu/onboarding/prompt-state.json`, field `mentions`). Code: `src/onboarding/setupMention.ts`. SMS, phone, Slack, and Telegram get the sentence through the broker context (`POST /api/realtime-goals/context` with `setupMention: true`), web chat through `POST /api/hermes-chat/stream`, and email through the line `setup_mention:` in the body of the owner-reply task.
+- **Setup tip mention.** When no required setup step is open, the setup mention names the first open setup tip that was never mentioned (field `mention` of the setup tip), at most one setup tip each day over all channels. Each setup tip is mentioned once; the dates are in field `tipMentions` of the onboarding prompt state. A snoozed or declined setup tip is skipped. Reason: before this rule, a setup tip appeared only on the setup board, and most owners never open it, so 17 setup tips on 10 boxes reached nobody. One sentence a day, once for each tip, teaches the owner the phone and email channels without becoming a nag that the owner must answer.
 
 When the owner replies about a card, the `ea-onboarding` skill checks the step again and either completes the card or tells the owner where to do it, with the steps from the card body.

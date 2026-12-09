@@ -39,11 +39,28 @@ The box keeps all owner data, the instance config, and the service logs in one f
 
 ```bash
 sudo mkdir -p /srv/joshu/secrets
-sudo cp deploy/.env.vps.example /srv/joshu/secrets/instance.env
+sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  /opt/joshu/.image/host/deploy/.env.vps.example | sudo tee /srv/joshu/secrets/instance.env >/dev/null
 sudo chmod 600 /srv/joshu/secrets/instance.env
 ```
 
-Take `deploy/.env.vps.example` from a clone of this repository. Edit `/srv/joshu/secrets/instance.env` and set `CUSTOMER_DOMAIN` to the hostname of step 1, the identity fields (`JOSHU_NAME`, `JOSHU_OWNER_EMAIL`, and the others), and your API keys. Quote each value that has a space in it. The box reads the file as `/etc/joshu/instance.env`, which is a link to it.
+The image holds the template of the instance config, so you need no copy of the source code. On a host with no Docker, download the same file, [`deploy/.env.vps.example`](../deploy/.env.vps.example), from the repository instead.
+
+Edit `/srv/joshu/secrets/instance.env` and set `CUSTOMER_DOMAIN` to the hostname of step 1, `JOSHU_AROZ_USER` to the desktop username that you create at the first visit, the identity fields (`JOSHU_NAME`, `JOSHU_OWNER_EMAIL`, and the others), and your API keys. Set `JOSHU_RELEASE_VERSION` and `JOSHU_IMAGE_REF` to the version and the image that you run, because the template can name an older version, and the health check reports `"healthy": false` when the release version differs from the code in the image. Quote each value that has a space in it. The box reads the file as `/etc/joshu/instance.env`, which is a link to it.
+
+Then fill in the internal secrets with the script of the image:
+
+```bash
+sudo docker run --rm -v /srv/joshu/secrets:/etc/joshu --entrypoint bash \
+  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  /opt/joshu/.image/host/deploy/scripts/ensure-instance-env-secrets.sh /etc/joshu/instance.env
+```
+
+The script writes the gateway keys `HERMES_API_KEY` and `API_SERVER_KEY` and the Hermes Admin password `JOSHU_HERMES_DASHBOARD_PASSWORD` when they are empty, and it keeps each value that is already set. When the file names a voice image (`JOSHU_VOICE_IMAGE_REF`), as the template does, the script also turns on voice with Gemini Live.
+
+In single-container mode the box has no hostname of its own for Hermes Admin. To use Hermes Admin, set `JOSHU_HERMES_DASHBOARD_DIRECT=false`, and Joshu serves it at `https://<hostname>/joshu/hermes-admin/`.
+
+The box runs the office editor (ONLYOFFICE Docs Community), which opens Word, Excel, PowerPoint, CSV, and Markdown files on the desktop. It uses about 0.4 GB of memory. To turn it off on a small machine, set `JOSHU_OFFICE_EDITOR=0`. The box makes the office editor secret `JOSHU_OFFICE_JWT_SECRET` in this file at its first start.
 
 ### 3. Start the container
 
@@ -75,11 +92,19 @@ docker pull ghcr.io/db-aeon/joshu-oss:<version>
 docker rm -f joshu
 ```
 
-Then run the command of step 3 with the new version. A start from a newer image keeps each folder under the data root as it is. A box can't go back to an image older than 0.1.68, because older images don't know the data root. The hotfix overlay does not work in single-container mode.
+Set `JOSHU_RELEASE_VERSION` and `JOSHU_IMAGE_REF` in the instance config to the new version. Then run the command of step 3 with the new version. A start from a newer image keeps each folder under the data root as it is. A box can't go back to an image older than 0.1.68, because older images don't know the data root. The hotfix overlay does not work in single-container mode.
 
 ### Box without a control plane
 
 A self-hosted box has no control plane. The instance agent runs only when the instance config sets `CONTROL_PLANE_URL` and `JOSHU_INSTANCE_ID`, so a self-hosted box runs no instance agent, and it needs no `JOSHU_STANDALONE` setting.
+
+### Owner approvals
+
+On a self-hosted box, the action guard is on by default: before the companion sends email to an outsider, sends a calendar invite, or posts in Slack, the box texts the owner a Yes or No question. A box counts as self-hosted when `JOSHU_STANDALONE` is `1` or `true`, or when the box has no `INSTANCE_AGENT_TOKEN`.
+
+Approvals go only by SMS, so they need Twilio texting and the owner mobile in the Telephone app (see [the Twilio guide](vps-sandbox/twilio-self-host.md)). Until the box has both, the companion's writes that need approval do not run. The companion gets the reason and tells the owner, and the status bar of the Safety app shows "On, but no way to ask you". Mail only to the owner's work email still goes out.
+
+A box that Joshu runs follows the same rule when its action guard is on. To turn approvals off, switch them off in the Safety app, or set `JOSHU_ACTION_GUARD_ENABLED=false` in the instance config. A value in the instance config wins over the Safety app. [`agent-safety.md`](agent-safety.md) has the details.
 
 ### Move a box from Docker Compose
 
@@ -153,6 +178,7 @@ provided you comply with AGPL-3.0.
 
 ## Related
 
+- [vps-sandbox/hetzner-quickstart.md](vps-sandbox/hetzner-quickstart.md): the same steps on an Ubuntu VPS, with Caddy for HTTPS
 - [deploy/README.md](../deploy/README.md) — image build and env reference
 - [THIRD_PARTY.md](THIRD_PARTY.md) — ArozOS GPL, Hermes patches
 - Control plane (proprietary)

@@ -35,7 +35,8 @@ try {
 const current = {};
 for (const line of text.split(/\r?\n/)) {
   const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
-  if (match) current[match[1]] = match[2].replace(/^"|"$/g, "");
+  // A value can have double quotes or single quotes around it.
+  if (match) current[match[1]] = match[2].replace(/^(["'])(.*)\1$/, "$2");
 }
 const removals = controlPlaneEnvRemovals(current);
 if (removals.length > 0) {

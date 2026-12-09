@@ -1,3 +1,6 @@
+import { ownerPromptMessage } from "../ownerPrompts/text.js";
+import type { OwnerPrompt } from "../ownerPrompts/types.js";
+
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -35,10 +38,41 @@ export function formatRecipientField(value: unknown): string {
   return parts.join(", ");
 }
 
-/** Plain-text approval summary for owner SMS. */
-export function formatApprovalMessage(actionId: string, summary: Record<string, unknown>): string {
-  const lines = ["Joshu action approval", `Action: ${actionId}`];
+function shortText(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
 
+/**
+ * The step of an approval request of the action guard in plain words, for the owner prompt
+ * (change owner-prompt-store, task 4.1). The details of approvalDetails follow it in the SMS.
+ */
+export function actionGuardStep(actionId: string, summary: Record<string, unknown>): string {
+  const to = formatRecipientField(summary.to);
+  const subject = readString(summary.subject);
+  if (actionId === "nylas_send_message" || /^composio:GMAIL_/i.test(actionId)) {
+    const parts = [`Send an email${to ? ` to ${to}` : ""}`];
+    if (subject) parts.push(`with the subject "${shortText(subject, 80)}"`);
+    return parts.join(" ");
+  }
+  if (actionId.startsWith("composio:")) {
+    const tool = readString(summary.tool) || actionId.slice("composio:".length);
+    const channel = readString(summary.channel);
+    return `Run ${tool}${to ? ` for ${to}` : ""}${channel ? ` in ${channel}` : ""}`;
+  }
+  if (actionId.startsWith("browser:")) {
+    const action = readString(summary.action) || actionId.slice("browser:".length);
+    const url = readString(summary.url);
+    return `Browser ${action}${url ? ` on ${url}` : ""}`;
+  }
+  const note = readString(summary.note);
+  if (actionId.endsWith(":test")) return note ? `Test approval: ${note}` : "Test approval";
+  return `Run ${actionId}`;
+}
+
+/** The detail lines of an approval request of the action guard: recipients, subject, and the full body. */
+export function approvalDetails(actionId: string, summary: Record<string, unknown>): string[] {
+  const lines: string[] = [];
   const tool = readString(summary.tool);
   const url = readString(summary.url);
   const ref = readString(summary.ref);
@@ -47,7 +81,9 @@ export function formatApprovalMessage(actionId: string, summary: Record<string, 
   const repo = readString(summary.repo);
   const action = readString(summary.action);
 
-  if (tool) lines.push(`Tool: ${tool}`);
+  // The step already names the tool of a Composio action, and the recipient and the subject of an email.
+  const email = actionId === "nylas_send_message" || /^composio:GMAIL_/i.test(actionId);
+  if (tool && !actionId.startsWith("composio:")) lines.push(`Tool: ${tool}`);
   if (action) lines.push(`Browser: ${action}`);
   if (url) lines.push(`URL: ${url}`);
   if (ref) lines.push(`Element: ${ref}`);
@@ -63,10 +99,11 @@ export function formatApprovalMessage(actionId: string, summary: Record<string, 
     summary.body ?? summary.bodyPreview ?? summary.argsPreview ?? summary.expressionPreview;
   const textPreview = summary.text;
 
-  if (to) lines.push(`To: ${to}`);
+  if (to && !email) lines.push(`To: ${to}`);
   if (cc) lines.push(`CC: ${cc}`);
   if (bcc) lines.push(`BCC: ${bcc}`);
-  if (subject) lines.push(`Subject: ${String(subject)}`);
+  // The step shortens a subject over 80 characters, so the full subject follows then.
+  if (subject && (!email || String(subject).trim().length > 80)) lines.push(`Subject: ${String(subject)}`);
   if (textPreview) lines.push(`Text: ${String(textPreview)}`);
 
   if (actionId === "nylas_send_message" && summary.ownerOnThread === false) {
@@ -76,10 +113,28 @@ export function formatApprovalMessage(actionId: string, summary: Record<string, 
     if (snippet) lines.push(`Context: ${snippet}`);
   }
 
+  // People a reply adds to a thread with addRecipients: the companion says the owner asked for them.
+  const added = formatRecipientField(summary.addedRecipients);
+  if (actionId === "nylas_send_message" && added) {
+    lines.push(`New on this thread (you asked to add): ${added}`);
+  }
+
   if (body) {
     lines.push("", String(body));
   }
+  lines.push("");
+  return lines;
+}
 
-  lines.push("", "Reply Y to approve or N to deny.");
-  return lines.join("\n");
+/**
+ * The SMS of the owner prompt of an approval request of the action guard: the step, the number,
+ * the details (the full body of an email, so the owner can check it), the time left, and YES or NO.
+ */
+export function formatApprovalMessage(
+  prompt: OwnerPrompt,
+  actionId: string,
+  summary: Record<string, unknown>,
+  now = Date.now(),
+): string {
+  return ownerPromptMessage(prompt, now, approvalDetails(actionId, summary));
 }

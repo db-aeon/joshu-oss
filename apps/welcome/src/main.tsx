@@ -74,6 +74,8 @@ type Draft = {
   workingHoursEnd: string;
   batchQuestions: string;
   vips: VipRow[];
+  /** Channel choice: how Joshu reaches the owner when Joshu starts a text. Saved to the Telephone settings. */
+  ownerChannelChoice: "sms" | "email";
 };
 
 const emptyDraft = (): Draft => ({
@@ -96,6 +98,7 @@ const emptyDraft = (): Draft => ({
   workingHoursEnd: "18:00",
   batchQuestions: "",
   vips: [],
+  ownerChannelChoice: "sms",
 });
 
 const LEGACY_CHANNEL_IDS: Record<string, string> = {
@@ -350,7 +353,9 @@ function App() {
     };
     const telephoneBody =
       telephoneRes && telephoneRes.ok
-        ? ((await telephoneRes.json()) as { telephone?: { ownerCaller?: string } })
+        ? ((await telephoneRes.json()) as {
+            telephone?: { ownerCaller?: string; ownerChannelChoice?: "sms" | "email" };
+          })
         : null;
     const telephoneOwner = telephoneBody?.telephone?.ownerCaller?.trim() ?? "";
     setDraft((prev) => {
@@ -398,6 +403,9 @@ function App() {
           status.profile?.workingHoursEnd?.trim() ||
           prev.workingHoursEnd,
         vips: saved.vips?.length ? saved.vips : prev.vips,
+        // The Telephone settings hold the saved channel choice; the draft is the fallback.
+        ownerChannelChoice:
+          telephoneBody?.telephone?.ownerChannelChoice ?? saved.ownerChannelChoice ?? prev.ownerChannelChoice,
       };
     });
   }, []);
@@ -758,7 +766,7 @@ function App() {
               <p className="welcome-hint">
                 Work email is where morning/evening briefs go. Time zone and hours set when automated EA cron jobs
                 run (morning pointer, evening shutdown, weekly review). Your mobile is where Joshu texts write
-                approvals (reply Y or N).
+                approvals (reply Y or N), and you choose whether Joshu texts or emails you everything else.
               </p>
               <Field label="Work email" hint="Daily brief destination">
                 <input
@@ -789,6 +797,32 @@ function App() {
                   placeholder="+1 555 123 4567"
                 />
               </Field>
+              {ownerMobile.trim() ? (
+                <Field
+                  label="How should Joshu reach you?"
+                  hint="For reminders, updates, and results. Approval requests always come by text message."
+                >
+                  <div className="welcome-checkboxes" role="radiogroup">
+                    {(
+                      [
+                        ["sms", "Text message (SMS)"],
+                        ["email", "Email"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <label key={value} className="welcome-check">
+                        <input
+                          type="radio"
+                          name="owner-channel-choice"
+                          value={value}
+                          checked={draft.ownerChannelChoice === value}
+                          onChange={() => patch({ ownerChannelChoice: value })}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </Field>
+              ) : null}
               <Field label="Time zone">
                 <select
                   value={draft.timezone}
@@ -843,6 +877,12 @@ function App() {
                 {ownerMobile ? (
                   <li>
                     <strong>Your mobile</strong> for SMS approvals: {ownerMobile}
+                  </li>
+                ) : null}
+                {ownerMobile ? (
+                  <li>
+                    <strong>Joshu reaches you</strong> by{" "}
+                    {draft.ownerChannelChoice === "email" ? "email" : "text message"}
                   </li>
                 ) : null}
                 {nylasProvisioned ? (

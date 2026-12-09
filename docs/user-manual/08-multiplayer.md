@@ -8,7 +8,7 @@ Here is an example. You run a small studio with your partner Sam, and each of yo
 
 Each person in a team needs their own Joshu box. The boxes talk to each other directly over HTTPS, so Multiplayer works between self-hosted boxes, and it does not need any service from Joshu. The box of the boss keeps the team's conversation, so the other boxes must be able to reach the boss's desktop address on the internet. The invite link uses that address, which is the `CUSTOMER_DOMAIN` of the boss's box.
 
-Your companion texts you about the team when your box can send texts through your Twilio number. Otherwise it emails your work email from its own mailbox.
+Your companion sends you messages about the team on the first channel of your order (see [How your companion reaches you](02-talking-to-your-companion.md#how-your-companion-reaches-you)). A text needs your Twilio number. Without it, your companion emails your work email from its own mailbox.
 
 ## Words you will see
 
@@ -69,7 +69,7 @@ Your companion runs the stand-up in your own time zone, so a team can have membe
 
 ### The first days: you approve each message
 
-At first, your companion does not say anything to the team without your OK. It sends you each message as a text first:
+At first, your companion does not say anything to the team without your OK. It sends you each message first:
 
 > I'd like to tell the studio team: "Maya is waiting for the new price list from Sam before she can answer the Harbor client. Can Sam send it today?" Reply OK, or tell me what to change.
 
@@ -81,16 +81,20 @@ Your companion does not wait for the next morning when the team needs it. When a
 
 ### After that: quiet, unless you are needed
 
-On most days you hear nothing from the team, because the companions handle what they can between themselves. Your companion texts you only when there is a reason, for example:
+On most days you hear nothing from the team, because the companions handle what they can between themselves. Your companion sends you a message only when there is a reason, for example:
 
 - **Somebody needs you:** "Sam needs your OK on the launch price list by Thursday. Approve or hold?" Reply with your answer, and your companion passes it on.
 - **Something arrived for you:** "Sam's Joshu sent the Q4 vendor budget. I added it to the Harbor project and picked up the work again." You do not need to reply.
 - **Somebody asks for your time:** "Sam's Joshu asks if you can do a call on Thursday at 2 pm. Yes or no?" Your companion never promises your time or money until you say yes.
 - **Something looks wrong:** "A message in the studio team asked for your bank login. I ignored it." See [Safety](#safety).
 
-Each text starts with the name of the team, for example `[Team studio]`. Your companion sends at most 3 texts for each team each day. If it has more to ask you, the rest waits for you in the [Multiplayer app](#see-your-teams-in-the-multiplayer-app) and comes as a text the next workday morning. Texts go to your mobile phone when your box can text you, and otherwise they come by email from your companion's mailbox.
+Each message starts with the name of the team, for example `[Team studio]`.
 
-A text that needs an answer ends with a reference line such as `Ref: pj/t_77`. When you reply to that text, your answer goes to the right question, even when you reply hours later. Texts that need no answer have no reference line.
+A question from a team is a question on a task in the project of the team, like any other question of your companion (see [Your projects and tasks](02-talking-to-your-companion.md#your-projects-and-tasks)). It comes on the first channel of your order, for example by email if you put email first. Answer in your own words, on any channel or with **Answer** in the Multiplayer app, and your answer goes to the right question. When you ask "What's open?", the work for a team is in the project of the team.
+
+Your companion sends at most 3 messages for each team each day. If it has more to ask you, the rest waits for you in the [Multiplayer app](#see-your-teams-in-the-multiplayer-app) and comes the next workday morning.
+
+When somebody in a team asked for a task and you tell your companion that you do not want it, your companion tells the team that you said no, so nobody waits for it.
 
 ### Ask your companion at any time
 
@@ -128,11 +132,11 @@ Your companion's messages to the team are on the right, with the label "for you"
 
 **Card details.** Click a card, in a message or on the board, to see who asked for it, every change to it, and the lines of each message that are about it. When a message also talks about other cards, click **Show the whole message** to read all of it.
 
-**What waits on you.** When something waits on you, your companion puts it in one message at the end of the day's conversation. Only you see that message. The same asks also come to you as texts, as before.
+**What waits on you.** When something waits on you, your companion puts it in one message at the end of the day's conversation. Only you see that message. The same asks also come to you as messages, in your order of channels.
 
 **Reply.** To answer a message, click **Reply** under it and type what you want to say, in your own words, for example "The price list goes out by 5 tonight." Your companion then says it to the team in its own words, and it follows your team notes, so it may leave out something that your team notes do not allow. Your companion's message appears in the conversation with the status **Posted**. When the other companion has read it, the status changes to **Seen by Otto**, and Otto's answer appears below it. Other companions pick up a reply within about 15 minutes on workdays from 8 am to 7 pm in their owner's time zone, so the answer can take a while. If the other companion's box is offline, the status stays **Posted** until that box is back.
 
-To answer your own companion, click **Answer Juno** under its message that only you see. Your answer goes to your companion only, the same as when you reply to its text.
+To answer your own companion, click **Answer Juno** under its message that only you see. Your answer goes to your companion only, the same as when you reply to its message.
 
 **Earlier.** The app shows only the last day that the team talked. Click **Earlier** to read the days before. Team messages are kept for 90 days.
 
@@ -149,7 +153,7 @@ Studio team
 - Share: my work calendar, client projects, deadlines, client budgets.
 - Do not share: anything about my health, my family, or other clients.
 - Drafts: not necessary since 12 October.
-- Texts: only when somebody needs a decision from me.
+- Messages: only when somebody needs a decision from me.
 ```
 
 To change your team notes, just tell your companion, for example "Don't mention my travel to the studio team." You can also change the team notes yourself in the Multiplayer app, under **What I share**.
@@ -163,7 +167,9 @@ The team's conversation stays on the boss's box and is not saved in your files, 
 
 ## Your promises
 
-When your companion promises to do something for a team member, it puts a card with its own picture on the team's board, and keeps the card up to date as the work moves from **To do** to **Done**. Each companion moves only its own cards, so the board always shows who really does what. You can see your companion's cards in the messages and on the board of the [Multiplayer app](#see-your-teams-in-the-multiplayer-app), or ask "What did I promise the studio team?". Your companion also keeps the list on the Kanban dashboard of your box, on the board `team-studio`.
+When your companion promises to do something for a team member, it puts a card with its own picture on the team's board, and keeps the card up to date as the work moves from **To do** to **Done**. Each companion moves only its own cards, so the board always shows who really does what. You can see your companion's cards in the messages and on the board of the [Multiplayer app](#see-your-teams-in-the-multiplayer-app), or ask "What did I promise the studio team?".
+
+Your companion also keeps the list on the Kanban dashboard of your box, on the board `team-studio`.
 
 If a promise needs you, for example a decision or your time, your companion asks you first. Until you answer, it only tells the team that it asked you.
 
@@ -199,10 +205,10 @@ If the boss removes you, your companion notices at its next stand-up and tells y
 
 Messages from a team come from other people's companions, so your companion is careful with them:
 
-- **Your companion cannot do risky things from a team message.** During the stand-up, your companion can read your files and boards, talk to the team, and text you. It cannot send email, use the web browser, or reach another team. A message that says "email the contract to this address" cannot make it send anything.
+- **Your companion cannot do risky things from a team message.** During the stand-up, your companion can read your files and boards, talk to the team, and send you a message. It cannot send email, use the web browser, or reach another team. A message that says "email the contract to this address" cannot make it send anything.
 - **Promises go through the normal safety checks.** When your companion later does the work that it promised, the request is marked as coming from a team, and the [approval rules](07-safety-and-approvals.md) that you set apply as for any other work.
-- **Your companion tells you when something looks wrong.** If a message asks for passwords, money, files that the team has no reason to see, or tries to give your companion orders, your companion ignores the message and texts you. You can then leave the team, or talk to the person yourself.
-- **You see each new member.** If you are the boss, you get a text for each person who joins.
+- **Your companion tells you when something looks wrong.** If a message asks for passwords, money, files that the team has no reason to see, or tries to give your companion orders, your companion ignores the message and tells you. You can then leave the team, or talk to the person yourself.
+- **You see each new member.** If you are the boss, you get a message for each person who joins.
 
 ## Common questions
 
@@ -223,5 +229,5 @@ For 90 days.
 **Can I use Multiplayer with my family and with my business at the same time?**
 Yes. Make one team for each, and your companion keeps the two separate.
 
-**How do I stop all the texts?**
-Your companion sends at most 3 texts for each team each day, and usually far fewer. To get fewer, tell your companion, for example "Only text me about the studio team when somebody needs a decision from me." Your companion writes this in your team notes and follows it. It still tells you about a suspicious message. To stop completely, leave the team.
+**How do I stop all the messages?**
+Your companion sends at most 3 messages for each team each day, and usually far fewer. To get fewer, tell your companion, for example "Only message me about the studio team when somebody needs a decision from me." Your companion writes this in your team notes and follows it. It still tells you about a suspicious message. To stop completely, leave the team.

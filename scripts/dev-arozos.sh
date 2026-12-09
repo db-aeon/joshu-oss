@@ -228,6 +228,18 @@ start_local_camofox_if_needed() {
   bash "${ROOT_DIR}/scripts/ensure-camofox-container.sh"
 }
 
+# The Joshu Hermes patches of the image (scripts/apply-hermes-patches.sh), on the local Hermes
+# checkout. Each patch is idempotent; a missing target means the checkout is not the Hermes pin.
+prepare_hermes_patches() {
+  local hermes_dir="${HERMES_DIR:-}"
+  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
+    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
+  fi
+  [[ -n "${hermes_dir}" && -d "${hermes_dir}/hermes_cli" ]] || return 0
+  HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-patches.sh" \
+    || echo "[dev-arozos] WARN: Joshu Hermes patches did not apply; is ${hermes_dir} on the Hermes pin? (scripts/update-hermes-agent.sh update)" >&2
+}
+
 prepare_hermes_kanban_ws_patch() {
   if [[ ! -f "${ROOT_DIR}/scripts/apply-hermes-kanban-ws-base-path-patch.sh" ]]; then
     return 0
@@ -238,71 +250,6 @@ prepare_hermes_kanban_ws_patch() {
   fi
   if [[ -f "${hermes_dir}/plugins/kanban/dashboard/dist/index.js" ]]; then
     HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-kanban-ws-base-path-patch.sh" || true
-  fi
-}
-
-prepare_hermes_langfuse_system_patch() {
-  if [[ ! -f "${ROOT_DIR}/scripts/apply-hermes-langfuse-patches.sh" ]]; then
-    return 0
-  fi
-  local hermes_dir="${HERMES_DIR:-}"
-  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
-    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
-  fi
-  if [[ -f "${hermes_dir}/plugins/observability/langfuse/__init__.py" ]]; then
-    HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-langfuse-patches.sh" || true
-  fi
-}
-
-prepare_hermes_hitl_browser_patch() {
-  if [[ ! -x "${ROOT_DIR}/scripts/apply-hermes-hitl-patch.sh" ]]; then
-    return 0
-  fi
-  local hermes_dir="${HERMES_DIR:-}"
-  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
-    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
-  fi
-  if [[ -f "${hermes_dir}/tools/browser_tool.py" ]]; then
-    HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-hitl-patch.sh" || true
-  fi
-}
-
-prepare_hermes_content_filter_patch() {
-  if [[ ! -x "${ROOT_DIR}/scripts/apply-hermes-content-filter-patch.sh" ]]; then
-    return 0
-  fi
-  local hermes_dir="${HERMES_DIR:-}"
-  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
-    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
-  fi
-  if [[ -f "${hermes_dir}/run_agent.py" ]]; then
-    HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-content-filter-patch.sh" || true
-  fi
-}
-
-prepare_hermes_read_file_utf8_patch() {
-  if [[ ! -x "${ROOT_DIR}/scripts/apply-hermes-read-file-utf8-patch.sh" ]]; then
-    return 0
-  fi
-  local hermes_dir="${HERMES_DIR:-}"
-  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
-    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
-  fi
-  if [[ -f "${hermes_dir}/tools/file_operations.py" ]]; then
-    HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-read-file-utf8-patch.sh" || true
-  fi
-}
-
-prepare_hermes_invoke_tool_post_hook_patch() {
-  if [[ ! -x "${ROOT_DIR}/scripts/apply-hermes-invoke-tool-post-hook-patch.sh" ]]; then
-    return 0
-  fi
-  local hermes_dir="${HERMES_DIR:-}"
-  if [[ -z "${hermes_dir}" && -n "${HERMES_BIN:-}" ]]; then
-    hermes_dir="$(cd "$(dirname "${HERMES_BIN}")/.." && pwd)"
-  fi
-  if [[ -f "${hermes_dir}/run_agent.py" ]]; then
-    HERMES_DIR="${hermes_dir}" bash "${ROOT_DIR}/scripts/apply-hermes-invoke-tool-post-hook-patch.sh" || true
   fi
 }
 
@@ -352,7 +299,6 @@ prepare_arozos_template() {
   rsync -a "${ROOT_DIR}/arozos/subservice/file-brain-viewer/" "${AROZ_TEMPLATE}/subservice/file-brain-viewer/"
   rsync -a "${ROOT_DIR}/arozos/subservice/schedules/" "${AROZ_TEMPLATE}/subservice/schedules/"
   rsync -a "${ROOT_DIR}/arozos/subservice/icon-test/" "${AROZ_TEMPLATE}/subservice/icon-test/"
-  rsync -a "${ROOT_DIR}/arozos/subservice/jmovie/" "${AROZ_TEMPLATE}/subservice/jmovie/"
   rsync -a "${ROOT_DIR}/arozos/subservice/jmail/" "${AROZ_TEMPLATE}/subservice/jmail/"
   rsync -a "${ROOT_DIR}/arozos/subservice/connectors/" "${AROZ_TEMPLATE}/subservice/connectors/"
   rsync -a "${ROOT_DIR}/arozos/subservice/safety-settings/" "${AROZ_TEMPLATE}/subservice/safety-settings/"
@@ -371,7 +317,6 @@ prepare_arozos_template() {
     npm run build:hindsight-viewer
     npm run build:file-brain-viewer
     npm run build:schedules
-    npm run build:movie-editor
     npm run build:jmail
     npm run build:connectors
     npm run build:safety-settings
@@ -393,8 +338,6 @@ prepare_arozos_template() {
   rsync -a --delete "${ROOT_DIR}/dist/file-brain-viewer/" "${AROZ_TEMPLATE}/subservice/file-brain-viewer/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/schedules/app"
   rsync -a --delete "${ROOT_DIR}/dist/schedules/" "${AROZ_TEMPLATE}/subservice/schedules/app/"
-  mkdir -p "${AROZ_TEMPLATE}/subservice/jmovie/app"
-  rsync -a --delete "${ROOT_DIR}/dist/movie-editor/" "${AROZ_TEMPLATE}/subservice/jmovie/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/jmail/app"
   rsync -a --delete "${ROOT_DIR}/dist/jmail/" "${AROZ_TEMPLATE}/subservice/jmail/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/connectors/app"
@@ -419,7 +362,6 @@ prepare_arozos_template() {
   chmod +x "${AROZ_TEMPLATE}/subservice/file-brain-viewer/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/schedules/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/icon-test/start.sh"
-  chmod +x "${AROZ_TEMPLATE}/subservice/jmovie/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/jmail/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/connectors/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/safety-settings/start.sh"
@@ -478,11 +420,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 require_ripgrep
-prepare_hermes_hitl_browser_patch
-prepare_hermes_langfuse_system_patch
-prepare_hermes_content_filter_patch
-prepare_hermes_read_file_utf8_patch
-prepare_hermes_invoke_tool_post_hook_patch
+prepare_hermes_patches
 prepare_hermes_kanban_ws_patch
 start_local_camofox_if_needed
 export BROWSER_CDP_URL="${BROWSER_CDP_URL:-http://127.0.0.1:9222}"

@@ -80,6 +80,15 @@ async function createProxyServer() {
 }
 
 async function main() {
+  // gbrain 0.60 lets one process open the brain. A bridge that is stopped must end its own
+  // gbrain serve, or the serve keeps the brain and the next bridge cannot open it.
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.once(sig, () => {
+      log(`${sig}: stopping gbrain serve`);
+      bridge.stopServe();
+      setTimeout(() => process.exit(0), 3500).unref();
+    });
+  }
   bridge.spawnGbrainServe();
   bridge.startFilesystemWatch();
   bridge.startPeriodicReindex();

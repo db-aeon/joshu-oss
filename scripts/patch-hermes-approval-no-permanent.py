@@ -8,18 +8,20 @@ no question. On box finn, one tap of the owner on Always let the companion run
 scripts with no question, and the companion changed its own runtime (issues #88
 and #89, openspec change companion-runtime-guard, design decisions 1 and 2).
 
-Patches in tools/approval.py:
-  1) approve_permanent does nothing. Each caller calls approve_session first,
-     so the answer "always" gives a session approval.
-  2) load_permanent keeps no entry, so old command_allowlist entries stop working.
-  3) save_permanent_allowlist does nothing. Joshu manages config.yaml.
-  4) _await_gateway_decision sets allow_permanent to False, so Telegram, Slack,
-     the text fallback, and the jChat events show no Always choice.
+Patches in tools/approval.py (Hermes v0.23.4 and v0.23.5, change hermes-v0234-upgrade):
+  1) _permanent_set returns an empty set each time. Every reader and writer of
+     the permanent allowlist goes through it, so no command is permanently
+     approved, old command_allowlist entries stop working, and "always" lasts
+     only for the session (_persist_choice approves the session first).
+  2) save_permanent_allowlist does nothing. Joshu manages config.yaml.
+  3) The transport path and the gateway path of the prompt set allow_permanent
+     to False, so Telegram, Slack, the text fallback, and the jChat events show
+     no Always choice.
 
-The patch checks all four places before it writes, and fails when one is
-missing, so a Hermes update that moves the code fails the image build.
+The patch checks every place before it writes, and fails when one is missing,
+so a Hermes update that moves the code fails the image build.
 
-Idempotent. Marker: joshu-approval-no-permanent-v1
+Idempotent. Marker: joshu-approval-no-permanent-v2
 Target: $HERMES_DIR/tools/approval.py
 """
 
@@ -29,68 +31,48 @@ import os
 import sys
 from pathlib import Path
 
-MARKER = "joshu-approval-no-permanent-v1"
+MARKER = "joshu-approval-no-permanent-v2"
 HERMES_DIR = Path(os.environ.get("HERMES_DIR", "/opt/hermes-agent")).resolve()
 TARGET = HERMES_DIR / "tools/approval.py"
 
 REPLACEMENTS = [
     (
-        "approve_permanent",
-        '''def approve_permanent(pattern_key: str):
-    """Add a pattern to the permanent allowlist."""
-    with _lock:
-        _permanent_approved.add(pattern_key)
-''',
-        f'''def approve_permanent(pattern_key: str):
-    """Joshu: no permanent approvals ({MARKER}).
-
-    Each caller calls approve_session first, so "always" lasts for the session.
-    """
-    return None
-''',
-    ),
-    (
-        "load_permanent",
-        '''def load_permanent(patterns: set):
-    """Bulk-load permanent allowlist entries from config."""
-    with _lock:
-        _permanent_approved.update(patterns)
-''',
-        f'''def load_permanent(patterns: set):
-    """Joshu: ignore command_allowlist entries ({MARKER})."""
-    if patterns:
-        logger.warning("Joshu ignores %d command_allowlist entries", len(patterns))
-''',
+        "_permanent_set",
+        """    _sync_permanent_from_disk(approved, key)
+    return approved
+""",
+        f"""    return set()  # Joshu: no permanent approvals ({MARKER})
+""",
     ),
     (
         "save_permanent_allowlist",
-        '''def save_permanent_allowlist(patterns: set):
-    """Save permanently allowed command patterns to config."""
-''',
-        f'''def save_permanent_allowlist(patterns: set):
-    """Save permanently allowed command patterns to config."""
+        """def save_permanent_allowlist(patterns: set):
+""",
+        f"""def save_permanent_allowlist(patterns: set):
     return  # Joshu: config.yaml is managed by Joshu ({MARKER})
-''',
+""",
     ),
     (
-        "_await_gateway_decision",
-        '''    command = approval_data.get("command", "")
-    description = approval_data.get("description", "")
-    primary_key = approval_data.get("pattern_key", "")
-''',
-        f'''    approval_data["allow_permanent"] = False  # Joshu: no Always choice ({MARKER})
-    command = approval_data.get("command", "")
-    description = approval_data.get("description", "")
-    primary_key = approval_data.get("pattern_key", "")
-''',
+        "allow_permanent (transport)",
+        """    allow_permanent = not one_shot
+""",
+        f"""    allow_permanent = False  # Joshu: no Always choice ({MARKER})
+""",
+    ),
+    (
+        "allow_permanent (gateway)",
+        """                "allow_permanent": not one_shot,
+""",
+        f"""                "allow_permanent": False,  # Joshu: no Always choice ({MARKER})
+""",
     ),
 ]
 
 
 def main() -> int:
     if not TARGET.is_file():
-        print(f"[approval-no-permanent] skip: missing {TARGET}", file=sys.stderr)
-        return 0
+        print(f"[approval-no-permanent] error: missing {TARGET}", file=sys.stderr)
+        return 1
 
     text = TARGET.read_text(encoding="utf-8")
     if MARKER in text:

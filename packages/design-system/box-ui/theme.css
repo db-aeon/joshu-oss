@@ -1,0 +1,105 @@
+/*
+ * Box UI design language, draft 1: the Tailwind 4 theme.
+ *
+ * A box app imports Tailwind, then the tokens, then this file:
+ *
+ *   @import "tailwindcss";
+ *   @import "@joshu/design-system/box-ui/tokens.css";
+ *   @import "@joshu/design-system/box-ui/theme.css";
+ *
+ * The theme points Tailwind at the --ui- tokens, so the utilities follow the theme at run time,
+ * and dark mode needs no dark: classes. It also sets the color names that shadcn/ui components
+ * use (background, foreground, primary, muted, accent, and the others), so a component fetched
+ * from shadcn/ui takes the box UI colors as soon as it arrives. In shadcn/ui, "accent" is the
+ * hover and highlight fill, not the brand color, so it maps to --ui-hover. The brand color is
+ * "primary".
+ */
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  /* Box UI color names, e.g., bg-canvas, bg-surface, text-ink, bg-ok-tint. For meta text use
+     text-muted-foreground, because shadcn/ui uses "muted" for a background. */
+  --color-canvas: var(--ui-canvas);
+  --color-sidebar: var(--ui-sidebar);
+  --color-surface: var(--ui-surface);
+  --color-sunken: var(--ui-sunken);
+  --color-hover: var(--ui-hover);
+  --color-selected: var(--ui-selected);
+  --color-hairline: var(--ui-hairline);
+  --color-border: var(--ui-border);
+  --color-border-strong: var(--ui-border-strong);
+  --color-ink: var(--ui-ink);
+  --color-ink-2: var(--ui-ink-2);
+  --color-faint: var(--ui-faint);
+  --color-brand: var(--ui-accent);
+  --color-brand-hover: var(--ui-accent-hover);
+  --color-brand-ink: var(--ui-accent-ink);
+  --color-brand-tint: var(--ui-accent-tint);
+  --color-ok: var(--ui-ok);
+  --color-ok-tint: var(--ui-ok-tint);
+  --color-warn: var(--ui-warn);
+  --color-warn-tint: var(--ui-warn-tint);
+  --color-err: var(--ui-err);
+  --color-err-tint: var(--ui-err-tint);
+  --color-info: var(--ui-info);
+  --color-info-tint: var(--ui-info-tint);
+
+  /* shadcn/ui color names. Keep them pointed at the tokens above. */
+  --color-background: var(--ui-canvas);
+  --color-foreground: var(--ui-ink);
+  --color-card: var(--ui-surface);
+  --color-card-foreground: var(--ui-ink);
+  --color-popover: var(--ui-surface);
+  --color-popover-foreground: var(--ui-ink);
+  --color-primary: var(--ui-accent);
+  --color-primary-foreground: var(--ui-accent-ink);
+  --color-secondary: var(--ui-sunken);
+  --color-secondary-foreground: var(--ui-ink);
+  --color-muted: var(--ui-sunken);
+  --color-muted-foreground: var(--ui-muted);
+  --color-accent: var(--ui-hover);
+  --color-accent-foreground: var(--ui-ink);
+  --color-destructive: var(--ui-err);
+  --color-input: var(--ui-border);
+  --color-ring: var(--ui-accent);
+
+  /* Type. */
+  --font-sans: var(--ui-font-sans);
+  --font-mono: var(--ui-font-mono);
+  --text-xs: var(--ui-text-xs);
+  --text-xs--line-height: 1.35;
+  --text-sm: var(--ui-text-sm);
+  --text-sm--line-height: 1.4;
+  --text-md: var(--ui-text-md);
+  --text-md--line-height: var(--ui-leading-ui);
+  --text-base: var(--ui-text-base);
+  --text-base--line-height: var(--ui-leading-ui);
+  --text-prose: var(--ui-text-prose);
+  --text-prose--line-height: var(--ui-leading-prose);
+  --text-lg: var(--ui-text-lg);
+  --text-lg--line-height: var(--ui-leading-tight);
+  --text-xl: var(--ui-text-xl);
+  --text-xl--line-height: var(--ui-leading-tight);
+  --text-2xl: var(--ui-text-2xl);
+  --text-2xl--line-height: 1.15;
+  --font-weight-normal: var(--ui-weight-regular);
+  --font-weight-medium: var(--ui-weight-medium);
+  --font-weight-semibold: var(--ui-weight-strong);
+
+  /* Shape and depth. */
+  --radius-xs: var(--ui-radius-xs);
+  --radius-sm: var(--ui-radius-sm);
+  --radius-md: var(--ui-radius-md);
+  --radius-lg: var(--ui-radius-lg);
+  --radius-xl: var(--ui-radius-xl);
+  --shadow-sm: var(--ui-shadow-1);
+  --shadow-md: var(--ui-shadow-2);
+  --shadow-lg: var(--ui-shadow-3);
+  --shadow-xl: var(--ui-shadow-4);
+
+  /* Motion. Use duration-(--ui-duration-base) and ease-out on a transition. */
+  --ease-out: var(--ui-ease-out);
+  --ease-in-out: var(--ui-ease-in-out);
+  --ease-pop: var(--ui-ease-pop);
+}

@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@composio/core": "^0.10.0",
+    "@composio/core": "^0.27.0",
     "@joshu/app-sdk": "file:./packages/app-sdk",
     "@joshu/box-state": "file:./packages/box-state",
     "@joshu/email-signature": "file:./packages/email-signature",
+    "@joshu/hermes-gateway-client": "file:./packages/hermes-gateway-client",
     "@joshu/whiteboard-cwm": "file:./packages/whiteboard-cwm",
     "@js-temporal/polyfill": "^0.5.1",
     "@langfuse/otel": "^5.4.1",

@@ -17,15 +17,18 @@ const DEFAULT_CLOUD_IDLE_MS = 300_000;
 const LIVE_PROBE_TTL_MS = 30_000;
 const LIVE_PROBE_TIMEOUT_MS = 3_000;
 
-type CloudSession = {
+export type CloudSession = {
   browserId: string;
   cdpUrl: string;
   liveUrl: string;
   timeoutAt: number;
 };
 
-/** Why Joshu stopped the Browser Use Cloud session. */
-export type CloudBrowserStopReason = "idle" | "shutdown" | "orphan";
+/**
+ * Why Joshu stopped the Browser Use Cloud session. `owner` is the button
+ * "Restart browser" of the jWeb settings.
+ */
+export type CloudBrowserStopReason = "idle" | "shutdown" | "orphan" | "owner";
 
 type Lifecycle = {
   idleMs: number;
@@ -35,7 +38,7 @@ type Lifecycle = {
   onStop?: (reason: CloudBrowserStopReason) => void;
 };
 
-/** What the companion learns on its next browser_* call after an idle stop. */
+/** What the companion learns on its next browser_* call after an idle stop or a restart by the owner. */
 export type CloudBrowserRestartNotice = {
   stoppedAt: string;
   idleMinutes: number;
@@ -55,11 +58,30 @@ let liveEnsureInFlight: Promise<CloudSession> | null = null;
 let chain: Promise<unknown> = Promise.resolve();
 let lifecycle: Lifecycle | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
-let restartNotice: CloudBrowserRestartNotice | null = null;
+/**
+ * One restart notice for each browser. The key is the name of the worker browser, and "" is the
+ * shared browser. The first browser call for a browser after its stop gets the notice.
+ */
+const restartNotices = new Map<string, CloudBrowserRestartNotice>();
 
-function buildRestartNotice(stoppedAtMs: number, idleMs: number): CloudBrowserRestartNotice {
+function buildRestartNotice(
+  stoppedAtMs: number,
+  idleMs: number,
+  reason: "idle" | "owner" = "idle",
+): CloudBrowserRestartNotice {
   const stoppedAt = new Date(stoppedAtMs).toISOString();
   const idleMinutes = Math.max(1, Math.round(idleMs / 60_000));
+  if (reason === "owner") {
+    return {
+      stoppedAt,
+      idleMinutes,
+      message:
+        `The owner restarted the shared browser at ${stoppedAt} with the button "Restart browser" of jWeb. ` +
+        "The open tabs, carts, and half-filled forms from before are gone; saved logins usually survive. " +
+        "The website did not cause this. If you were in the middle of a checkout or a form, stage the page " +
+        "again. Call this tool again to continue.",
+    };
+  }
   return {
     stoppedAt,
     idleMinutes,
@@ -73,15 +95,53 @@ function buildRestartNotice(stoppedAtMs: number, idleMs: number): CloudBrowserRe
 }
 
 /**
- * Returns the restart notice of the last idle stop once, then clears it.
- * The browser ensure route hands it to the next Hermes browser_* call.
+ * Returns the restart notice of one browser once, then clears it. `browser` is the name of a worker
+ * browser, and "" is the shared browser. The browser ensure route hands the notice to the next
+ * Hermes browser call for that browser.
  */
-export function takeCloudBrowserRestartNotice(nowMs = Date.now()): CloudBrowserRestartNotice | null {
-  const notice = restartNotice;
-  restartNotice = null;
+export function takeCloudBrowserRestartNotice(nowMs = Date.now(), browser = ""): CloudBrowserRestartNotice | null {
+  const notice = restartNotices.get(browser);
+  restartNotices.delete(browser);
   if (!notice) return null;
   if (nowMs - Date.parse(notice.stoppedAt) > RESTART_NOTICE_MAX_AGE_MS) return null;
   return notice;
+}
+
+/** Why Joshu stopped a worker browser, in the words of the restart notice. */
+export type WorkerBrowserNoticeReason = "idle" | "closed" | "run_ended" | "task_ended";
+
+/**
+ * Keeps the restart notice of a worker browser that Joshu stopped. The worker that calls a browser
+ * tool for the same name again learns that its pages are gone.
+ */
+export function setWorkerBrowserRestartNotice(
+  browser: string,
+  reason: WorkerBrowserNoticeReason,
+  idleMs: number,
+  stoppedAtMs = Date.now(),
+): void {
+  if (!browser) return;
+  // Names of runs of Hermes cron jobs are new for each run, so old notices are dropped here.
+  for (const [name, notice] of restartNotices) {
+    if (stoppedAtMs - Date.parse(notice.stoppedAt) > RESTART_NOTICE_MAX_AGE_MS) restartNotices.delete(name);
+  }
+  const stoppedAt = new Date(stoppedAtMs).toISOString();
+  const idleMinutes = Math.max(1, Math.round(idleMs / 60_000));
+  const why =
+    reason === "idle" || reason === "closed"
+      ? `after ${idleMinutes} minutes with no browser call, to save cost`
+      : reason === "run_ended"
+        ? "because the run that used it ended"
+        : "because its Kanban task was done, blocked, or archived";
+  restartNotices.set(browser, {
+    stoppedAt,
+    idleMinutes,
+    message:
+      `Joshu stopped the browser of this task at ${stoppedAt} ${why}, and started a new browser for this call. ` +
+      "The open tabs, carts, and half-filled forms from before are gone; saved logins usually survive. " +
+      "The website did not cause this. If you were in the middle of a checkout or a form, stage the page " +
+      "again. Call this tool again to continue.",
+  });
 }
 
 export function cloudBrowserEnabled(projectRoot = process.cwd()): boolean {
@@ -161,6 +221,19 @@ export function cloudCdpUrl(): string {
   return session?.cdpUrl || "";
 }
 
+/**
+ * The CDP endpoint behind the CDP relay. It never starts a browser and does not count as browser
+ * activity. After an idle stop, a Hermes process that held a CDP socket reconnects to the relay by
+ * itself. When that reconnect woke the browser, a new browser started 2 seconds after each idle
+ * stop (issue #383). Hermes wakes the browser with `POST /api/browser/ensure` before each browser
+ * tool call, so the relay only needs the browser that runs.
+ */
+export function cloudBrowserRelayUpstream(): string {
+  const url = session?.cdpUrl;
+  if (!url) throw new Error("shared_browser_stopped");
+  return url;
+}
+
 /** Viewer URL with the Browser Use toolbar hidden. Empty when no session is up. */
 /**
  * Browser Use live view URL. With `browserChrome`, Browser Use shows its own
@@ -179,7 +252,7 @@ export function cloudLiveFrameUrl(opts: { browserChrome?: boolean } = {}): strin
   }
 }
 
-function parseSessionBody(body: {
+export function parseCloudSessionBody(body: {
   browserId?: string;
   cdpUrl?: string;
   liveUrl?: string;
@@ -197,7 +270,8 @@ function parseSessionBody(body: {
   };
 }
 
-async function cpFetch(path: string, init: RequestInit = {}): Promise<Response> {
+/** A call to the control plane with the instance-agent token of the box. */
+export async function cloudBrowserCpFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const base = controlPlaneBase();
   const token = bearer();
   if (!base || !token) throw new Error("cloud browser is not configured");
@@ -213,7 +287,7 @@ async function cpFetch(path: string, init: RequestInit = {}): Promise<Response> 
 /** Read active Browser Use session from control plane (GET). */
 export async function readCloudBrowserFromCp(): Promise<CloudSession | null> {
   if (!cloudBrowserConfigured()) return null;
-  const res = await cpFetch("/api/instances/browser-use/browsers", {
+  const res = await cloudBrowserCpFetch("/api/instances/browser-use/browsers", {
     method: "GET",
     signal: AbortSignal.timeout(15_000),
   });
@@ -228,11 +302,11 @@ export async function readCloudBrowserFromCp(): Promise<CloudSession | null> {
     liveUrl?: string;
     timeoutAt?: string;
   };
-  return parseSessionBody(body);
+  return parseCloudSessionBody(body);
 }
 
 async function postAction(action: "ensure" | "stop"): Promise<CloudSession | null> {
-  const res = await cpFetch("/api/instances/browser-use/browsers", {
+  const res = await cloudBrowserCpFetch("/api/instances/browser-use/browsers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action }),
@@ -252,7 +326,7 @@ async function postAction(action: "ensure" | "stop"): Promise<CloudSession | nul
     liveUrl?: string;
     timeoutAt?: string;
   };
-  return parseSessionBody(body);
+  return parseCloudSessionBody(body);
 }
 
 async function hydrateSession(next: CloudSession): Promise<void> {
@@ -298,9 +372,11 @@ async function stopOnce(reason: CloudBrowserStopReason): Promise<void> {
   session = null;
   lastTouch = 0;
   if (!wasUp) return;
-  // Only an idle stop loses pages that a companion may still count on; a
+  // An idle stop and a restart by the owner lose pages that a companion may still count on; a
   // shutdown ends the companion turns too, and an orphan had no owner on this process.
-  if (reason === "idle") restartNotice = buildRestartNotice(Date.now(), idleForMs);
+  if (reason === "idle" || reason === "owner") {
+    restartNotices.set("", buildRestartNotice(Date.now(), idleForMs, reason));
+  }
   try {
     lifecycle?.onStop?.(reason);
   } catch (err) {
@@ -309,7 +385,7 @@ async function stopOnce(reason: CloudBrowserStopReason): Promise<void> {
 }
 
 /** Does the CDP discovery endpoint still answer? Browser Use returns 502 once a browser is gone. */
-async function cdpEndpointAlive(cdpUrl: string): Promise<boolean> {
+export async function cdpEndpointAlive(cdpUrl: string): Promise<boolean> {
   const base = cdpUrl.replace(/^ws(s?):\/\//i, "http$1://").replace(/\/+$/, "");
   try {
     const res = await fetch(`${base}/json/version`, {
@@ -355,6 +431,26 @@ export function ensureLiveCloudBrowser(): Promise<CloudSession> {
   return liveEnsureInFlight;
 }
 
+/**
+ * The owner clicked "Restart browser" in jWeb: stop the shared browser and start a new one on
+ * the same profile. The companion gets the restart notice on its next browser_* call.
+ */
+export function restartCloudBrowserForOwner(): Promise<CloudSession> {
+  // The stop and the new start are one step on the chain. With two steps, the reconcile of the
+  // lifecycle timer could run between them, find the new browser on the control plane, and stop
+  // it as an orphan (seen on a box: a third browser had to start, about 18 seconds later).
+  const restart = async () => {
+    await stopOnce("owner");
+    return ensureOnce();
+  };
+  const run = chain.then(restart, restart);
+  chain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export async function stopCloudBrowser(reason: CloudBrowserStopReason): Promise<void> {
   const stop = () => stopOnce(reason);
   const run = chain.then(stop, stop);
@@ -368,8 +464,20 @@ export async function stopCloudBrowser(reason: CloudBrowserStopReason): Promise<
 /**
  * Sync in-memory state with control plane — kills orphan browsers after restart
  * when nothing is busy (handoff, sidecar, recent Hermes browser tools).
+ *
+ * The reconcile runs on the same chain as each start and stop, so it never reads the control
+ * plane in the middle of one of them.
  */
-export async function reconcileCloudBrowserState(): Promise<void> {
+export function reconcileCloudBrowserState(): Promise<void> {
+  const run = chain.then(reconcileOnce, reconcileOnce);
+  chain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function reconcileOnce(): Promise<void> {
   if (!lifecycle || !cloudBrowserConfigured()) return;
   const remote = await readCloudBrowserFromCp().catch((err) => {
     console.warn("[cloud-browser] reconcile read failed:", (err as Error).message);
@@ -379,6 +487,9 @@ export async function reconcileCloudBrowserState(): Promise<void> {
     session = null;
     return;
   }
+  // The browser of this process is not an orphan. A tick can queue a reconcile while the
+  // session is empty, and a start that was already on the chain fills it before the reconcile runs.
+  if (session && session.browserId === remote.browserId) return;
   if (lifecycle.busy()) {
     await hydrateSession(remote);
     if (lastTouch === 0) touchCloudBrowser();
@@ -498,7 +609,7 @@ export function resetCloudBrowserStateForTests(): void {
   lastHermesBrowserActivity = 0;
   lastLiveProbeAt = 0;
   liveEnsureInFlight = null;
-  restartNotice = null;
+  restartNotices.clear();
   chain = Promise.resolve();
   lifecycle = null;
   if (timer) {

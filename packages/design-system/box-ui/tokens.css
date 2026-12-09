@@ -1,0 +1,173 @@
+/*
+ * Box UI design language, draft 1 (2026-11-29).
+ *
+ * These tokens are a draft for review. No app imports this file yet. When the draft is approved,
+ * the tokens replace tokens.css, typography.css, and base.css of @joshu/design-system.
+ * The rules for using the tokens are in the box UI design document. theme.css maps the tokens
+ * into Tailwind 4 and into the color names of shadcn/ui.
+ *
+ * Every token has the prefix --ui- so that the draft can load next to the old tokens while
+ * the apps move over one at a time. Light mode is the default. Dark mode sets the same names
+ * under [data-theme="dark"] on the root element.
+ *
+ * Text contrast (WCAG 2.1, checked with a script on 2026-11-29):
+ *   --ui-ink on --ui-canvas 17.7:1, --ui-ink-2 11.1:1, --ui-muted 5.8:1.
+ *   --ui-faint is 3.4:1, so use it only for placeholders, disabled text, and icons.
+ *   White on --ui-accent 5.8:1. Each status text on its own tint 4.5:1 or more.
+ */
+
+:root {
+  /* Neutrals: warm off-white surfaces with dark warm-grey ink. */
+  --ui-canvas: #fbfaf7;          /* app background */
+  --ui-sidebar: #f6f5f1;         /* sidebars and side rails */
+  --ui-surface: #ffffff;         /* cards, composer, menus, dialogs */
+  --ui-sunken: #f2f1ed;          /* code, wells, the owner's own messages */
+  --ui-hover: #efeeea;           /* row and control hover */
+  --ui-selected: #e9e8e3;        /* selected row */
+  --ui-hairline: #ebeae6;        /* dividers inside a surface */
+  --ui-border: #dedcd7;          /* edges of fields and cards */
+  --ui-border-strong: #c9c7c1;   /* field focus edge and hovered field */
+
+  --ui-ink: #141413;             /* titles and body text */
+  --ui-ink-2: #3a3936;           /* labels and secondary text */
+  --ui-muted: #64625d;           /* meta text, timestamps, step lines */
+  --ui-faint: #8a8883;           /* placeholders, disabled text, quiet icons */
+
+  /* One accent. Blue keeps the Joshu action color, at a softer value. */
+  --ui-accent: #2d5fcf;
+  --ui-accent-hover: #244fb0;
+  --ui-accent-ink: #ffffff;      /* text on an accent fill */
+  --ui-accent-tint: #e4ecfb;     /* selected chips, the focus halo, info notes */
+  --ui-focus-ring: 0 0 0 2px var(--ui-canvas), 0 0 0 4px color-mix(in srgb, var(--ui-accent) 55%, transparent);
+
+  /* Status. Each pair is a text color and a tint for a chip or a note. */
+  --ui-ok: #1d7a58;      --ui-ok-tint: #e3f1ea;     /* done, connected, approved */
+  --ui-warn: #8a5a00;    --ui-warn-tint: #f8ecd2;   /* waits on the owner, needs attention */
+  --ui-err: #b4382f;     --ui-err-tint: #f9e3e0;    /* failed, blocked, rejected */
+  --ui-info: #2d5fcf;    --ui-info-tint: #e4ecfb;   /* running, new */
+
+  /* Type. Inter for all text, JetBrains Mono for code. "Inter Variable" and "JetBrains Mono Variable" are the
+     family names of the variable fonts from Fontsource, which a box app serves itself. */
+  --ui-font-sans: "Inter", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ui-font-mono: "JetBrains Mono", "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --ui-text-xs: 11.5px;   /* badges and kind labels */
+  --ui-text-sm: 13px;     /* meta, chips, table cells */
+  --ui-text-md: 14px;     /* default UI text in dense app surfaces */
+  --ui-text-base: 15px;   /* body text, messages, fields */
+  --ui-text-prose: 16px;  /* the companion's long answers */
+  --ui-text-lg: 18px;     /* section titles */
+  --ui-text-xl: 22px;     /* window and page titles */
+  --ui-text-2xl: 30px;    /* empty-state and welcome headings */
+
+  --ui-leading-tight: 1.25;
+  --ui-leading-ui: 1.45;
+  --ui-leading-prose: 1.6;
+
+  --ui-weight-regular: 420;
+  --ui-weight-medium: 520;
+  --ui-weight-strong: 600;
+  --ui-tracking-ui: -0.005em;
+
+  /* Space: a 4 px scale. */
+  --ui-space-0-5: 2px;
+  --ui-space-1: 4px;
+  --ui-space-1-5: 6px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-5: 20px;
+  --ui-space-6: 24px;
+  --ui-space-8: 32px;
+  --ui-space-10: 40px;
+  --ui-space-12: 48px;
+
+  /* Control heights. */
+  --ui-control-sm: 28px;
+  --ui-control-md: 32px;
+  --ui-control-lg: 40px;
+  --ui-row: 36px;               /* list and task rows */
+
+  /* Shape. */
+  --ui-radius-xs: 5px;          /* inline code, kind labels */
+  --ui-radius-sm: 6px;          /* chips, tags, small buttons */
+  --ui-radius-md: 8px;          /* buttons, fields, rows, menu items */
+  --ui-radius-lg: 12px;         /* cards, composer, menus, popovers */
+  --ui-radius-xl: 14px;         /* windows and dialogs */
+  --ui-radius-pill: 999px;
+
+  /* Elevation. Level 0 is flat. Each level adds a hairline edge and a soft shadow lit from above. */
+  --ui-shadow-1: 0 0 0 1px rgba(20, 20, 19, 0.06), 0 1px 2px rgba(20, 20, 19, 0.04);
+  --ui-shadow-2: 0 0 0 1px rgba(20, 20, 19, 0.06), 0 1px 2px rgba(20, 20, 19, 0.035), 0 6px 24px -8px rgba(20, 20, 19, 0.09);
+  --ui-shadow-3: 0 0 0 1px rgba(20, 20, 19, 0.07), 0 1px 2px rgba(20, 20, 19, 0.04), 0 12px 32px -8px rgba(20, 20, 19, 0.16);
+  --ui-shadow-4: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 60px -20px rgba(0, 0, 0, 0.25);
+
+  /* Motion. One duration scale and one house ease. See "Motion" in the box UI design document. */
+  --ui-duration-instant: 0ms;     /* parts the owner uses many times a day */
+  --ui-duration-fast: 150ms;      /* close, text swap, checkbox fill */
+  --ui-duration-base: 250ms;      /* open a menu, popover, dialog, or tab */
+  --ui-duration-medium: 350ms;    /* toast in, streamed word, toggle, check draw */
+  --ui-duration-slow: 450ms;      /* entrances the owner sees rarely, the done check */
+  --ui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ui-ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
+  --ui-ease-pop: cubic-bezier(0.34, 1.36, 0.64, 1);   /* about 4% overshoot, for badges and checks only */
+  --ui-stagger: 40ms;
+  --ui-enter-distance: 12px;
+  --ui-enter-blur: 3px;
+  --ui-menu-scale: 0.97;
+  --ui-dialog-scale: 0.96;
+
+  /* Layout. */
+  --ui-sidebar-w: 260px;
+  --ui-thread-w: 720px;
+  --ui-dialog-w: 480px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --ui-canvas: #161615;
+  --ui-sidebar: #121211;
+  --ui-surface: #1e1e1d;
+  --ui-sunken: #252524;
+  --ui-hover: #242423;
+  --ui-selected: #2b2b2a;
+  --ui-hairline: #262625;
+  --ui-border: #363634;
+  --ui-border-strong: #4a4a47;
+
+  --ui-ink: #f4f3ef;
+  --ui-ink-2: #d6d4ce;
+  --ui-muted: #a8a6a0;
+  --ui-faint: #7e7c77;
+
+  --ui-accent: #7aa2f7;
+  --ui-accent-hover: #93b4f8;
+  --ui-accent-ink: #111111;
+  --ui-accent-tint: #18233a;
+
+  --ui-ok: #5fc79c;      --ui-ok-tint: #17291f;
+  --ui-warn: #e8b75a;    --ui-warn-tint: #2e2514;
+  --ui-err: #f08a80;     --ui-err-tint: #33191a;
+  --ui-info: #8fb0f5;    --ui-info-tint: #18233a;
+
+  --ui-shadow-1: 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --ui-shadow-2: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 8px 24px -10px rgba(0, 0, 0, 0.6);
+  --ui-shadow-3: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 36px -10px rgba(0, 0, 0, 0.75);
+  --ui-shadow-4: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 60px -20px rgba(0, 0, 0, 0.8);
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ui-duration-fast: 0ms;
+    --ui-duration-base: 0ms;
+    --ui-duration-medium: 0ms;
+    --ui-duration-slow: 0ms;
+    --ui-enter-distance: 0px;
+    --ui-enter-blur: 0px;
+    --ui-menu-scale: 1;
+    --ui-dialog-scale: 1;
+  }
+}

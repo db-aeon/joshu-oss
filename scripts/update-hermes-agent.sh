@@ -14,7 +14,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HERMES_DIR="${HERMES_DIR:-/Users/danbenyamin/Documents/dev/hermes-agent}"
+# Default: the Hermes checkout next to the Joshu checkout.
+HERMES_DIR="${HERMES_DIR:-$(cd "${ROOT_DIR}/.." && pwd)/hermes-agent}"
 HERMES_UPSTREAM_REPO="${HERMES_UPSTREAM_REPO:-https://github.com/NousResearch/hermes-agent.git}"
 HERMES_UPSTREAM_REMOTE="${HERMES_UPSTREAM_REMOTE:-upstream}"
 SNAPSHOT_ROOT="${SNAPSHOT_ROOT:-${ROOT_DIR}/.local/hermes-update-snapshots}"
@@ -22,31 +23,20 @@ LATEST_LINK="${SNAPSHOT_ROOT}/latest"
 
 RELEASE_JSON="${ROOT_DIR}/deploy/RELEASE.json"
 ENV_EXAMPLE="${ROOT_DIR}/.env.example"
-HITL_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-hitl-patch.sh"
-LANGFUSE_SYSTEM_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-langfuse-system-patch.sh"
-CONTENT_FILTER_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-content-filter-patch.sh"
-READ_FILE_UTF8_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-read-file-utf8-patch.sh"
-DSML_STREAM_SCRUB_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-dsml-stream-scrub.sh"
-OPENROUTER_DATA_COLLECTION_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-openrouter-data-collection.sh"
-STALE_STREAM_KEEPALIVE_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-stale-stream-keepalive.sh"
-INVOKE_TOOL_POST_HOOK_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-invoke-tool-post-hook-patch.sh"
-KANBAN_WORKER_TERMINATE_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-kanban-worker-terminate-on-complete.sh"
-EA_KANBAN_NO_AUTODECOMPOSE_PATCH_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-ea-kanban-no-autodecompose.sh"
+APPLY_PATCHES_SCRIPT="${ROOT_DIR}/scripts/apply-hermes-patches.sh"
+PLUGIN_SCRIPT="${ROOT_DIR}/scripts/install-hermes-plugin.sh"
+DOCKERFILE="${ROOT_DIR}/deploy/Dockerfile"
 
-# Match deploy/Dockerfile image extras; local dev may use broader extras via HERMES_LOCAL_EXTRAS.
-HERMES_IMAGE_EXTRAS="${HERMES_IMAGE_EXTRAS:-cli,pty,mcp,acp,google,bedrock,web,youtube,voice,messaging}"
-# Default to image parity for fast, reliable installs. Override with all,dev for full Hermes dev.
-HERMES_LOCAL_EXTRAS="${HERMES_LOCAL_EXTRAS:-${HERMES_IMAGE_EXTRAS}}"
-HERMES_AIOHTTP_CONSTRAINT="${HERMES_AIOHTTP_CONSTRAINT:-aiohttp>=3.13.3,<4}"
-
-# Joshu expects these after Hermes dependency refreshes (docs/local-installation.md).
-HINDSIGHT_PIP_SPECS=(
-  "hindsight-api-slim[embedded-db]==0.7.2"
-  "hindsight-client==0.7.2"
-  "pg0-embedded==0.14.2"
-)
-# Optional Hermes bundled plugin (observability/langfuse); not in [all] extras.
-HERMES_OBSERVABILITY_PIP_SPECS=(langfuse)
+# Hermes v0.23 installs its core dependencies only on Python 3.14, from its uv.lock (pip cannot
+# resolve it). The environment is ${HERMES_DIR}/.venv; ${HERMES_DIR}/venv links to it, as in the
+# image (change hermes-v0234-upgrade).
+HERMES_PYTHON_VERSION="${HERMES_PYTHON_VERSION:-3.14}"
+HERMES_LOCAL_EXTRAS="${HERMES_LOCAL_EXTRAS:-all messaging anthropic bedrock}"
+# The Hindsight server runs in its own environment; the Hindsight plugin goes into the Hermes
+# environment and into the plugins of $HERMES_HOME. Versions come from deploy/Dockerfile.
+HINDSIGHT_VENV="${HINDSIGHT_VENV:-${ROOT_DIR}/.local/hindsight/venv}"
+HERMES_PLUGINS_DIR="${HERMES_PLUGINS_DIR:-${ROOT_DIR}/.local/hermes-plugins}"
+HERMES_HOME_DIR="${HERMES_HOME:-${HOME}/.hermes}"
 
 log() {
   printf '[hermes-update] %s\n' "$*"
@@ -165,10 +155,6 @@ hermes_git_head() {
   git -C "${HERMES_DIR}" rev-parse HEAD
 }
 
-hermes_has_browser_tool() {
-  [[ -f "${HERMES_DIR}/tools/browser_tool.py" ]]
-}
-
 create_snapshot() {
   local snapshot_id="$1"
   local target_tag="$2"
@@ -188,8 +174,8 @@ create_snapshot() {
     cp "${ENV_EXAMPLE}" "${snapshot_dir}/.env.example"
   fi
 
-  if [[ -x "${HERMES_DIR}/venv/bin/pip" ]]; then
-    "${HERMES_DIR}/venv/bin/pip" freeze > "${snapshot_dir}/hermes-venv.freeze.txt"
+  if [[ -x "${HERMES_DIR}/venv/bin/python" ]] && command -v uv >/dev/null 2>&1; then
+    uv pip freeze --python "${HERMES_DIR}/venv/bin/python" > "${snapshot_dir}/hermes-venv.freeze.txt"
   else
     : > "${snapshot_dir}/hermes-venv.freeze.txt"
   fi
@@ -283,17 +269,15 @@ PY
   git -C "${HERMES_DIR}" fetch "${HERMES_UPSTREAM_REMOTE}" --tags --prune || true
   git -C "${HERMES_DIR}" checkout --detach "${hermes_head}"
 
-  if [[ -s "${snapshot_dir}/hermes-venv.freeze.txt" && -x "${HERMES_DIR}/venv/bin/pip" ]]; then
-    log "restoring Hermes virtualenv packages from snapshot freeze"
-    "${HERMES_DIR}/venv/bin/pip" install -r "${snapshot_dir}/hermes-venv.freeze.txt"
+  if [[ -s "${snapshot_dir}/hermes-venv.freeze.txt" && -x "${HERMES_DIR}/venv/bin/python" ]]; then
+    log "restoring Hermes environment packages from snapshot freeze"
+    uv pip sync --python "${HERMES_DIR}/venv/bin/python" "${snapshot_dir}/hermes-venv.freeze.txt"
   fi
 
-  if [[ -x "${HITL_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${HITL_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${LANGFUSE_SYSTEM_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${LANGFUSE_SYSTEM_PATCH_SCRIPT}" || true
-  fi
+  # The Hermes patches of this Joshu checkout target the Hermes pin of this checkout. An older
+  # Hermes needs the patches of the Joshu release that pinned it.
+  HERMES_DIR="${HERMES_DIR}" bash "${APPLY_PATCHES_SCRIPT}" \
+    || log "warning: Hermes patches did not apply to ${hermes_head}; use the Joshu release of that Hermes pin"
 
   if command -v node >/dev/null 2>&1; then
     node "${ROOT_DIR}/scripts/sync-vps-hermes-pin.mjs" || true
@@ -304,36 +288,77 @@ PY
   log "hermes HEAD: $(hermes_git_head)"
 }
 
+dockerfile_arg() {
+  sed -n "s/^ARG $1=//p" "${DOCKERFILE}" | head -n 1
+}
+
 install_hermes_dependencies() {
-  local mode="$1" # local | image-parity
-  local extras
-
-  [[ -d "${HERMES_DIR}/venv" ]] || die "missing ${HERMES_DIR}/venv; create a venv before updating"
-
-  extras="${HERMES_LOCAL_EXTRAS}"
-  if [[ "${mode}" == "image-parity" ]]; then
-    extras="${HERMES_IMAGE_EXTRAS}"
-  fi
-
-  log "reinstalling Hermes editable install (.[${extras}]) in ${HERMES_DIR}"
+  require_command uv
+  local extras=() extra
+  for extra in ${HERMES_LOCAL_EXTRAS}; do
+    extras+=(--extra "${extra}")
+  done
+  log "installing Hermes from uv.lock on Python ${HERMES_PYTHON_VERSION} (${HERMES_LOCAL_EXTRAS})"
   (
     cd "${HERMES_DIR}"
-    ./venv/bin/pip install --upgrade pip setuptools wheel
-    ./venv/bin/pip install -e ".[${extras}]" "${HERMES_AIOHTTP_CONSTRAINT}"
-    # Keep Hermes' mcp/starlette pins through the extra installs (same guard as
-    # deploy/Dockerfile): claude-agent-sdk via hindsight would otherwise pull mcp 2.x
-    # and Hermes silently disables all HTTP MCP servers.
-    local pins
-    pins="$(mktemp)"
-    ./venv/bin/pip freeze | grep -iE '^(mcp|starlette)==' >"${pins}" || true
-    log "restoring Joshu Hindsight packages in Hermes venv"
-    ./venv/bin/pip install -c "${pins}" "${HINDSIGHT_PIP_SPECS[@]}"
-    log "restoring Langfuse SDK for observability/langfuse plugin"
-    ./venv/bin/pip install -c "${pins}" "${HERMES_OBSERVABILITY_PIP_SPECS[@]}"
-    rm -f "${pins}"
-    ./venv/bin/python -c 'from mcp.client.streamable_http import streamablehttp_client' \
-      || die "mcp HTTP client unavailable in Hermes venv; HTTP MCP servers would be disabled"
+    UV_PYTHON="${HERMES_PYTHON_VERSION}" uv sync --frozen --no-dev "${extras[@]}"
+    # Joshu paths name venv/, as in the image.
+    if [[ -d venv && ! -L venv ]]; then
+      log "moving the old pip environment ${HERMES_DIR}/venv to venv.pre-v0.23"
+      rm -rf venv.pre-v0.23
+      mv venv venv.pre-v0.23
+    fi
+    ln -sfn .venv venv
   )
+  "${HERMES_DIR}/venv/bin/python" -c 'import sys; assert sys.version_info[:2] >= (3, 14), sys.version' \
+    || die "the Hermes environment is not Python ${HERMES_PYTHON_VERSION}"
+}
+
+install_hindsight() {
+  local server_version plugin_ref
+  server_version="$(dockerfile_arg HINDSIGHT_API_VERSION)"
+  plugin_ref="$(dockerfile_arg HINDSIGHT_PLUGIN_REF)"
+  [[ -n "${server_version}" && -n "${plugin_ref}" ]] || die "Hindsight versions not found in ${DOCKERFILE}"
+
+  log "installing the Hindsight server ${server_version} in ${HINDSIGHT_VENV}"
+  mkdir -p "$(dirname "${HINDSIGHT_VENV}")"
+  [[ -x "${HINDSIGHT_VENV}/bin/python" ]] || python3 -m venv "${HINDSIGHT_VENV}"
+  "${HINDSIGHT_VENV}/bin/pip" install -q "hindsight-api-slim[embedded-db]==${server_version}"
+
+  install_plugin hindsight "$(dockerfile_arg HINDSIGHT_PLUGIN_REPO)" "${plugin_ref}" \
+    hindsight-integrations/hermes hindsight_client
+  log "set HINDSIGHT_API_BIN=${HINDSIGHT_VENV}/bin/hindsight-api for the local stack"
+}
+
+# install_plugin <name> <repo> <commit> <subdir> <import>: the same install as the image build,
+# then a copy into $HERMES_HOME/plugins, as vps-start.sh does at each box start.
+install_plugin() {
+  local name="$1" repo="$2" ref="$3" subdir="$4" module="$5"
+  [[ -n "${repo}" && -n "${ref}" ]] || die "the ${name} plugin pin is not in ${DOCKERFILE}"
+  HERMES_PYTHON="${HERMES_DIR}/venv/bin/python" PLUGIN_REPO="${repo}" PLUGIN_REF="${ref}" \
+    PLUGIN_SUBDIR="${subdir}" PLUGIN_DIR="${HERMES_PLUGINS_DIR}/${name}" PLUGIN_IMPORT="${module}" \
+    bash "${PLUGIN_SCRIPT}"
+  mkdir -p "${HERMES_HOME_DIR}/plugins"
+  rm -rf "${HERMES_HOME_DIR}/plugins/${name}"
+  cp -a "${HERMES_PLUGINS_DIR}/${name}" "${HERMES_HOME_DIR}/plugins/${name}"
+}
+
+install_langfuse() {
+  install_plugin langfuse "$(dockerfile_arg LANGFUSE_PLUGIN_REPO)" "$(dockerfile_arg LANGFUSE_PLUGIN_REF)" \
+    langfuse langfuse
+}
+
+apply_joshu_patches() {
+  HERMES_DIR="${HERMES_DIR}" bash "${APPLY_PATCHES_SCRIPT}"
+}
+
+verify_hermes_checkout() {
+  [[ -x "${HERMES_DIR}/venv/bin/hermes" ]] || die "missing ${HERMES_DIR}/venv/bin/hermes; run update first"
+  "${HERMES_DIR}/venv/bin/python" -c 'import sys; assert sys.version_info[:2] >= (3, 14), sys.version' \
+    || die "the Hermes environment is not Python ${HERMES_PYTHON_VERSION}"
+  # The Hermes patches are idempotent: a run on a patched checkout changes nothing.
+  apply_joshu_patches >/dev/null || die "the Joshu Hermes patches do not apply to ${HERMES_DIR}"
+  log "verified: Python 3.14 environment and the Joshu Hermes patches"
 }
 
 checkout_release_commit() {
@@ -345,64 +370,6 @@ checkout_release_commit() {
 
   git -C "${HERMES_DIR}" fetch "${HERMES_UPSTREAM_REMOTE}" --tags --prune
   git -C "${HERMES_DIR}" checkout --detach "${commit_sha}"
-}
-
-apply_hitl_patch_if_needed() {
-  [[ -x "${HITL_PATCH_SCRIPT}" ]] || die "missing patch helper: ${HITL_PATCH_SCRIPT}"
-  # Exit code 2 means the script applied a patch (restart the gateway), not a failure.
-  HERMES_DIR="${HERMES_DIR}" bash "${HITL_PATCH_SCRIPT}" || [[ $? -eq 2 ]]
-}
-
-apply_langfuse_system_patch_if_needed() {
-  if [[ -x "${LANGFUSE_SYSTEM_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${LANGFUSE_SYSTEM_PATCH_SCRIPT}" || true
-  fi
-}
-
-apply_skill_evolution_patch_if_needed() {
-  local script="${ROOT_DIR}/scripts/apply-hermes-skill-evolution-patch.sh"
-  if [[ -x "${script}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${script}" || true
-  fi
-}
-
-apply_factory_skill_background_writes_if_needed() {
-  local script="${ROOT_DIR}/scripts/apply-hermes-factory-skill-background-writes.sh"
-  if [[ -f "${script}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${script}" || true
-  fi
-}
-
-apply_content_filter_patch_if_needed() {
-  if [[ -x "${CONTENT_FILTER_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${CONTENT_FILTER_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${READ_FILE_UTF8_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${READ_FILE_UTF8_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${DSML_STREAM_SCRUB_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${DSML_STREAM_SCRUB_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${OPENROUTER_DATA_COLLECTION_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${OPENROUTER_DATA_COLLECTION_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${STALE_STREAM_KEEPALIVE_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${STALE_STREAM_KEEPALIVE_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${INVOKE_TOOL_POST_HOOK_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${INVOKE_TOOL_POST_HOOK_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${EA_KANBAN_NO_AUTODECOMPOSE_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${EA_KANBAN_NO_AUTODECOMPOSE_PATCH_SCRIPT}" || true
-  fi
-  if [[ -x "${KANBAN_WORKER_TERMINATE_PATCH_SCRIPT}" ]]; then
-    HERMES_DIR="${HERMES_DIR}" bash "${KANBAN_WORKER_TERMINATE_PATCH_SCRIPT}" || true
-  fi
-}
-
-verify_hermes_checkout() {
-  hermes_has_browser_tool || die "Hermes checkout is missing tools/browser_tool.py (the CDP browser guards patch needs it)"
-  log "verified tools/browser_tool.py"
 }
 
 cmd_status() {
@@ -453,9 +420,7 @@ PY
 
 cmd_verify() {
   verify_hermes_checkout
-  if [[ -x "${HERMES_DIR}/venv/bin/hermes" ]]; then
-    "${HERMES_DIR}/venv/bin/hermes" --version || true
-  fi
+  "${HERMES_DIR}/venv/bin/hermes" --version || true
   log "optional local checks:"
   log "  cd ${ROOT_DIR} && npm run dev:arozos"
   log "  cd ${ROOT_DIR} && npm run hindsight:smoke"
@@ -528,12 +493,10 @@ cmd_update() {
   log "rollback with: scripts/update-hermes-agent.sh rollback ${snapshot_id}"
 
   checkout_release_commit "${RELEASE_COMMIT}"
-  install_hermes_dependencies local
-  apply_hitl_patch_if_needed
-  apply_langfuse_system_patch_if_needed
-  apply_skill_evolution_patch_if_needed
-  apply_factory_skill_background_writes_if_needed
-  apply_content_filter_patch_if_needed
+  install_hermes_dependencies
+  apply_joshu_patches
+  install_hindsight
+  install_langfuse
   verify_hermes_checkout
 
   if [[ "${skip_deploy_pin}" -ne 1 ]]; then
@@ -550,7 +513,7 @@ cmd_update() {
   log "next steps:"
   log "  1. Restart local stack and exercise the shared browser (jWeb + a Hermes browser tool)"
   log "  2. cd ${ROOT_DIR} && npm run hindsight:smoke"
-  log "  3. cd ${ROOT_DIR} && npm run vps:build-image"
+  log "  3. run workflow joshu-sandbox-image on GitHub (never build the image locally)"
   log "If testing fails: scripts/update-hermes-agent.sh rollback ${snapshot_id}"
 }
 
@@ -568,8 +531,9 @@ Environment:
   HERMES_UPSTREAM_REPO       Upstream git URL (default: NousResearch/hermes-agent)
   HERMES_UPSTREAM_REMOTE     Remote name for upstream fetches (default: upstream)
   SNAPSHOT_ROOT              Snapshot directory (default: ${SNAPSHOT_ROOT})
-  HERMES_IMAGE_EXTRAS        pip extras; must match deploy/Dockerfile install line
-  HERMES_LOCAL_EXTRAS        pip extras for local venv (defaults to HERMES_IMAGE_EXTRAS)
+  HERMES_PYTHON_VERSION      Python of the Hermes environment (default: ${HERMES_PYTHON_VERSION})
+  HERMES_LOCAL_EXTRAS        uv extras of the Hermes environment (default: ${HERMES_LOCAL_EXTRAS})
+  HINDSIGHT_VENV             Environment of the Hindsight server (default: ${HINDSIGHT_VENV})
 EOF
 }
 

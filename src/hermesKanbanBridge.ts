@@ -18,7 +18,11 @@ export type KanbanBridgeAction =
   | "archive_stale_blocked"
   | "reopen"
   | "find_open_by_text"
-  | "set_skills";
+  | "set_skills"
+  | "notify_subscribe"
+  | "reclaim"
+  | "archive_board"
+  | "list_tenant";
 
 export type KanbanBridgePayload = Record<string, unknown> & { action: KanbanBridgeAction };
 
@@ -53,6 +57,10 @@ export type KanbanTaskSummary = {
     trigger?: string | null;
     protocol_violations?: number | null;
   } | null;
+  /** Tenant of the task. Tenant `owner` is the owner-task mark (change owner-projects). */
+  tenant?: string | null;
+  created_by?: string | null;
+  goal_mode?: boolean;
   created_at?: number | string;
   completed_at?: number | string;
   recent_comments?: Array<{

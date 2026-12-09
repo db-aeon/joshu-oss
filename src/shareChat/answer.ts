@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveBoxSecret } from "../boxSecrets/resolve.js";
 import { getHermesHomeDir } from "../hermesVoiceRuntime.js";
-import { JOSHU_OPENROUTER_DEFAULT_MODEL, withOpenRouterDataPolicy } from "../joshuOpenRouterDefaults.js";
+import { JOSHU_OPENROUTER_DEFAULT_MODEL, withOpenRouterDataPolicy, joshuOpenRouterHeaders } from "../joshuOpenRouterDefaults.js";
 import { withJoshuLlmObservation } from "../observability/langfuse.js";
 import { openRouterUsageToLangfuseDetails, type OpenRouterUsage } from "../day0/llm.js";
 import type { ShareScope } from "./shareScope.js";
@@ -172,8 +172,7 @@ async function streamLlmAnswerCore(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": "https://joshu.local",
-      "X-Title": "Joshu Share Chat",
+      ...joshuOpenRouterHeaders("share-chat"),
     },
     body: JSON.stringify(
       withOpenRouterDataPolicy({

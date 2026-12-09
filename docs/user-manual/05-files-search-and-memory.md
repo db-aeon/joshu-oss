@@ -22,6 +22,8 @@ When an important email arrives, your companion files it into the right project.
 
 Each project has a status in its `about.md`: **active**, **someday**, **reference**, or **done**. Your companion reminds you only about active projects. To change a status, tell your companion, for example "Put the website project on someday."
 
+Your companion tells you the name of each new project that it makes. To rename a project or to put two projects together, tell your companion, for example "Put the hotel project into the Chicago trip." Things that belong to no project are in the project "other".
+
 ### PDFs and text files
 
 You can drop a PDF or a `.txt` file anywhere on your desktop. Your companion makes a readable copy next to it (for example `report.md` next to `report.pdf`) so that it can search and quote the file. Scanned PDFs that contain only pictures of text cannot be read.

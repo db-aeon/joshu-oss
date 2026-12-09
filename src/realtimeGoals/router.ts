@@ -4,7 +4,7 @@ import {
 } from "../day0/llm.js";
 import { formatSessionThreadForPrompt } from "./sessionThread.js";
 import type { OwnerRoute, RealtimeGoalRecord, SessionThreadTurn } from "./types.js";
-import { JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
+import { JOSHU_CLASSIFIER_MAX_TOKENS, JOSHU_OPENROUTER_CLASSIFIER_MODEL } from "../joshuOpenRouterDefaults.js";
 
 export type RealtimeGoalRouteDecision = {
   decision: "pass" | "clarify" | "queue" | "update" | "cancel" | "status" | "ack" | "delivery";
@@ -408,7 +408,7 @@ async function runRouterCompletion(
     : () =>
         day0ChatCompletion(messages as Array<{ role: "system" | "user"; content: string }>, {
           json: true,
-          maxTokens: 350,
+          maxTokens: JOSHU_CLASSIFIER_MAX_TOKENS,
           model:
             process.env.JOSHU_REALTIME_GOALS_CLASSIFIER_MODEL?.trim() ||
             process.env.JOSHU_EA_CLASSIFIER_MODEL?.trim() ||

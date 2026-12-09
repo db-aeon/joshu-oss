@@ -49,6 +49,14 @@ And one phase:
 - `accepted` — applied on the board / decisions list.
 - `dismissed` — rejected or archived.
 
+A whiteboard can also hold two kinds that are not sticky notes: `media` (a media
+card for a picture, a video, or an audio file) and `scene` (a row of a
+storyboard). Only the Joshu server makes these two kinds. The proposal route and
+the browser code refuse them from the agent. Their files are in a media folder
+next to the board (`<name>.media/`), and their routes are not localhost-only:
+they ask ArozOS about the desktop session. See
+[`technical-reference/whiteboard-media.md`](technical-reference/whiteboard-media.md).
+
 Legacy layer/status vocabularies from earlier prototypes are normalized on load
 into these kinds and phases. Workflow modes `ORIENT`, `CURATE`, `DIVERGE`,
 `CONVERGE`, and `COMMIT` remain guidance only.

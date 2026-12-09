@@ -130,7 +130,7 @@ Hermes retains full control — the UI is additive:
 | **Agent tool** | `cronjob(action="create", …)` during a session |
 | **Owner reminder** | MCP `owner_reminder_create` — Joshu creates a job `Owner reminder: <title>` with `no_agent: true` and script `owner-reminder-<id>.sh` ([executive-assistant.md — Owner reminders](executive-assistant.md#owner-reminders-2026-10)) |
 
-On a box, the Hermes gateway pushes cron output only to Telegram and Slack. The SMS platform of Hermes is off, and an api_server session (SMS, jChat, proactive reply) cannot receive cron output. The Hermes plugin `joshu-realtime-goals` therefore blocks an agent `cronjob` call whose `deliver` cannot reach anyone (for example `deliver` omitted in an SMS turn). A job that sends its own email uses `deliver: local`. A reminder to the owner uses `owner_reminder_create`. Do not delete an `Owner reminder: …` job in this app: stop the owner reminder with `owner_reminder_stop`, so Joshu also deletes its script and record.
+On a box, the Hermes gateway pushes cron output only to Telegram and Slack. The SMS platform of Hermes is off, and an api_server session (SMS, jChat, proactive reply) cannot receive cron output. The Hermes plugin `joshu-realtime-goals` therefore blocks an agent `cronjob` call whose `deliver` cannot reach anyone (for example `deliver` omitted in an SMS turn). With switch `JOSHU_OWNER_PROJECTS` on, plugin `joshu-owner-projects` has the same guard, and the gateway also pushes to its platforms `joshu_sms` and `joshu_inbox`, whose `send` hands the message to the owner outbox. Platform `joshu_email` is not a target of a cron job, because its `send` only replies in an email thread of the owner. A job that sends its own email uses `deliver: local`. A reminder to the owner uses `owner_reminder_create`. Do not delete an `Owner reminder: …` job in this app: stop the owner reminder with `owner_reminder_stop`, so Joshu also deletes its script and record.
 
 Changes from any channel appear in `~/.hermes/cron/jobs.json` immediately. Refresh the Schedules app to see CLI/chat edits.
 
@@ -210,7 +210,7 @@ Included in `npm run build:deploy` and Docker image build (`deploy/Dockerfile` r
 | Bridge import error | `HERMES_BIN` / venv must resolve; bridge needs `HERMES_AGENT_ROOT` for `cron/jobs.py` |
 | `TimeoutError: idle for 601s (limit 600s)` | Hermes **inactivity** watchdog — agent thread stuck (not “job needs 10 min”). Restart gateway; set `HERMES_CRON_MAX_PARALLEL=2`; dedupe duplicate EA jobs — troubleshooting |
 | Duplicate `EA evening` / `EA weekly` | Double Welcome **Finish setup** — [Duplicate EA cron jobs](#duplicate-ea-cron-jobs) |
-| EA jobs run at UTC wall clock, not owner local time | The gateway started before the owner timezone was set and did not restart. Joshu up to release 0.1.49 did not restart it. See [Timezone](#timezone); repair a box with `bash scripts/repair-box-ea-cron-timezone-remote.sh <slug>` |
+| EA jobs run at UTC wall clock, not owner local time | The gateway started before the owner timezone was set and did not restart. Joshu up to release 0.1.49 did not restart it. See [Timezone](#timezone); repair a box with `POST /joshu/api/onboarding/resync-ea-crons` on the box (fleet: `bash scripts/repair-fleet-ea-cron-timezone.sh <slug>`) |
 
 Quick API check (Joshu on loopback):
 

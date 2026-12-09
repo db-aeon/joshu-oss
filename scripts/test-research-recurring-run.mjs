@@ -18,7 +18,7 @@ import { buildThemes, MAX_THEMES, notesThemeLimit } from "../src/research/themes
 import { themeLinks } from "../src/research/themes/links.ts";
 import { PAGES_PER_REPORT, PAGES_PER_THEME } from "../src/research/themes/read.ts";
 import { themesEmailText, themesText } from "../src/research/themes/text.ts";
-import { collectLane, isIndexPage, MAX_TERMS_PER_RUN, resolveRedirect, runTerms } from "../src/research/recurring/collect.ts";
+import { collectLane, collectRun, COLLECT_MARGIN_MS, isIndexPage, LANE_GRACE_MS, MAX_TERMS_PER_RUN, resolveRedirect, runTerms } from "../src/research/recurring/collect.ts";
 import { deliver, emailRecipients, emailText, linkLabel } from "../src/research/recurring/delivery.ts";
 import { registerRecurringRoutes } from "../src/research/recurring/routes.ts";
 import { sendReport } from "../src/research/routes.ts";
@@ -47,7 +47,7 @@ function runModel(opts = {}) {
   const requests = [];
   const fetchImpl = async (_url, init) => {
     const body = JSON.parse(init.body);
-    const title = init.headers["X-Title"] ?? "";
+    const title = init.headers["X-Joshu-Call"] ?? "";
     const user = body.messages[1].content;
     requests.push({ title, user, body });
     if (opts.fail?.some((s) => title.includes(`(${s})`))) return { ok: false, status: 500, json: async () => ({}) };
@@ -114,6 +114,7 @@ const NO_SOCIAL = { client: null, unavailable: "content router off" };
 
 function fakeSenders(log, opts = {}) {
   return {
+    ...(opts.attachmentLimit !== undefined ? { emailAttachmentLimit: () => opts.attachmentLimit } : {}),
     profileEmails: () => [{ email: "owner@example.com", name: "Owner" }, { email: "owner.home@example.com", name: "Owner" }],
     async email(to, subject, body, attachments) {
       log.push({ channel: "email", to: to.map((t) => t.email), subject, body, attachments });
@@ -166,7 +167,7 @@ function page(url, tag, date = "2026-10-29T08:00:00.000Z", text) {
 function deps(over = {}) {
   const log = over.log ?? [];
   return {
-    projectRoot: "/unused",
+    projectRoot: over.projectRoot ?? "/unused",
     exa: over.exa,
     sourceSearch: null,
     social: NO_SOCIAL,
@@ -468,7 +469,24 @@ async function testEmailPdf() {
       fs.rmSync(roots.desktopRoot, { recursive: true, force: true });
     }
   }
-  console.log("ok email update: the whole update in the body, update PDF attached, email without it when the PDF fails");
+  // A PDF larger than the email can carry (the Nylas relay, a live box on 2026-11-23): the email has the
+  // update link in place of the attachment.
+  const roots = tmpRoots();
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "research-link-"));
+  try {
+    const { store, setup } = setupFixture(roots, { channel: "email" });
+    const log = [];
+    const writePdf = async (_h, p) => fs.writeFileSync(p, "%PDF-1.7 a large fake PDF");
+    const run = await runRecurringReport(store, setup.id, deps({ exa: fakeExa(day1, []), log, writePdf, projectRoot, senders: { attachmentLimit: 10 } }));
+    assert.equal(run.result, "delivered", JSON.stringify(run));
+    assert.equal(log[0].attachments, undefined, "no attachment over the limit");
+    assert.match(log[0].body, /^Robots made news this week\./, "the email still has the whole update");
+    assert.match(log[0].body, /The full update as a PDF: \[[^\]]+\]\(http[^)]*\/api\/research\/u\/Recurring\/robots\/updates\/2026-10-30-0700\/[A-Za-z0-9_-]{22}\/update\.pdf\)/, log[0].body);
+  } finally {
+    fs.rmSync(roots.desktopRoot, { recursive: true, force: true });
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+  console.log("ok email update: the whole update in the body, update PDF attached, email without it when the PDF fails, the update link when the PDF is too large");
 }
 
 async function testStepFailures() {
@@ -612,6 +630,13 @@ async function testDelivery() {
     assert.equal(attachments[0].filename, "2026-10-30-e-bikes.pdf", "the PDF is attached in email");
     assert.equal(attachments[0].contentType, "application/pdf");
     assert.ok(!sent[0].body.includes("https://box/r/x"), "no link when the PDF is attached");
+    const tooLarge = fakeSenders(sent, { attachmentLimit: 5 });
+    let largeAttachments = "unset";
+    tooLarge.email = async (to, subject, body, atts) => ((largeAttachments = atts), sent.push({ channel: "email", subject, body }), "msg-3");
+    r = await sendReport({ ...report, emailBody: "Subscriptions grow." }, "email", "https://box/r/x/report.pdf", tooLarge);
+    assert.equal(r.delivered, true);
+    assert.equal(largeAttachments, undefined, "a PDF over the limit is not attached");
+    assert.match(sent.at(-1).body, /The full report: \[box\]\(https:\/\/box\/r\/x\/report\.pdf\)/, "the report link in its place");
     r = await sendReport(report, "sms", "https://box/r/x/report.pdf", senders);
     assert.equal(r.channel, "sms");
     assert.match(sent.at(-1).text, /https:\/\/box\/r\/x\/report\.pdf/, "the report link in a text message");
@@ -891,6 +916,40 @@ function meaningModel(opts = {}) {
  * A lane plan from before D14 gets what its topic means, and a lane plan from before change
  * research-keyword-expansion gets its search terms; both keep their queries and sources.
  */
+/**
+ * A slow source does not fail the collect step (a live box, 2026-11-23): the source calls end before
+ * the step limit, and a job that still waits is left behind with the state "could not be reached".
+ */
+async function testSlowSources() {
+  const lane = { id: "l1", topic: "Mecka", addedAt: "2026-10-01", plan: { picks: ["web"], reason: "", webQueries: ["mecka robotics data"], newsQuery: "Mecka", socialQuery: "", scholarQuery: "", madeAt: "2026-10-01" } };
+  const period = { from: "2026-10-23T00:00:00.000Z", fromDay: "2026-10-23", to: "2026-10-30T00:00:00.000Z", days: 7 };
+  const exa = fakeExa({ "mecka robotics data": [page("https://news.example/mecka", "mecka")] });
+
+  // The deadline of the source calls is before the deadline of the step.
+  const given = [];
+  const recorder = { async news(_q, deadline) { given.push(deadline); return []; } };
+  const stepDeadline = Date.now() + 120_000;
+  await collectRun([{ lane, sources: ["web"], period }], stepDeadline, { exa, sourceSearch: recorder, social: NO_SOCIAL });
+  assert.ok(given.length && given.every((d) => d <= stepDeadline - COLLECT_MARGIN_MS), "a 120 s step gives the sources 10 s less");
+  given.length = 0;
+  const short = Date.now() + 1000;
+  await collectRun([{ lane, sources: ["web"], period }], short, { exa, sourceSearch: recorder, social: NO_SOCIAL });
+  assert.ok(given.every((d) => d < short && d >= short - 100), "a short step keeps most of its time");
+
+  // A news job that never ends (a redirect that never answers): the lane ends a moment after its
+  // deadline with the web pages, and News is listed as out of time.
+  const hanging = { async news() { return [{ url: "https://www.google.com/url?q=x", title: "Mecka raises", publishedDate: "2026-10-29", highlights: [] }]; } };
+  const never = () => new Promise(() => {});
+  const start = Date.now();
+  const out = await collectLane(lane, ["web"], period, Date.now() + 300, { exa, sourceSearch: hanging, social: NO_SOCIAL, fetchImpl: never }, []);
+  assert.ok(Date.now() - start < 300 + LANE_GRACE_MS + 500, "the lane does not wait for the job");
+  assert.ok(out.items.some((i) => i.url === "https://news.example/mecka"), "the web pages stay");
+  const news = out.sources.find((s) => s.name === "news");
+  assert.deepEqual([news.state, news.engineStatus], ["could not be reached", "out of time"]);
+  assert.equal(out.webFailed, 0);
+  console.log("ok slow sources: the source calls end before the step limit, and a job that waits is left behind");
+}
+
 async function testOldLanePlanMeaning() {
   const roots = tmpRoots();
   const roots2 = tmpRoots();
@@ -955,6 +1014,7 @@ await testUndatedPages();
 testOldDigestPdf();
 await testOldLanePlanMeaning();
 await testSearchTerms();
+await testSlowSources();
 await testRunFilesAndPeriods();
 await testEmailPdf();
 await testStepFailures();

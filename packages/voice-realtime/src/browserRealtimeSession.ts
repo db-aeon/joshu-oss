@@ -8,8 +8,8 @@ import {
   HERMES_PROGRESS_POST_SPEECH_MS,
   GEMINI_LIVE_THINKING_LEVEL,
   VOICE_S2S_PROVIDER,
-  WEB_SYSTEM_PROMPT,
   JOSHU_IDENTITY,
+  voiceSystemPromptFor,
 } from "./config.js";
 import {
   fetchVoiceSessionContext,
@@ -18,6 +18,7 @@ import {
   type ThinkParams,
 } from "./brainThink.js";
 import { NATIVE_JOB_TOOL_NAMES, runNativeVoiceTool } from "./nativeToolRunner.js";
+import { TASK_STATUS_TOOL_NAME } from "./ownerProjects.js";
 import { resolveDesktopModule } from "./desktopModules.js";
 import { buildEmbeddedAppVoicePromptAddendum } from "./joshuIdentity.js";
 import { createVoiceS2sClient } from "./createVoiceS2sClient.js";
@@ -42,6 +43,16 @@ import type { FunctionCallPayload, ResponseSpeechReason } from "./voiceS2sTypes.
 import type { VoiceS2sClient } from "./voiceS2sTypes.js";
 import { voiceLog, voiceWarn } from "./voiceLog.js";
 import { sendWorkClaimNudge, WorkClaimGuard } from "./workClaimGuard.js";
+import {
+  fetchProjectBlock,
+  ownerProjectsOn,
+  postVoiceTranscript,
+  projectBlockContext,
+  refreshOwnerProjectsSwitch,
+  VoiceTaskLog,
+  VoiceTranscript,
+  type OwnerProjectsVoiceContext,
+} from "./ownerProjects.js";
 import {
   fetchAgUiAppInfo,
   surfaceTargetsCurrentApp,
@@ -192,9 +203,15 @@ export class BrowserRealtimeSession {
     };
   }
 
+  /** Switch `JOSHU_OWNER_PROJECTS` was on when the voice chat started (change owner-projects). */
+  private ownerProjects: OwnerProjectsVoiceContext | null = null;
+  /** Switch on: the whole talk (bounded), for the pass over the transcript after the voice chat. */
+  private fullTranscript = new VoiceTranscript();
+
   private resolveS2sSystemPrompt(): string {
-    if (!this.appSurface) return WEB_SYSTEM_PROMPT;
-    return `${WEB_SYSTEM_PROMPT} ${buildEmbeddedAppVoicePromptAddendum(JOSHU_IDENTITY, {
+    const prompt = voiceSystemPromptFor("web", Boolean(this.ownerProjects));
+    if (!this.appSurface) return prompt;
+    return `${prompt} ${buildEmbeddedAppVoicePromptAddendum(JOSHU_IDENTITY, {
       appId: this.appSurface.appId,
       appName: this.appSurface.appName,
       guiActions: this.appSurface.guiActions,
@@ -214,6 +231,12 @@ export class BrowserRealtimeSession {
     this.sessionId = sessionId;
     this.surfaceSessionId = chatSessionId || sessionId;
     this.t0 = performance.now();
+    // The switch is read once for the voice chat; the read below keeps it fresh for the next one.
+    this.ownerProjects = ownerProjectsOn()
+      ? { channel: "jchat_voice", chatId: this.surfaceSessionId, callId: sessionId, tasks: new VoiceTaskLog() }
+      : null;
+    this.fullTranscript = new VoiceTranscript();
+    void refreshOwnerProjectsSwitch();
     void this.bootstrapAndConnect(surface);
   }
 
@@ -247,6 +270,7 @@ export class BrowserRealtimeSession {
         turnDetection: BROWSER_VAD,
         extraTools,
         thinkingLevel: GEMINI_LIVE_THINKING_LEVEL,
+        ownerProjects: Boolean(this.ownerProjects),
       },
       {
         sessionId: this.sessionId,
@@ -341,6 +365,7 @@ export class BrowserRealtimeSession {
   close(): void {
     this.cancelBrainJob();
     this.dictation = null;
+    this.passOverTranscript();
     voiceLog(this.sessionId, "browser", "stream close");
     this.s2s?.close();
     this.s2s = null;
@@ -437,6 +462,12 @@ export class BrowserRealtimeSession {
 
   /** Native path: tell the model about queued / blocked / finished background work. */
   private async appendBrokerContext(): Promise<void> {
+    if (this.ownerProjects) {
+      // Switch on: the project block replaces the broker snapshot (capability voice-scribe).
+      const block = projectBlockContext(await fetchProjectBlock());
+      if (block) this.s2s?.appendContext(block);
+      return;
+    }
     const context = await fetchVoiceSessionContext({
       callSid: this.surfaceSessionId,
       jobId: `context-${randomUUID().slice(0, 8)}`,
@@ -478,9 +509,27 @@ export class BrowserRealtimeSession {
       this.discardAssistantPartial();
     }
     this.transcript.push({ role, text });
+    this.fullTranscript.push(role, text);
     while (this.transcript.length > MAX_TRANSCRIPT_TURNS) {
       this.transcript.shift();
     }
+  }
+
+  /**
+   * Switch on: the voice chat ended, so Joshu gets the whole talk. Joshu records the owner turns
+   * and runs one pass that makes a task for each request that the talk did not start.
+   */
+  private passOverTranscript(): void {
+    const ctx = this.ownerProjects;
+    if (!ctx || !this.fullTranscript.ownerSpoke) return;
+    const transcript = this.fullTranscript;
+    this.fullTranscript = new VoiceTranscript();
+    void postVoiceTranscript(ctx, transcript).then((ok) => {
+      voiceLog(this.sessionId, "owner-projects", `transcript pass ${ok ? "handed to Joshu" : "not accepted"}`, {
+        turns: transcript.all.length,
+        startedTasks: ctx.tasks.size,
+      });
+    });
   }
 
   private conversationSummary(): string {
@@ -713,6 +762,10 @@ export class BrowserRealtimeSession {
       void this.runNativeStartTask(callId, args, userQuote);
       return;
     }
+    if (toolName === TASK_STATUS_TOOL_NAME) {
+      void runNativeVoiceTool({ kind: "task_status", args }).then((outcome) => this.s2s?.sendFunctionResult(callId, outcome.result));
+      return;
+    }
 
     this.turnThinkRequested = true;
     this.organicSurfaceSync = false;
@@ -754,6 +807,7 @@ export class BrowserRealtimeSession {
         objective: String(args.objective ?? userQuote ?? this.conversationSummary()),
         userQuote,
       },
+      ownerProjects: this.ownerProjects ?? undefined,
     });
     if (!this.s2s) return;
     if (outcome.rawText) {
@@ -1085,6 +1139,7 @@ export class BrowserRealtimeSession {
       signal: params.abort.signal,
       presentation: "screen",
       appContext: this.appSurface ?? undefined,
+      ownerProjects: Boolean(this.ownerProjects),
       onDelta: (delta) => {
         if (this.brainJob?.jobId !== params.jobId) return;
         this.emitSurface(surfaceAssistantDelta(delta));
@@ -1157,7 +1212,11 @@ export class BrowserRealtimeSession {
     thinkParams: ThinkParams,
     t0: number,
   ): Promise<void> {
-    const outcome = await runNativeVoiceTool({ kind: "think", think: thinkParams });
+    const outcome = await runNativeVoiceTool({
+      kind: "think",
+      think: thinkParams,
+      ownerProjects: this.ownerProjects ?? undefined,
+    });
     if (abort.signal.aborted) return;
     const surfaceText =
       outcome.source === "error"

@@ -34,6 +34,7 @@ import {
   textLinksToOwner,
   type OwnerTextResult,
 } from "./voiceLinks.js";
+import { resolveOwnerChannelChoice } from "../telephoneSettings/resolve.js";
 
 /** Longest a jobs request waits before answering "working". */
 const MAX_BUDGET_MS = 25_000;
@@ -49,7 +50,7 @@ const RETENTION_MS = 6 * 60 * 60_000;
 /** Something Joshu actually sent on the owner's behalf. */
 export type DeliveredFact = {
   what: "link" | "answer";
-  via: "sms";
+  via: "sms" | "email";
   ok: boolean;
   at: string;
   count?: number;
@@ -343,9 +344,15 @@ export class InlineJobs {
     const links = [...extractLinks(job.answer), ...this.missingHandoffLinks(job)];
     if (links.length === 0) return job.answer;
     const already = job.delivered?.find((fact) => fact.what === "link" && fact.ok);
-    let sent: OwnerTextResult = { texted: true };
+    let sent: OwnerTextResult = { texted: true, channel: already?.via ?? "sms" };
     if (!already) {
-      const fact: DeliveredFact = { what: "link", via: "sms", ok: false, at: isoNow(), count: links.length };
+      const fact: DeliveredFact = {
+        what: "link",
+        via: resolveOwnerChannelChoice(this.projectRoot),
+        ok: false,
+        at: isoNow(),
+        count: links.length,
+      };
       let undelivered: string | undefined;
       // A carrier rejected the SMS after the answer was spoken: the fact says so from then on.
       sent = await textLinksToOwner(this.projectRoot, links, job.title, (detail) => {
@@ -355,6 +362,7 @@ export class InlineJobs {
         this.persist();
       });
       fact.ok = sent.texted && !undelivered;
+      if (sent.channel) fact.via = sent.channel;
       const error = undelivered ?? sent.error;
       if (error) fact.error = error;
       job.delivered = [...(job.delivered ?? []), fact];
@@ -383,8 +391,9 @@ export class InlineJobs {
       origin: job.origin,
       title: job.title,
       text,
-      // The call ended mid-answer: the promise on the line was "I'll text you".
-      ...(isVoice(job.origin.channel) ? { routeOverride: "sms" as const } : {}),
+      // The call ended mid-answer: the promise on the line was "I'll text you"
+      // (or "I'll email you" for channel choice `email`).
+      ...(isVoice(job.origin.channel) ? { routeOverride: this.broker.ownerTextRoute() } : {}),
     });
     this.broker.kickOutbox();
     console.info(`[inline-jobs] job=${job.id} answer handed to the owner outbox`);

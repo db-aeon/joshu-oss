@@ -7,7 +7,9 @@
  * also searches its search terms by name on Exa and in the news, with a limit for each run (change
  * research-keyword-expansion). The lanes run in parallel, with at most four Exa
  * searches at once on the box. Web search is the one source that fails the run: when every Exa
- * search fails, the run has no pages to report from. Every other source only gets its state.
+ * search fails, the run has no pages to report from. Every other source only gets its state. The
+ * source calls end `COLLECT_MARGIN_MS` before the step limit, so a slow source gets the state "could
+ * not be reached" and the run keeps what the other sources found.
  */
 
 import { ResearchStepError } from "../errors.js";
@@ -72,6 +74,15 @@ const WEB_RESULTS = 8;
 /** The most search terms that one run searches: all named terms, then expanded terms up to this number. */
 export const MAX_TERMS_PER_RUN = 16;
 const POSTS_PER_SOURCE = 10;
+/**
+ * The source calls of a run end this long (or a tenth of the time, when that is less) before the
+ * time limit of the collect step. The step then returns what the sources found before the limit, and
+ * a slow source only gets its state. On a live box on 2026-11-23, news searches that waited for the
+ * content router until the limit failed the whole step, and the run threw away 565 items.
+ */
+export const COLLECT_MARGIN_MS = 10_000;
+/** How long a lane waits after the deadline of its source calls before it leaves a job behind. */
+export const LANE_GRACE_MS = 2_000;
 /** A stock price move smaller than this over the period is not news. */
 export const PRICE_MOVE_PERCENT = 5;
 
@@ -178,6 +189,14 @@ export async function collectLane(
   const items: Draft[] = [];
   const states: SourceState[] = [];
   const jobs: Promise<void>[] = [];
+  // Each job and the sources it reports, so that a job that is still waiting at the end of the lane
+  // gets the state "could not be reached" for its sources.
+  const tracked: { sources: { name: string; label: string }[]; done: boolean }[] = [];
+  const track = (jobSources: { name: string; label: string }[], job: Promise<void>): void => {
+    const entry = { sources: jobSources, done: false };
+    tracked.push(entry);
+    jobs.push(job.finally(() => void (entry.done = true)));
+  };
   let webSearches = 0;
   let webFailed = 0;
 
@@ -185,7 +204,7 @@ export async function collectLane(
   const webQueries = withTerms(plan?.webQueries.length ? plan.webQueries : [lane.topic], terms);
   if (deps.exa) {
     const exa = deps.exa;
-    jobs.push(
+    track([{ name: "web", label: deps.webLabel ?? "Web (Exa)" }], 
       (async () => {
         const results = await Promise.all(
           webQueries.map(({ query, term }) =>
@@ -211,7 +230,7 @@ export async function collectLane(
 
   const sourceSearch = deps.sourceSearch;
   if (sourceSearch) {
-    jobs.push(
+    track([{ name: "news", label: "News" }], 
       (async () => {
         const searches = await Promise.all(
           withTerms([plan?.newsQuery || lane.topic], terms).map(({ query }) => attempt(() => sourceSearch.news(query, deadline, newsWhen(period.days)), deadline)),
@@ -232,7 +251,7 @@ export async function collectLane(
   }
 
   if (sources.includes("papers")) {
-    jobs.push(
+    track([{ name: "scholar", label: "Google Scholar" }], 
       (async () => {
         if (!sourceSearch) return void states.push(state("scholar", "Research papers", false, 0, "no content router access"));
         const papers = await attempt(() => sourceSearch.scholar(plan?.scholarQuery || lane.topic, deadline), deadline);
@@ -245,7 +264,7 @@ export async function collectLane(
 
   if (sources.includes("company") && plan?.company) {
     const company = plan.company;
-    jobs.push(
+    track([{ name: "prices", label: "Stock prices" }, { name: "filings", label: "SEC filings" }], 
       (async () => {
         if (!sourceSearch) {
           states.push(state("prices", "Stock prices", false, 0, "no content router access"));
@@ -304,7 +323,7 @@ export async function collectLane(
   }));
   const goals = [...goalsOfSources(sources, deps.social), ...extra].filter((g, i, all) => all.findIndex((o) => o.id === g.id) === i);
   if (goals.length) {
-    jobs.push(
+    track(goals.map((g) => ({ name: g.id, label: g.label })), 
       (async () => {
         const found = await searchSocial(goals, { query: plan?.socialQuery || lane.topic, sinceDay: period.fromDay, days: period.days, deadline }, deps.social);
         for (const source of goals.map((g) => g.id)) {
@@ -320,8 +339,25 @@ export async function collectLane(
     );
   }
 
-  await Promise.all(jobs);
-  return { items, sources: states, webSearches, webFailed };
+  // The lane waits for its jobs until a moment after the deadline: each call of a source has the
+  // same deadline, so a job normally ends by itself. A job that still waits (for example a call
+  // that does not stop at the deadline) is left behind, and the lane keeps what the other jobs found.
+  const ended = await withDeadline(Promise.all(jobs), deadline + LANE_GRACE_MS).then(
+    () => true,
+    () => false,
+  );
+  if (!ended) {
+    for (const job of tracked.filter((j) => !j.done)) {
+      for (const s of job.sources) states.push(state(s.name, s.label, false, 0, "out of time"));
+      // A web job that did not end counts as failed web searches of the lane.
+      if (job.sources.some((s) => s.name === "web")) {
+        webSearches = webQueries.length;
+        webFailed = webQueries.length;
+      }
+    }
+  }
+  // Copies: a job that was left behind can still add to `items` and `states` later.
+  return { items: [...items], sources: [...states], webSearches, webFailed };
 }
 
 /**
@@ -334,7 +370,9 @@ export async function collectRun(
   deps: CollectDeps,
 ): Promise<{ items: RunItem[]; sources: SourceState[] }> {
   const terms = runTerms(lanes.map((l) => l.lane.plan));
-  const results = await Promise.all(lanes.map((l, i) => collectLane(l.lane, l.sources, l.period, deadline, deps, terms[i])));
+  // The deadline of the source calls: early enough that each lane ends before the step limit.
+  const sourceDeadline = deadline - Math.min(COLLECT_MARGIN_MS, Math.max(0, deadline - Date.now()) / 10);
+  const results = await Promise.all(lanes.map((l, i) => collectLane(l.lane, l.sources, l.period, sourceDeadline, deps, terms[i])));
   const searches = results.reduce((n, r) => n + r.webSearches, 0);
   const failed = results.reduce((n, r) => n + r.webFailed, 0);
   if (searches > 0 && failed === searches) throw new ResearchStepError("search", "every web search of the run failed");

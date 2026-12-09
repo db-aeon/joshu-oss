@@ -13,16 +13,6 @@ export function actionGuardPolicyPath(projectRoot = process.cwd()): string | nul
   return dir ? path.join(dir, "policy.json") : null;
 }
 
-export function actionGuardPendingDir(projectRoot = process.cwd()): string | null {
-  const dir = actionGuardDir(projectRoot);
-  return dir ? path.join(dir, "pending") : null;
-}
-
-export function actionGuardTelegramPath(projectRoot = process.cwd()): string | null {
-  const dir = actionGuardDir(projectRoot);
-  return dir ? path.join(dir, "telegram.json") : null;
-}
-
 export function actionGuardAuditPath(projectRoot = process.cwd()): string | null {
   const dir = actionGuardDir(projectRoot);
   return dir ? path.join(dir, "audit.jsonl") : null;
@@ -32,8 +22,6 @@ export function ensureActionGuardDir(projectRoot = process.cwd()): string | null
   const dir = actionGuardDir(projectRoot);
   if (!dir) return null;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const pending = path.join(dir, "pending");
-  fs.mkdirSync(pending, { recursive: true, mode: 0o700 });
   return dir;
 }
 

@@ -4,7 +4,7 @@ description: "Proactive owner nudges for blocked Kanban tasks; reply resolution.
 metadata:
   hermes:
     category: joshu
-    version: "0.5.3"
+    version: "0.5.5"
 ---
 
 # Joshu Proactive
@@ -18,6 +18,14 @@ This skill covers:
 3. **Hygiene** — daily stale Kanban cleanup (auto-close high-confidence; ambiguous → stale-review nudge only).
 4. **Evolve (preferences)** — off-hours opt-in, frequency tuning, pitfalls from owner feedback.
 5. **Owner reminders** — reminders that the owner asks for, in any channel.
+
+## When the box has owner projects on
+
+When the tool `mcp__joshu_connectors__task_answer` is available, the box runs change owner-projects, and these rules replace the reply words and the reference line below:
+
+- A nudge is about one open question of one task of the owner. Write it in plain words, with no `Ref:` line, no task id, and no reply word (no MORE, LESS, USEFUL, DONE, CLOSE, or KEEP). Write an email body when Joshu asks for an email, and a short SMS when it asks for an SMS.
+- The owner answers in their own words on any channel, also days later. The companion turn that gets the answer calls `task_answer`, `task_complete`, `task_delete`, or `task_hold` (see the box context, section "Projects and tasks of the owner"). Resolve mode below is not used.
+- When the owner asks for more or fewer nudges, or for nudges in the evening or on weekends, change the nudge settings with the nudge settings tool.
 
 ## Compose mode (owner-facing text)
 
@@ -74,18 +82,18 @@ If Hermes resolve fails, Joshu falls back to unblock + scheduling wake so the Ka
 
 Use this section when the owner asks to be reminded ("remind me every morning until I send it", "nudge me Thursday"), in SMS, jChat, email, voice, or a Resolve turn.
 
-1. Call **`mcp_joshu_connectors_owner_reminder_create`**:
+1. Call **`mcp__joshu_connectors__owner_reminder_create`**:
    - `title`: short, at most 80 characters (example: `Joseph at Wescom`).
    - `text`: the full owner-facing text, at most 320 characters, plain text, first person. The text is fixed: no LLM runs at reminder time, so write what the owner must do and what you can do for them (example: `Write Joseph at Wescom today. If you send me his address and the gist, I can draft it.`).
    - `schedule`: owner local time. Recurring: a cron expression with one minute value (`0 9 * * 1-5`) or `every 1d`. One time: `2026-10-08T09:00` or a delay such as `2h`. At most once each hour.
    - `endsAt` (optional): a recurring reminder ends after 30 days unless you give an end time (at most 180 days).
    - In a **Resolve** turn, pass the card as `linkedTaskId` + `linkedBoard`. The reminder stops by itself when the card is done.
 2. Tell the owner the schedule in plain words, and that they can reply DONE to stop it.
-3. Joshu sends each reminder by SMS when the box has the owner mobile, otherwise by email from your mailbox. Do not tell the owner that the box has no SMS: Joshu decides the channel at each run.
+3. Joshu sends each reminder by SMS when the box has the owner mobile and the owner did not choose email, otherwise by email from your mailbox. Do not tell the owner that the box has no SMS: Joshu decides the channel at each run. When the owner asks you to stop texting, call `owner_channel_set` with `email`.
 4. When the owner says the thing is done or the reminder is not needed (any wording, any channel), call `owner_reminder_list`, then `owner_reminder_stop` with the id (`ownerDone: true` when the thing is done). An SMS that is only "DONE" right after a reminder already stops it.
 5. To change a reminder, stop it and make a new one.
 
-Never use the Hermes **`cronjob`** tool for a reminder to the owner. From SMS, jChat, or a Resolve turn, its output reaches no one, and the cron guard blocks it. Use `cronjob` only for a job that sends its own messages, with `deliver='local'`.
+Never use the Hermes **`cronjob_manage`** tool for a reminder to the owner. From SMS, jChat, or a Resolve turn, its output reaches no one, and the cron guard blocks it. Use `cronjob_manage` only for a job that sends its own messages, with `deliver='local'`.
 
 ## Hygiene mode (daily cron)
 
@@ -134,7 +142,7 @@ Nuanced rules → patch this SKILL.md via `skill_manage`; mirror simple flags to
 
 ## Forbidden
 
-- Reminders to the owner with the Hermes `cronjob` tool (use `owner_reminder_create`)
+- Reminders to the owner with the Hermes `cronjob_manage` tool (use `owner_reminder_create`)
 
 - Running sweep/send from hourly cron (use REST tick)
 - Auto-completing blocked tasks without high-confidence evidence (hygiene) or owner DONE/CLOSE

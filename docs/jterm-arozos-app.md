@@ -47,15 +47,7 @@ Open **jTerm** from the desktop. Default cwd is `/root` (or `$JTERM_CWD`).
 
 jTerm is self-contained inside the subservice directory (no native Node addon).
 
-**Quick path onto a live box:**
-
-```bash
-bash scripts/hotpatch-jterm.sh root@<customer-domain-or-ip>
-# example:
-# bash scripts/hotpatch-jterm.sh root@box.example.com
-```
-
-That builds the UI, recreates `joshu-stack`, then copies `arozos/subservice/jterm` into the ArozOS volume + template (post-boot, clearing stale Vite hashed assets), and installs the desktop shortcut. **Hard-refresh** the desktop (Cmd+Shift+R) and open a **new** jTerm window.
+**Path onto a live box:** ship the change in a release. At each start, the box copies `arozos/subservice/jterm` from the image template into the ArozOS volume and installs the desktop shortcut. **Hard-refresh** the desktop (Cmd+Shift+R) and open a **new** jTerm window.
 
 For a normal image release, `build:deploy` + Dockerfile bake jTerm into `/opt/arozos-template/subservice/jterm`.
 
@@ -74,7 +66,7 @@ For a normal image release, `build:deploy` + Dockerfile bake jTerm into `/opt/ar
 
 Hermes (and other full-screen CLIs) clear/redraw the alternate screen — that is expected. jTerm only notifies the PTY of **real** size changes (debounced `ResizeObserver`, ≥**4px** host delta, **200ms** debounce) so float-window chrome does not spam `SIGWINCH` and force constant redraws. The viewport always reserves a vertical scrollbar gutter (`overflow-y: scroll` + `scrollbar-gutter: stable`) so FitAddon does not blink scrollbars when the measured area toggles by one gutter width.
 
-**Live box lag:** the float window loads `/var/lib/arozos/subservice/jterm/app/` (ArozOS volume), **not** host `/opt/joshu/dist/jterm/` alone. After a `git pull` / dist overlay, run `bash scripts/hotpatch-jterm.sh root@<host>` (or recreate after baking into the image) or the desktop keeps an old bundle and the blink loop returns. Hard-refresh and open a **new** jTerm window after hotpatch.
+**Live box lag:** the float window loads `/var/lib/arozos/subservice/jterm/app/` (ArozOS volume), **not** host `/opt/joshu/dist/jterm/` alone. Bake the change into the image and update the box, or the desktop keeps an old bundle and the blink loop returns. Hard-refresh and open a **new** jTerm window after the update.
 
 ## Security notes
 

@@ -1,7 +1,8 @@
-"""Block Hermes `cronjob` calls whose delivery target cannot reach anyone.
+"""Block Hermes `cronjob_manage` calls whose delivery target cannot reach anyone.
 
 On a box the Hermes gateway pushes only to Telegram and Slack. Joshu turns off the
-Hermes SMS platform, and an api_server session (SMS, jChat, proactive resolve)
+Hermes SMS platform, and an api_server session (SMS, jChat voice, proactive resolve)
+or a gateway socket session (platform ``local``, jChat since change jchat-full-chat)
 cannot receive a message that the Hermes gateway starts. A job made there with the
 default ``deliver`` (origin) runs, and its output goes nowhere.
 
@@ -16,9 +17,11 @@ import os
 import sys
 
 PUSH_PLATFORMS = frozenset({"telegram", "slack"})
+# Session platforms whose chats cannot receive cron output.
+NO_ORIGIN_DELIVERY_PLATFORMS = frozenset({"api_server", "local"})
 
 BLOCK_HINT = (
-    "For a reminder to the owner, call mcp_joshu_connectors_owner_reminder_create "
+    "For a reminder to the owner, call mcp__joshu_connectors__owner_reminder_create "
     "(Joshu texts the owner by SMS, else email, and the owner can reply DONE). "
     "For a job that sends its own messages (for example with nylas_send_message), "
     "set deliver='local'."
@@ -50,9 +53,9 @@ def undeliverable_reason(deliver, session_platform: str) -> str | None:
         if part in ("local", "all"):
             continue
         if part == "origin":
-            if session_platform == "api_server":
+            if session_platform in NO_ORIGIN_DELIVERY_PLATFORMS:
                 return (
-                    "this session runs on api_server (SMS, jChat, or a proactive reply), "
+                    f"this session runs on {session_platform} (SMS, jChat, or a proactive reply), "
                     "which cannot receive cron output"
                 )
             continue
@@ -62,8 +65,13 @@ def undeliverable_reason(deliver, session_platform: str) -> str | None:
     return None
 
 
+# The Hermes cron tool. Hermes v0.23 renamed `cronjob` to `cronjob_manage` and maps the old name
+# to the new one before the hooks run; both names stay here so the guard works on either version.
+CRON_TOOL_NAMES = {"cronjob_manage", "cronjob"}
+
+
 def pre_tool_call(tool_name: str = "", args=None, **_kwargs):
-    if tool_name != "cronjob" or not isinstance(args, dict):
+    if tool_name not in CRON_TOOL_NAMES or not isinstance(args, dict):
         return None
     action = str(args.get("action") or "").strip().lower()
     if action == "create":

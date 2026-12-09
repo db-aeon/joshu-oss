@@ -7,8 +7,8 @@ Run this when the owner asks "what do I need to do?", "check my action items", o
 | # | Source | Tool | What it gives |
 |---|--------|------|---------------|
 | 1 | Previous sessions | `session_search()` (no query) | Recent chat history — what was last worked on |
-| 2 | Brain salience | `mcp_gbrain_get_recent_salience(days=7, limit=15)` | Recent activity bursts, mail threads, journal pages touched |
-| 3 | Scheduling meetings | `mcp_joshu_connectors_scheduling_list_meeting_tasks()` | All open meeting tasks on the `ea-scheduling` board — booked, blocked, awaiting reply |
+| 2 | Brain salience | `mcp__gbrain__get_recent_salience(days=7, limit=15)` | Recent activity bursts, mail threads, journal pages touched |
+| 3 | Scheduling meetings | `mcp__joshu_connectors__scheduling_list_meeting_tasks()` | All open meeting tasks on the `ea-scheduling` board — booked, blocked, awaiting reply |
 | 4 | Project todo files | `read_file(Projects/<slug>/todo.md)` for each active project | Per-project task tables with owner, due date, waiting on, blocker, status |
 
 ## Active projects to check

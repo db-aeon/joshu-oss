@@ -21,9 +21,25 @@ import {
   ownerReminderSms,
   pickReminderForOwnerDone,
 } from "../src/ownerReminders/service.js";
-import { sendOwnerText } from "../src/ownerTextChannel.js";
-import { textOwner } from "../src/realtimeGoals/voiceLinks.js";
+import { ownerTextChannelFor, sendOwnerText, validateOwnerChannelChoice } from "../src/ownerTextChannel.js";
+import { linkDeliveryNote, textOwner } from "../src/realtimeGoals/voiceLinks.js";
+import { resolveOwnerChannelChoice } from "../src/telephoneSettings/resolve.js";
+import { writeTelephoneSettingsFile } from "../src/telephoneSettings/store.js";
 import { notifyOwnerForApproval } from "../src/ownerChannel/notify.js";
+
+/** An owner prompt of the action guard, as src/actionGuard/pending.ts opens it. */
+const guardPrompt = (id) => ({
+  id,
+  kind: "action_guard",
+  origin: { channel: "other" },
+  step: "Send an email to ana@example.com",
+  requestLabel: "",
+  choices: ["once", "deny"],
+  route: "sms",
+  createdAt: new Date().toISOString(),
+  expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  state: "open",
+});
 import { notifyOwnerAppEvent } from "../src/appOwnerDelivery.js";
 import { sendSmsWithReceipt, setSmsTransportForTests } from "../src/twilioSmsSend.js";
 import { OwnerReminderStore } from "../src/ownerReminders/store.js";
@@ -462,6 +478,43 @@ try {
           pickReminderForOwnerDone(reminders, { windowMs: 2 * 3_600_000, nowMs: clock.getTime() + 600_000 }),
           undefined,
         );
+
+        // Channel choice (change owner-channel-choice): without a saved choice the box uses SMS.
+        assert.equal(resolveOwnerChannelChoice(mailProject), "sms");
+        assert.equal(ownerTextChannelFor(mailProject), "sms");
+        assert.equal(validateOwnerChannelChoice(mailProject, "email"), null);
+        writeTelephoneSettingsFile({ ownerChannelChoice: "email" }, mailProject);
+        assert.equal(resolveOwnerChannelChoice(mailProject), "email");
+
+        // Channel choice email: the owner text channel emails and sends no SMS.
+        assert.equal(ownerTextChannelFor(mailProject), "email");
+        fakeTwilio([{ status: "delivered" }]);
+        const before = emails.length;
+        assert.deepEqual(await sendOwnerText(mailProject, reminderText), { delivered: true, channel: "email" });
+        assert.equal(sms.sent.length, 0, "channel choice email sends no SMS");
+        assert.equal(emails.length, before + 1);
+
+        // Links during a call go by email too, and the spoken note says so.
+        const link = await textOwner(mailProject, "https://example.com/pay");
+        assert.deepEqual(link, { texted: true, channel: "email" });
+        assert.equal(sms.sent.length, 0);
+        assert.equal(linkDeliveryNote(link, 1), "I just emailed you the link.");
+
+        // App events follow the channel choice.
+        assert.deepEqual(await notifyOwnerAppEvent({ appId: "a", title: "T", summary: "S" }, mailProject), {
+          delivered: true,
+          channels: ["email"],
+        });
+        assert.equal(sms.sent.length, 0);
+
+        // Approval requests stay on SMS for channel choice email.
+        fakeTwilio([{ status: "delivered" }]);
+        assert.equal(await notifyOwnerForApproval(guardPrompt(1), "gmail:send", { to: "ana@example.com" }, mailProject), "sms");
+        assert.equal(sms.sent.length, 1);
+
+        // Back to channel choice sms for the rest of the test.
+        writeTelephoneSettingsFile({ ownerChannelChoice: "sms" }, mailProject);
+        assert.equal(resolveOwnerChannelChoice(mailProject), "sms");
       } finally {
         globalThis.fetch = realFetch;
         for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
@@ -471,11 +524,11 @@ try {
     // Approval request: an undelivered SMS makes the owner channel unavailable.
     fakeTwilio([UNDELIVERED]);
     await assert.rejects(
-      notifyOwnerForApproval("p_test", "gmail:send", { to: "ana@example.com" }, smsProject),
+      notifyOwnerForApproval(guardPrompt(2), "gmail:send", { to: "ana@example.com" }, smsProject),
       (err) => err.code === "owner_channel_sms_delivery_failed" && /twilio undelivered 30034/.test(err.message),
     );
     fakeTwilio([{ status: "delivered" }]);
-    assert.equal(await notifyOwnerForApproval("p_test", "gmail:send", { to: "ana@example.com" }, smsProject), "sms");
+    assert.equal(await notifyOwnerForApproval(guardPrompt(2), "gmail:send", { to: "ana@example.com" }, smsProject), "sms");
 
     // Links on a live call: textOwner returns when Twilio accepts the SMS (no status read
     // yet), and the background check reports an undelivered SMS to the caller later.
@@ -485,12 +538,16 @@ try {
       fakeTwilio([UNDELIVERED], { gate });
       let reported;
       const undelivered = new Promise((resolve) => (reported = resolve));
-      assert.deepEqual(await textOwner(smsProject, "https://example.com/pay", reported), { texted: true });
+      assert.deepEqual(await textOwner(smsProject, "https://example.com/pay", reported), { texted: true, channel: "sms" });
       assert.equal(sms.reads, 0, "the live call does not wait for the receipt");
       open();
       assert.equal(await undelivered, "twilio undelivered 30034");
       fakeTwilio([], { sendError: "Twilio 21211" });
-      assert.deepEqual(await textOwner(smsProject, "https://example.com/pay"), { texted: false, error: "Twilio 21211" });
+      assert.deepEqual(await textOwner(smsProject, "https://example.com/pay"), {
+        texted: false,
+        channel: "sms",
+        error: "Twilio 21211",
+      });
     }
 
     // App event SMS.

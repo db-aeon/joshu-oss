@@ -1,4 +1,4 @@
-import type { CwmProposal, CwmSemanticOperation, CwmWorkspace } from "@joshu/whiteboard-cwm";
+import type { CwmMediaKind, CwmProposal, CwmSemanticOperation, CwmWorkspace } from "@joshu/whiteboard-cwm";
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 import type { AppState } from "@excalidraw/excalidraw/types";
 
@@ -22,8 +22,12 @@ export interface CwmScenePreviewItem {
 export interface CwmSelectedItem {
   readonly id: string;
   readonly type: string;
+  /** The readable text of the element. For a media card, its description. */
   readonly text: string;
+  /** The id of the item. For a media card, the id that the companion names, for example obj-0002. */
   readonly cwmObjectId?: string;
+  /** Set for a media card: picture, video, or audio. */
+  readonly mediaKind?: CwmMediaKind;
 }
 
 export interface CwmSceneSnapshot {
@@ -109,10 +113,14 @@ function operationSummary(operation: CwmSemanticOperation): string {
 
 function elementText(element: ExcalidrawElement): string {
   if (element.type === "text") return bounded(element.originalText || element.text);
-  if (typeof element.link === "string" && element.link) return bounded(element.link);
   const customData = element.customData as
-    | { cwm?: { objectId?: unknown; previewText?: unknown } }
+    | { cwm?: { objectId?: unknown; previewText?: unknown; itemKind?: unknown } }
     | undefined;
+  // The link of a media card only names its id. Its description says what it shows.
+  if (customData?.cwm?.itemKind === "media" && typeof customData.cwm.previewText === "string") {
+    return bounded(customData.cwm.previewText);
+  }
+  if (typeof element.link === "string" && element.link) return bounded(element.link);
   if (typeof customData?.cwm?.previewText === "string") {
     return bounded(customData.cwm.previewText);
   }
@@ -218,12 +226,17 @@ export function createBoundedSceneSnapshot(input: CreateSceneSnapshotInput): Cwm
     .slice(0, 20)
     .map((element) => {
       const objectId = objectIdForElement(element, input.workspace);
-      const text = resolveElementReadableText(element, liveElements);
+      const item = objectId ? input.workspace?.objects[objectId] : undefined;
+      const media = item?.kind === "media" ? item.media : undefined;
+      // The description in the items is newer than the text that the element got when it was drawn.
+      const text =
+        media && item?.body ? bounded(item.body) : resolveElementReadableText(element, liveElements);
       return {
         id: bounded(element.id, 80),
         type: bounded(element.type, 30),
         text,
         ...(objectId ? { cwmObjectId: bounded(objectId, 80) } : {}),
+        ...(media ? { mediaKind: media.mediaKind } : {}),
       };
     })
     // Prefer items that carry readable text when both a container and its text are selected.
@@ -236,6 +249,7 @@ export function createBoundedSceneSnapshot(input: CreateSceneSnapshotInput): Cwm
           type: bounded(item.type, 30),
           text: bounded(item.text, CWM_SNAPSHOT_MAX_ELEMENT_TEXT),
           ...(item.cwmObjectId ? { cwmObjectId: bounded(item.cwmObjectId, 80) } : {}),
+          ...(item.mediaKind ? { mediaKind: item.mediaKind } : {}),
         }))
       : liveSelectedItems;
 

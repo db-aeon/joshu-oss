@@ -1,0 +1,153 @@
+/**
+ * Vanilla shell look of the phone home screen (mobile.html of ArozOS), change mobile-view.
+ * The theme script loads this file in mobile.html when no design pack is present.
+ * It styles only the parts of mobile.html; the computer desktop uses aroz-vanilla-shell.css.
+ */
+@import url("https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap");
+
+:root {
+  --vp-surface: rgba(236, 233, 228, 0.92);
+  --vp-surface-solid: #ece9e4;
+  --vp-card: #ffffff;
+  --vp-ink: #1a1a1a;
+  --vp-muted: #5c5c5c;
+  --vp-accent: #2563eb;
+  --vp-border: 1px solid #1a1a1a;
+  --vp-tap: 44px;
+}
+
+body,
+button,
+input {
+  font-family: "Work Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* Home: clock and hint stay white on the wallpaper. */
+#clock-time {
+  font-weight: 300;
+}
+
+/* Phone dock: a solid shell surface with ink labels, readable on any wallpaper.
+   The page dots go below the dock, so they do not cover the dock labels. */
+#dock {
+  bottom: calc(max(env(safe-area-inset-bottom), 10px) + 20px);
+}
+#page-dots {
+  bottom: max(env(safe-area-inset-bottom), 8px);
+}
+#home-hint {
+  bottom: calc(max(env(safe-area-inset-bottom), 12px) + 148px);
+}
+#dock-inner,
+body.dark-mode #dock-inner {
+  background: var(--vp-surface);
+  border: var(--vp-border);
+  border-radius: 18px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.dock-label {
+  color: var(--vp-ink);
+  text-shadow: none;
+  font-size: 11px;
+  font-weight: 500;
+}
+.dock-item img {
+  box-shadow: none;
+}
+
+/* App list */
+#apps-header h2,
+#files-header h2 {
+  font-weight: 600;
+}
+#apps-edit-btn,
+#edit-done-btn {
+  min-height: var(--vp-tap);
+  border-radius: 10px;
+}
+#apps-edit-btn {
+  margin-right: 52px; /* keeps clear of the quick panel button of 44 px */
+}
+#app-search-wrap {
+  min-height: var(--vp-tap);
+}
+#app-search-input {
+  font-size: 16px; /* 16 px keeps Safari from zooming into the field */
+}
+
+/* Quick panel */
+#cp-btn {
+  width: var(--vp-tap);
+  height: var(--vp-tap);
+  background: var(--vp-surface);
+  border: var(--vp-border);
+}
+#cp-btn circle {
+  fill: var(--vp-ink);
+}
+#cp-panel,
+body.dark-mode #cp-panel {
+  background: var(--vp-surface-solid);
+  border-left: var(--vp-border);
+  border-bottom: var(--vp-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.cp-name,
+.cp-tile,
+.cp-btn,
+.cp-acc-name {
+  color: var(--vp-ink);
+}
+.cp-tile,
+.cp-btn {
+  background: var(--vp-card);
+  border: var(--vp-border);
+  min-height: var(--vp-tap);
+}
+.cp-tile.on {
+  background: var(--vp-ink);
+  color: #fff;
+}
+
+/* Bar of open apps: shell surface, ink text, tap targets of 44 px. */
+#fw-layer {
+  background: var(--vp-surface-solid);
+}
+#fw-bar {
+  background: var(--vp-surface-solid);
+  border-bottom: var(--vp-border);
+  backdrop-filter: none;
+}
+#fw-back {
+  min-height: var(--vp-tap);
+  padding: 0 14px;
+  background: var(--vp-card);
+  border: var(--vp-border);
+  color: var(--vp-ink);
+  font-size: 15px;
+  font-weight: 500;
+}
+.fw-tab {
+  min-height: var(--vp-tap);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--vp-muted);
+  font-size: 13px;
+}
+.fw-tab.on {
+  background: var(--vp-card);
+  border: var(--vp-border);
+  color: var(--vp-ink);
+}
+.fw-tab-x {
+  width: 28px;
+  height: 28px;
+  font-size: 14px;
+  background: transparent;
+  color: var(--vp-ink);
+}
+#fw-ctx-menu .fw-ctx-item {
+  min-height: var(--vp-tap);
+}

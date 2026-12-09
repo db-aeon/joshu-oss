@@ -99,6 +99,16 @@ export HERMES_HOME
 if [[ -n "${HERMES_DASHBOARD_PUBLIC_URL:-}" ]]; then
   export HERMES_DASHBOARD_PUBLIC_URL
 fi
+# Hermes v0.23 turns on its own dashboard sign-in for a public URL and exits at start when no
+# sign-in provider is set (change hermes-v0234-upgrade). Give its basic provider the Hermes Admin
+# credentials of the box; Caddy basic auth stays in front. The signing key comes from the password,
+# so a sign-in survives a restart and ends when the password changes.
+if [[ -n "${JOSHU_HERMES_DASHBOARD_PASSWORD:-}" ]]; then
+  export HERMES_DASHBOARD_BASIC_AUTH_USERNAME="${JOSHU_HERMES_DASHBOARD_USER:-admin}"
+  export HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="${JOSHU_HERMES_DASHBOARD_PASSWORD}"
+  HERMES_DASHBOARD_BASIC_AUTH_SECRET="$(printf 'joshu-hermes-admin:%s' "${JOSHU_HERMES_DASHBOARD_PASSWORD}" | sha256sum | cut -d' ' -f1)"
+  export HERMES_DASHBOARD_BASIC_AUTH_SECRET
+fi
 
 dashboard_args=(
   dashboard

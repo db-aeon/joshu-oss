@@ -15,6 +15,7 @@ import {
   getHandoffRecord,
   getPendingHandoff,
   getPendingHandoffPinUrl,
+  handoffBrowser,
   handoffStatusMessage,
   handoffUrlForRecord,
   isBrowserHandoffLocked,
@@ -22,15 +23,20 @@ import {
   type BrowserHandoffRecord,
 } from "./store.js";
 import {
-  tryCompletePendingHandoffForOwnerSession,
-  tryCompletePendingHandoffFromOwnerConfirm,
+  checkOwnerSign,
+  findPendingHandoffForOwnerSession,
+  looksLikeOwnerHandoffComplete,
 } from "./ownerHandoffConfirm.js";
 import { verifyHandoffToken } from "./token.js";
 import { cloudBrowserEnabled, touchCloudBrowser } from "../cloudBrowser.js";
+import { touchWorkerBrowser, workerIdentity } from "../workerBrowsers.js";
+import type { HandoffBrowserSessions } from "./handoffBrowserSession.js";
 import { heuristicOverlayScan } from "./formCatalog.js";
 import { scanCatalogWithLlm } from "./formScan.js";
 import { deliverSmsHandoffContinuation } from "./smsContinue.js";
 import { checkShareChatRateLimit } from "../shareChat/rateLimit.js";
+import { listSavedLogins, saveLogins, websiteName, type LoginToSave, type SaveLoginResult, type SavedLogin } from "../savedLogins.js";
+import { createSaveOfferStore, type SaveOfferStore } from "./saveOffer.js";
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -73,6 +79,15 @@ export function browserHandoffViewerAllowed(req: Request): boolean {
   const id = readString(req.query.handoffId);
   if (!id) return false;
   return verifyHandoffAccess(req, id).ok;
+}
+
+/**
+ * The browser that the live view of a handoff page shows: the name of the worker browser of the
+ * handoff, or "" for the shared browser. Call it only after browserHandoffViewerAllowed.
+ */
+export function browserOfHandoffViewer(req: Request, projectRoot: string): string {
+  const record = getHandoffRecord(projectRoot, readString(req.query.handoffId));
+  return record ? handoffBrowser(record) : "";
 }
 
 function verifyHandoffAccess(
@@ -153,10 +168,12 @@ function sendHandoffLoginPage(
 </html>`);
 }
 
-/** Keep the CDP session warm and reset cloud-browser idle while the owner is on handoff. */
-async function touchBrowserKeepalive(camofoxSession: CamofoxSessionCoordinator): Promise<void> {
-  await camofoxSession.listTabs().catch(() => undefined);
-  if (cloudBrowserEnabled()) touchCloudBrowser();
+/** Keep the CDP session warm and reset the idle stop of the browser of the handoff while the owner is on it. */
+async function touchBrowserKeepalive(session: CamofoxSessionCoordinator | null, browser = ""): Promise<void> {
+  await session?.listTabs().catch(() => undefined);
+  if (!cloudBrowserEnabled()) return;
+  if (browser) touchWorkerBrowser(browser);
+  else touchCloudBrowser();
 }
 
 type HandoffFieldCacheEntry = {
@@ -185,18 +202,52 @@ export function registerBrowserHandoffRoutes(
   router: Router,
   opts: {
     projectRoot: string;
-    camofoxSession: CamofoxSessionCoordinator;
+    /** The browser session object of each handoff: the shared one, or one of a worker browser. */
+    handoffSessions: HandoffBrowserSessions<CamofoxSessionCoordinator>;
     runner: HermesApiRunner;
+    /** The save offer of the browser handoff page (change saved-logins). Tests pass their own parts. */
+    savedLogins?: {
+      offers?: SaveOfferStore;
+      list?: () => Promise<SavedLogin[]>;
+      save?: (logins: LoginToSave[]) => Promise<SaveLoginResult[]>;
+      /** True for a call from the box itself, which must not save a login (design decision 10). */
+      fromBox?: (req: Request) => boolean;
+    };
   },
 ): void {
-  const { projectRoot, camofoxSession, runner } = opts;
+  const { projectRoot, handoffSessions, runner } = opts;
+  const saveOffers = opts.savedLogins?.offers ?? createSaveOfferStore();
+  const listLogins = opts.savedLogins?.list ?? (() => listSavedLogins());
+  const saveLogin = opts.savedLogins?.save ?? ((logins: LoginToSave[]) => saveLogins(logins));
+  const fromBox = opts.savedLogins?.fromBox ?? isDirectLocalhostRequest;
+  /** The end of a browser handoff drops the values that the server kept for its save offer. */
+  const dropEndedSaveOffers = (): void => {
+    saveOffers.prune((id) => getHandoffRecord(projectRoot, id)?.status === "pending");
+  };
 
-  router.get("/api/browser-handoff/lock", (_req: Request, res: Response) => {
-    if (!isDirectLocalhostRequest(_req)) {
+  /** The browser session object of a handoff, or null when its worker browser does not run. */
+  const sessionOf = (record: BrowserHandoffRecord): CamofoxSessionCoordinator | null => {
+    handoffSessions.prune((id) => getHandoffRecord(projectRoot, id)?.status === "pending");
+    dropEndedSaveOffers();
+    return handoffSessions.sessionFor(record);
+  };
+  const browserGone = (res: Response): void => {
+    res.status(409).json({
+      error: "browser_not_running",
+      message: "Joshu stopped the browser of this handoff, so the staged page is gone.",
+    });
+  };
+
+  /**
+   * The hook of Hermes asks before each browser call. `browser` is the session name of the
+   * caller, and no value is the shared browser. A pending handoff locks only its own browser.
+   */
+  router.get("/api/browser-handoff/lock", (req: Request, res: Response) => {
+    if (!isDirectLocalhostRequest(req)) {
       res.status(403).json({ error: "browser-handoff lock is localhost-only" });
       return;
     }
-    const lock = isBrowserHandoffLocked(projectRoot);
+    const lock = isBrowserHandoffLocked(projectRoot, readString(req.query.browser));
     res.json({ ok: true, ...lock });
   });
 
@@ -212,6 +263,8 @@ export function registerBrowserHandoffRoutes(
     }
     const cancelled = cancelPendingHandoffsForKanbanTask(projectRoot, taskId);
     if (cancelled.length > 0) void resumeBrowserAgent();
+    for (const record of cancelled) handoffSessions.release(record.id);
+    for (const record of cancelled) saveOffers.drop(record.id);
     res.json({ ok: true, cancelled: cancelled.map((r) => r.id) });
   });
 
@@ -227,16 +280,38 @@ export function registerBrowserHandoffRoutes(
       return;
     }
 
+    // The browser of the caller: the worker browser of a worker or of a run of a Hermes cron job,
+    // and the shared browser for a conversation with the owner. Local Chromium has one browser.
+    // `callerKanbanTaskId` comes from the environment of the Hermes process. `kanbanTaskId` can
+    // come from the model, so it does not choose the browser.
+    const browser = cloudBrowserEnabled()
+      ? (workerIdentity({
+          kanbanTaskId: readString(body.callerKanbanTaskId),
+          hermesTaskId: readString(body.hermesTaskId),
+        })?.name ?? "")
+      : "";
+    const session = handoffSessions.openFor(browser);
+    const noTab = (): void => {
+      res.status(409).json({ error: "no_active_browser_tab", message: "Navigate to checkout before requesting handoff." });
+    };
+    if (!session) {
+      noTab();
+      return;
+    }
+
     try {
-      const tab = await camofoxSession.currentTab();
+      // The page that the companion staged (the tab in front), not the first tab: the first tab
+      // can be a page that an earlier task left open (issue #389).
+      const tab = await session.stagedTab();
       if (!tab?.url || tab.url === "about:blank") {
-        res.status(409).json({ error: "no_active_browser_tab", message: "Navigate to checkout before requesting handoff." });
+        handoffSessions.discard(session);
+        noTab();
         return;
       }
 
       let observation;
       try {
-        observation = await camofoxSession.observe(tab);
+        observation = await session.observe(tab);
       } catch {
         observation = undefined;
       }
@@ -247,9 +322,15 @@ export function registerBrowserHandoffRoutes(
         instructions,
         kanbanTaskId: readString(body.kanbanTaskId) || undefined,
         hermesSessionKey: readString(body.hermesSessionKey) || undefined,
+        browser: browser || undefined,
       });
+      handoffSessions.bind(record, session);
+      // The handoff page, the form controls, and the agent act on this page until the handoff ends.
+      await session
+        .pinTab(tab.tabId, () => getHandoffRecord(projectRoot, record.id)?.status === "pending")
+        .catch((err) => console.warn("[browser-handoff] pin of the staged page failed:", err));
       // Owner has the tab. A running browser-use step must not click under them.
-      void pauseBrowserAgent();
+      if (!browser) void pauseBrowserAgent();
 
       res.json({
         ok: true,
@@ -261,6 +342,7 @@ export function registerBrowserHandoffRoutes(
         expiresAt: record.expiresAt,
       });
     } catch (err) {
+      handoffSessions.discard(session);
       const message = err instanceof Error ? err.message : String(err);
       if (message.startsWith("browser_handoff_already_pending:")) {
         const existingId = message.split(":")[1] ?? "";
@@ -293,6 +375,8 @@ export function registerBrowserHandoffRoutes(
     const id = readString(req.params.id);
     const record = cancelHandoff(projectRoot, id);
     void resumeBrowserAgent();
+    handoffSessions.release(id);
+    saveOffers.drop(id);
     if (!record) {
       res.status(404).json({ error: "handoff_not_found" });
       return;
@@ -301,8 +385,9 @@ export function registerBrowserHandoffRoutes(
   });
 
   /**
-   * Owner confirmed completion via SMS/chat (not the handoff-page button).
-   * Localhost-only — Hermes calls this when the owner says they are done.
+   * The owner said done in a message (SMS, jChat, voice, Slack, Telegram), not with the button of
+   * the handoff page. Localhost-only: plugin joshu-browser-handoff calls it. `ownerTurnAt` must show
+   * a turn that a message of the owner started after the handoff was made (checkOwnerSign).
    */
   router.post("/api/browser-handoff/:id/complete-confirmed", async (req: Request, res: Response) => {
     if (!isDirectLocalhostRequest(req)) {
@@ -319,17 +404,28 @@ export function registerBrowserHandoffRoutes(
       res.status(409).json({ error: "handoff_not_pending", status: existing.status });
       return;
     }
+    const sign = checkOwnerSign(existing, readString((req.body as Record<string, unknown>)?.ownerTurnAt));
+    if (!sign.ok) {
+      console.info(`[browser-handoff] owner_not_confirmed handoff=${id.slice(0, 8)}`);
+      res.status(409).json({ error: sign.error, message: sign.message });
+      return;
+    }
     const record = completeHandoff(projectRoot, id);
     if (!record) {
       res.status(404).json({ error: "handoff_not_found" });
       return;
     }
     void resumeBrowserAgent();
-    await touchBrowserKeepalive(camofoxSession);
+    handoffSessions.release(record.id);
+    saveOffers.drop(record.id);
+    await touchBrowserKeepalive(null, handoffBrowser(record));
     res.json({ ok: true, handoff: publicHandoffView(record) });
   });
 
-  /** Complete pending handoff for owner session (SMS preflight / agent helper). */
+  /**
+   * Complete the pending handoff of an owner session when the companion gives no handoff id
+   * (plugin joshu-browser-handoff). Needs the same owner sign as complete-confirmed.
+   */
   router.post("/api/browser-handoff/complete-pending-confirmed", async (req: Request, res: Response) => {
     if (!isDirectLocalhostRequest(req)) {
       res.status(403).json({ error: "browser-handoff complete-pending-confirmed is localhost-only" });
@@ -340,23 +436,36 @@ export function registerBrowserHandoffRoutes(
       readString(body.hermesSessionKey) || readString(body.hermes_session_key) || undefined;
     const confirmBody = readString(body.body) || readString(body.owner_message);
 
-    let record: BrowserHandoffRecord | null = null;
+    let pending: BrowserHandoffRecord | null = null;
     if (hermesSessionKey) {
-      record = tryCompletePendingHandoffForOwnerSession(projectRoot, hermesSessionKey);
+      pending = findPendingHandoffForOwnerSession(projectRoot, hermesSessionKey);
     } else if (confirmBody) {
-      record = tryCompletePendingHandoffFromOwnerConfirm(projectRoot, {
-        body: confirmBody,
-        hermesSessionKey,
-      });
+      pending = looksLikeOwnerHandoffComplete(confirmBody)
+        ? findPendingHandoffForOwnerSession(projectRoot, undefined)
+        : null;
     } else {
       res.status(400).json({ error: "hermesSessionKey or owner_message is required" });
       return;
     }
-    if (!record) {
+    if (!pending) {
       res.status(409).json({ error: "no_matching_pending_handoff" });
       return;
     }
-    await touchBrowserKeepalive(camofoxSession);
+    const sign = checkOwnerSign(pending, readString(body.ownerTurnAt));
+    if (!sign.ok) {
+      console.info(`[browser-handoff] owner_not_confirmed handoff=${pending.id.slice(0, 8)}`);
+      res.status(409).json({ error: sign.error, message: sign.message });
+      return;
+    }
+    const record = completeHandoff(projectRoot, pending.id);
+    if (!record) {
+      res.status(404).json({ error: "handoff_not_found" });
+      return;
+    }
+    void resumeBrowserAgent();
+    handoffSessions.release(record.id);
+    saveOffers.drop(record.id);
+    await touchBrowserKeepalive(null, handoffBrowser(record));
     res.json({ ok: true, handoff: publicHandoffView(record) });
   });
 
@@ -376,13 +485,14 @@ export function registerBrowserHandoffRoutes(
       res.status(409).json({ error: "handoff_not_pending", status: record.status });
       return;
     }
-    await touchBrowserKeepalive(camofoxSession);
-    // OAuth popups can drop Playwright tab tracking while Firefox keeps running.
-    const tab = await camofoxSession.currentTab().catch(() => undefined);
-    if (!tab) {
-      const pinUrl = getPendingHandoffPinUrl(projectRoot);
+    const session = sessionOf(record);
+    await touchBrowserKeepalive(session, handoffBrowser(record));
+    // OAuth popups can drop Playwright tab tracking while the browser keeps running.
+    const tab = await session?.currentTab().catch(() => undefined);
+    if (session && !tab) {
+      const pinUrl = record.pageUrl;
       if (pinUrl) {
-        await camofoxSession.ensureTab(pinUrl).catch((err) => {
+        await session.ensureTab(pinUrl).catch((err) => {
           console.warn("[browser-handoff] tab recovery failed:", err);
         });
       }
@@ -403,7 +513,9 @@ export function registerBrowserHandoffRoutes(
       return;
     }
     void resumeBrowserAgent();
-    await touchBrowserKeepalive(camofoxSession);
+    handoffSessions.release(record.id);
+    saveOffers.drop(record.id);
+    await touchBrowserKeepalive(null, handoffBrowser(record));
     res.json({ ok: true, handoff: publicHandoffView(record) });
     void deliverSmsHandoffContinuation(projectRoot, record, runner).catch((err) => {
       console.warn("[browser-handoff] SMS continuation error:", err);
@@ -423,10 +535,16 @@ export function registerBrowserHandoffRoutes(
       res.status(pending.status).json({ error: pending.error });
       return;
     }
+    const session = pending.record ? sessionOf(pending.record) : null;
+    if (!session) {
+      browserGone(res);
+      return;
+    }
+    const browser = pending.record ? handoffBrowser(pending.record) : "";
     try {
       touchHandoffOwnerActivity(projectRoot, id);
-      await touchBrowserKeepalive(camofoxSession);
-      const signature = await camofoxSession.readFormSignature();
+      await touchBrowserKeepalive(session, browser);
+      const signature = await session.readFormSignature();
       res.json({ ok: true, pageUrl: signature.url, pageTitle: signature.title, pageKey: signature.key });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -447,22 +565,30 @@ export function registerBrowserHandoffRoutes(
       res.status(pending.status).json({ error: pending.error });
       return;
     }
+    const session = pending.record ? sessionOf(pending.record) : null;
+    if (!session) {
+      browserGone(res);
+      return;
+    }
+    const browser = pending.record ? handoffBrowser(pending.record) : "";
     try {
       const fast = req.query.fast === "1";
-      const signature = await camofoxSession.readFormSignature().catch(() => undefined);
+      const signature = await session.readFormSignature().catch(() => undefined);
       const pageKey = signature?.key ?? "";
       const cached = handoffFieldCache.get(id);
       if (cached && pageKey && cached.pageKey === pageKey) {
         const hit = fast ? cached.fast : cached.full;
         if (hit) {
           touchHandoffOwnerActivity(projectRoot, id);
-          await touchBrowserKeepalive(camofoxSession);
+          await touchBrowserKeepalive(session, browser);
           res.json(hit);
           return;
         }
       }
 
-      const catalog = await camofoxSession.listFormFields();
+      const catalog = await session.listFormFields();
+      // What each field is (sign-in password, username, card), for the save offer. No owner value.
+      saveOffers.rememberScan(id, catalog.fields);
       const overlay = fast ? heuristicOverlayScan(catalog) : await scanCatalogWithLlm(catalog);
       setHandoffLastScan(projectRoot, id, {
         fieldIds: overlay.fields.map((field) => field.id),
@@ -470,7 +596,7 @@ export function registerBrowserHandoffRoutes(
         scannedAt: new Date().toISOString(),
       });
       touchHandoffOwnerActivity(projectRoot, id);
-      await touchBrowserKeepalive(camofoxSession);
+      await touchBrowserKeepalive(session, browser);
       const body = {
         ok: true,
         fields: overlay.fields,
@@ -493,6 +619,92 @@ export function registerBrowserHandoffRoutes(
       const message = err instanceof Error ? err.message : String(err);
       res.status(502).json({ error: message });
     }
+  });
+
+  /**
+   * The save offer for the values of one fill (change saved-logins): the website and the username
+   * of the login, and whether **Save** replaces a saved login. Null when the fill holds no sign-in,
+   * and when the vault cannot be read, because the page must not offer a save that would fail.
+   */
+  const saveOfferFor = async (
+    id: string,
+    fields: Array<{ id: string; value: string | boolean }>,
+    pageUrl: string,
+  ): Promise<{ website: string; username: string; replaces: boolean } | null> => {
+    const offer = saveOffers.offerFromFill(id, fields, pageUrl);
+    if (!offer) return null;
+    try {
+      const saved = await listLogins();
+      return {
+        website: websiteName(offer.origin),
+        username: offer.username,
+        replaces: saved.some((login) => login.website === offer.origin && login.username === offer.username),
+      };
+    } catch (err) {
+      saveOffers.drop(id);
+      console.warn(`[browser-handoff] no save offer, the vault cannot be read: ${(err as Error).message}`);
+      return null;
+    }
+  };
+
+  /**
+   * The owner tapped **Save** on the browser handoff page: the login that the last fill held goes
+   * to the vault. The route needs the session of the page, which the owner opened with the box
+   * password, and refuses a call from the box itself. The body holds no login: the server kept it.
+   */
+  router.post("/api/browser-handoff/:id/save-login", async (req: Request, res: Response) => {
+    const id = readString(req.params.id);
+    if (fromBox(req)) {
+      res.status(403).json({ error: "owner_session_required" });
+      return;
+    }
+    const access = verifyHandoffAccess(req, id);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const pending = pendingHandoffOrError(projectRoot, id);
+    if ("error" in pending) {
+      saveOffers.drop(id);
+      res.status(pending.status).json({ error: pending.error });
+      return;
+    }
+    const offer = saveOffers.take(id);
+    if (!offer) {
+      res.status(410).json({ error: "no_login_to_save" });
+      return;
+    }
+    try {
+      const [result] = await saveLogin([offer]);
+      if (!result || !result.ok) {
+        res.status(502).json({ error: "not_saved" });
+        return;
+      }
+      touchHandoffOwnerActivity(projectRoot, id);
+      res.json({
+        ok: true,
+        website: websiteName(result.login.website),
+        username: result.login.username,
+        replaced: result.replaced,
+      });
+    } catch (err) {
+      console.warn(`[browser-handoff] save of a login failed: ${(err as Error).message}`);
+      res.status(502).json({ error: "not_saved" });
+    } finally {
+      offer.password = "";
+    }
+  });
+
+  /** The owner tapped **Not now**: the server drops the kept login and does not ask again. */
+  router.post("/api/browser-handoff/:id/save-login/decline", (req: Request, res: Response) => {
+    const id = readString(req.params.id);
+    const access = verifyHandoffAccess(req, id);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    saveOffers.decline(id);
+    res.json({ ok: true });
   });
 
   /**
@@ -542,15 +754,24 @@ export function registerBrowserHandoffRoutes(
       res.status(400).json({ error: "nothing_to_fill" });
       return;
     }
+    const session = sessionOf(record);
+    if (!session) {
+      browserGone(res);
+      return;
+    }
     try {
-      const result = await camofoxSession.fillForm({ fields, buttonId });
+      // The address of the page before the fill: the button of the fill can open the next page.
+      const pageUrl = (await session.readFormSignature().catch(() => undefined))?.url ?? "";
+      const result = await session.fillForm({ fields, buttonId });
       touchHandoffOwnerActivity(projectRoot, id);
-      await touchBrowserKeepalive(camofoxSession);
+      await touchBrowserKeepalive(session, handoffBrowser(record));
+      const saveOffer = result.filled > 0 ? await saveOfferFor(id, fields, pageUrl) : null;
       res.json({
         ok: result.ok,
         filled: result.filled,
         missing: result.missing,
         clicked: result.clicked,
+        ...(saveOffer ? { saveOffer } : {}),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -608,7 +829,14 @@ export function registerBrowserHandoffRoutes(
       return;
     }
     if (record.status !== "pending") {
-      res.status(409).type("text/plain").send(`Handoff is ${record.status}.`);
+      res
+        .status(409)
+        .type("text/plain")
+        .send(
+          record.status === "completed"
+            ? "This step is done. You can close this page."
+            : "This link is closed. Use the newest link in your messages.",
+        );
       return;
     }
 
@@ -653,7 +881,7 @@ export function registerBrowserHandoffRoutes(
 <body>
   <div id="handoff-root"></div>
   <script id="handoff-config" type="application/json">${config}</script>
-  <script type="module" src="handoff.js?v=ui-browser-22"></script>
+  <script type="module" src="handoff.js?v=ui-browser-26"></script>
 </body>
 </html>`);
   });

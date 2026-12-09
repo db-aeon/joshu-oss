@@ -223,7 +223,7 @@ def main() -> int:
         )
         assert "patched" in run_patcher(tree)
         patched = (tree / ADAPTER).read_text(encoding="utf-8")
-        assert patched.count("joshu-slack-group-dm-v1") >= 1
+        assert patched.count("joshu-slack-group-dm-v2") >= 1
         assert "already applied" in run_patcher(tree)
         assert (tree / ADAPTER).read_text(encoding="utf-8") == patched
 

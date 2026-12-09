@@ -62,6 +62,7 @@ The script adds `oss` → `https://github.com/db-aeon/joshu-oss.git` if missing,
 | `vendor/` | ArozOS submodule |
 | `arozos/web-overlays-vanilla/` | Branded paper shell (`JOSHU_DESIGN_PACK`) |
 | `docs/` | **Fleet canon** — OSS gets a sanitized export via `prepare-oss-snapshot.sh` + `oss-doc-sanitize.sh`; pulling OSS docs back would strip control-plane, fleet, and SOP references |
+| `.claude/` | **Fleet canon**. The export publishes only `.claude/skills/plain-writing/` and the link `.claude/skills/technical-writing` (the skill itself is in `integrations/hermes/skills/writing/`). Edit them in fleet, not in OSS. |
 | `README.md`, `CONTRIBUTING.md`, `*.oss.md` | Fleet vs OSS curated copies |
 | `scripts/prepare-oss-snapshot.sh`, `oss-doc-sanitize.sh`, `publish-oss-release.sh`, `check-oss-boundaries.sh`, `export-public-docs.sh` | OSS export pipeline and the export for www.joshu.me — assumes fleet `docs/vps-sandbox/` layout |
 | `.github/workflows/joshu-oss-image.yml`, `oss-boundaries.yml` | OSS CI (fleet uses `joshu-sandbox-image.yml`) |

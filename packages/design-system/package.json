@@ -6,6 +6,8 @@
   "exports": {
     "./tokens.css": "./tokens.css",
     "./base.css": "./base.css",
-    "./typography.css": "./typography.css"
+    "./typography.css": "./typography.css",
+    "./box-ui/tokens.css": "./box-ui/tokens.css",
+    "./box-ui/theme.css": "./box-ui/theme.css"
   }
 }

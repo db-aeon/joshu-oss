@@ -20,7 +20,7 @@ went to jWhiteboard.
 ## Architecture
 
 ```text
-ArozOS Files double-click .md
+ArozOS Files: Open with jNotes (.md)
         │
         ▼
 jNotes subservice (static Vite) ── /media?file=… ──► load
@@ -93,7 +93,7 @@ npm run dev:md-editor          # Vite on :3014
 npm run dev:arozos             # full stack — registers jNotes + hides MDEditor
 ```
 
-After `dev:arozos`, double-click a `.md` on the Desktop — it should open **jNotes**, not MDEditor or jWhiteboard.
+Since change office-editor, the default app of `.md` is the Office app, unless the owner chose jNotes as the default before. To open a `.md` file in jNotes, choose jNotes in the open-with dialog of the file manager. jNotes lists `.md`, `.markdown`, `.mdx`, and `.txt` in `SupportedExt`, with the dot that ArozOS needs. See [`office-arozos-app.md`](office-arozos-app.md).
 
 **Existing VPS boxes:** a `0.1.43` health pin is not enough on images whose compose still bind-mounts host `scripts/lib/`. Current images use `.image/scripts` CMD — pull + recreate installs jNotes from the template. See existing-box-image-vs-host.md.
 The full-stack command builds from `apps/md-editor/` and syncs the generated bundle

@@ -325,6 +325,8 @@ For operations that do **not** require an open app window (sync, status, cron):
 
 Handlers are registered in server code via `registerAppAction(appId, action, handler)` — see [`src/appInvokeApi.ts`](../src/appInvokeApi.ts). Manifest declares **what exists**; TypeScript implements **how it runs**.
 
+Both this route and `GET /joshu/api/apps` answer only for a request with a desktop session that ArozOS confirms, or for a direct request on localhost. Each other request gets status 401 with error `desktop_session_required`. An action calls its own route on localhost, where each owner check passes, so the check must be on the action route. A skill, a cron job, or a script on the box calls `http://127.0.0.1:8788`.
+
 `node scripts/generate-app-mcp-tools.mjs` emits MCP stub definitions from all manifests' `agent.actions` for Hermes codegen.
 
 ---

@@ -102,16 +102,20 @@ The runtime has five principal layers:
 
 | Path | Responsibility |
 |------|----------------|
-| `apps/excalidraw/src/main.tsx` | Application composition, ArozOS/file loading, toolbar, New Board, import/export, chat/voice mounting, and link handling. |
+| `apps/excalidraw/src/main.tsx` | Application composition, ArozOS/file loading, toolbar, New Board, import/export, chat/voice mounting, and link handling. It also opens the media viewer from a media link or a double-click, and sends a dropped file to the box. |
+| `apps/excalidraw/src/media/MediaViewer.tsx`, `mediaViewer.css` | The media viewer: the window that opens a media card. jWhiteboard and the whiteboard view share it. |
 | `apps/excalidraw/src/styles.css` | Wrapper, toolbar, CWM panel, preview, and pointer presentation. |
-| `apps/excalidraw/vite.config.ts` | Vite build and source aliases into the Excalidraw fork and Joshu packages. |
+| `apps/excalidraw/vite.config.ts` | Vite build and source aliases into the Excalidraw fork and Joshu packages. The build has two pages: `index.html` (jWhiteboard) and `view.html` (the whiteboard view). |
+| `apps/excalidraw/view.html`, `src/view.tsx`, `src/view/viewModel.ts`, `src/view.css` | The whiteboard view: one whiteboard on a phone, in view mode, with no editing tools and no write. The Joshu API serves it at `/joshu/whiteboard` (`src/whiteboardViewPage.ts`). See [Whiteboard media](technical-reference/whiteboard-media.md). |
 | `apps/excalidraw/src/markdown/` | Local Markdown file parsing and conversion into native fork text elements. |
 
 ### CWM frontend
 
 | Path | Responsibility |
 |------|----------------|
-| `cwm/useCwmWorkspace.ts` | Main controller hook: load/refresh, proposals, review, checkpoint, consolidation, recall, selection, status, and bounded snapshots. |
+| `cwm/useCwmWorkspace.ts` | Main controller hook: load/refresh, proposals, review, checkpoint, autosave, consolidation, recall, selection, status, and bounded snapshots. It also asks the box for new events, starts the drawing of media cards, and removes the item of a media card that the owner deleted. |
+| `cwm/mediaMaterializer.ts` | Draw each media card and each storyboard row that has no element. Pure functions with no canvas and no network. |
+| `cwm/mediaSync.ts` | The addresses of the media routes, the loading of thumbnails, one drawing run, the check for new events, and the upload of a dropped file. |
 | `cwm/apiClient.ts` | Typed browser client for `/joshu/api/excalidraw/cwm`. |
 | `cwm/CwmPanels.tsx` | Workspace status, Move-forward accepted-decision list, checkpoint, and consolidation controls. |
 | `cwm/PendingDecisionOverlay.tsx` | Source-anchored Accept/Dismiss chips for pending decisions. |
@@ -233,8 +237,91 @@ The app intentionally has separate durability mechanisms:
 - **browser localStorage:** convenience recovery only, never the durable CWM
   record.
 
-Visual edits are not continuously written to the board. **Checkpoint Board**,
-proposal acceptance, and consolidation are explicit persistence boundaries.
+jWhiteboard saves visual edits by itself. About 1.2 seconds after the last
+change of the scene, and when the page is hidden, the window sends the whole
+scene to `POST /checkpoint` (`runAutosave` in `cwm/useCwmWorkspace.ts`). A save
+that meets a newer event on the box gets HTTP 409, loads the items again, and
+the next change saves again. **Checkpoint Board**, proposal acceptance, and
+consolidation also write the scene.
+
+## Media cards and storyboard rows
+
+A whiteboard has five kinds of items. The kinds `note`, `open_question`, and
+`decision` are text, and the companion writes them with a transaction. The
+kinds `media` and `scene` are different: only the Joshu API makes them, and
+`classifyAgentKind` in `agent/cwmCoercion.ts` and the proposal route both
+refuse a transaction that adds or changes one. A media card (`media`) is a
+picture, a video, or an audio file with an id such as `obj-0002`. A storyboard
+row (`scene`) is one scene of a video plan. The box side, the routes, and the
+reasons are in [Whiteboard media](technical-reference/whiteboard-media.md).
+
+### The drawing
+
+The Joshu API writes items and never writes elements. The window draws them:
+
+1. `syncMedia` in `cwm/useCwmWorkspace.ts` runs when a whiteboard loads and
+   each time the items change.
+2. `mediaCardsThatNeedThumbnail` lists the media cards that have no element.
+   The window loads their thumbnails from `GET /media/thumb`.
+3. `materializeMediaItems` adds the elements. A media card becomes an image
+   element with the thumbnail, the link `joshu://media/<id>`, and
+   `customData.cwm` with `itemKind: "media"` and the id. An audio file becomes
+   a drawn card with its name and its length. A media card whose thumbnail the
+   box does not have becomes a placeholder with its kind and its description.
+   A storyboard row becomes a card with bound text. A media card with a scene
+   goes to the right of the row of its scene, a dropped file goes to the place
+   of the drop, and each other media card goes below what is on the whiteboard.
+4. The window gives the pictures to Excalidraw with `addFiles`, updates the
+   scene with `CaptureUpdateAction.NEVER`, so that the drawing is not a step
+   of undo, and saves with the autosave.
+
+An item has an element when an element has its id in `customData.cwm.objectId`
+or has the element id that `stableElementId` gives. A media card has no stored
+scene binding. A second run draws nothing twice. When the text or the status of
+a storyboard row changes, the next run rewrites the text of its card, and when
+the storyboard drops a row, the next run removes the elements of the row.
+
+The `.excalidraw` file holds the thumbnails in `files`, and never a media
+file. `applyScene` in `main.tsx` calls `addFiles` when it loads a whiteboard,
+because `updateScene` takes no pictures.
+
+### New events while the window is open
+
+While the page is visible, the window asks `GET /events?afterSequence=<head>`
+every 5 seconds (`pollBoardEvents` and `startBoardEventsPoll` in
+`cwm/mediaSync.ts`). When the box has a newer event, the window loads the
+items again, and the drawing runs. The drawing reads the elements after the
+thumbnails load and only adds to them, so a change that the owner made in that
+time is kept. A check that runs while a save of the window is in flight does
+nothing, so that the event of the save is not taken for a change of the box.
+
+### Open, delete, and drop
+
+- **Open.** One click selects a media card, as for each element. A
+  double-click opens the media viewer: the canvas wrapper takes the
+  double-click in the capture phase, because Excalidraw would start its crop
+  tool on an image. The link icon of the element opens the media viewer too,
+  through `onLinkOpen`. The media viewer asks for the first byte of the media
+  file. When the box answers that the file is missing, the media viewer names
+  the file and the folder.
+- **Delete.** When each element of a media card is deleted,
+  `mediaCardsWithDeletedElements` reports the media card, and the window sends
+  `REMOVE_OBJECT` for it. The media file stays in the media folder. An undo
+  brings the element back but not the item, and the media viewer then says
+  that the media card is no longer on the whiteboard.
+- **Drop.** A file that the owner drops on the canvas goes to
+  `POST /media/upload` with the place of the drop, except a Markdown file, a
+  whiteboard file, and a library. The box decides whether it takes the file.
+  When the box refuses, the window shows the reason of the box in a toast.
+  On a canvas that is not a whiteboard in the files of the owner, the drop
+  stays with Excalidraw.
+
+### What the companion sees
+
+A selected media card is in `selectedItems` of the snapshot with
+`cwmObjectId` (its id), `mediaKind`, and `text` (its description from the
+items). The prompt text in `src/agUiAppContext.ts` tells the companion to name
+a media card by its id.
 
 ## Semantic and authority model
 
@@ -405,6 +492,11 @@ Base path: `/joshu/api/excalidraw/cwm`
 | `POST` | `/checkpoint` | Atomically persist a complete scene envelope. |
 | `POST` | `/consolidate` | Write a bounded Markdown handoff. |
 
+The media routes are next to these routes, under `/joshu/api/excalidraw/`
+(`/boards`, `/media`, `/media/upload`, `/media/file`, `/media/thumb`,
+`/media/describe`, `/storyboard`). [Whiteboard media](technical-reference/whiteboard-media.md)
+lists them.
+
 The API is localhost-only and grants CORS only to localhost origins. Apart from
 creation, mutations carry the expected `headSequence`.
 
@@ -472,7 +564,7 @@ npm run build
 npm run build:excalidraw
 npm test -w @joshu/whiteboard-cwm
 npm run test:excalidraw-cwm-backend
-npx tsx --test apps/excalidraw/src/cwm/*.test.ts apps/excalidraw/src/agent/*.test.ts
+npm run test:jwhiteboard
 node --test \
   packages/app-agent/test/programmaticPromptRequest.test.mjs \
   packages/voice-realtime/test/voiceAppContext.test.mjs
@@ -483,7 +575,11 @@ Coverage is divided intentionally:
 - package tests exercise policy, pure operations, replay, compensation,
   validation, and handoff bounds;
 - frontend tests exercise coercion, manifest alignment, pointer resolution,
-  snapshots, retrieval, scene materialization, and board-name validation;
+  snapshots, retrieval, scene materialization, and board-name validation, and
+  for media cards the drawing, the check for new events, the delete, and the
+  four states of the media viewer;
+- `npm run test:jwhiteboard` runs the frontend tests and the tests of the media
+  service and the media routes, and it is in the list of `npm test`;
 - backend tests exercise traversal, exclusive creation, bootstrap, CORS,
   review, optimistic concurrency, checkpoints, crash repair, and handoffs;
 - app-agent and voice tests exercise prompt idempotency and whiteboard surface
@@ -711,6 +807,12 @@ above. Do not claim it exists until the local path ships.
 - Compensation reverses semantic events, not prior scene bytes or handoff files.
 - Compensation has a backend API but no browser client or user-facing undo UI.
 - Markdown opens as canvas content but is not written back.
+- An undo of the delete of a media card brings back the element, but not the
+  item. The owner drops the file again to get the media card back.
+- A storyboard row that the owner deletes on the canvas is drawn again on the
+  next load, because only the companion changes the storyboard.
+- The media folder has the name of the whiteboard file. A rename of the
+  whiteboard in the file manager separates the whiteboard from its media files.
 - Session mode applies notes/questions/decisions immediately; there is no
   Accept/Dismiss chip path in the current UI (older “human review” wording in
   this doc is stale for session turns).

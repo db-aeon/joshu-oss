@@ -175,6 +175,32 @@ function refreshSummaryEmailTemplate(projectRoot: string, draft: OnboardingDraft
   fs.writeFileSync(dest, text);
 }
 
+/**
+ * Welcome save: the owner mobile and, next to it, the channel choice go to the
+ * Telephone settings. Without an owner mobile Welcome asks no channel choice,
+ * so the saved channel choice stays as it was.
+ */
+export function saveTelephoneFromDraft(draft: OnboardingDraft, projectRoot: string): void {
+  const ownerMobile = normalizeOwnerMobile(draft.communicationContacts?.sms ?? "");
+  if (ownerMobile) {
+    try {
+      writeTelephoneSettingsFile(
+        {
+          ownerCaller: ownerMobile,
+          ...(draft.ownerChannelChoice ? { ownerChannelChoice: draft.ownerChannelChoice } : {}),
+        },
+        projectRoot,
+      );
+    } catch (err) {
+      console.warn(
+        `[onboarding] could not write owner mobile to telephone settings: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+}
+
 export async function completeOnboarding(
   projectRoot: string,
   draft: OnboardingDraft,
@@ -214,18 +240,7 @@ export async function completeOnboarding(
     projectRoot,
   );
 
-  const ownerMobile = normalizeOwnerMobile(resolved.communicationContacts?.sms ?? "");
-  if (ownerMobile) {
-    try {
-      writeTelephoneSettingsFile({ ownerCaller: ownerMobile }, projectRoot);
-    } catch (err) {
-      console.warn(
-        `[onboarding] could not write owner mobile to telephone settings: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-  }
+  saveTelephoneFromDraft(resolved, projectRoot);
 
   writeJoshuIdentity(
     {

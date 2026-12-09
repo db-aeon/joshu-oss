@@ -60,8 +60,8 @@ Layout: `docs/executive-assistant.md` · `${JOSHU_FILES_ROOT}/FILING.md`
    Create the board using one of these paths (check in order):
 
    **A) Joshu bridge MCP tools (preferred on Joshu boxes).**  
-   `mcp_joshu_connectors_project_kanban_ensure_board(projectSlug="<slug>", name="<Short title>")` creates the board and returns db_path.  
-   Then `mcp_joshu_connectors_project_kanban_create_triage_root(projectSlug="<slug>", title="...", body="...")` for the root task (body from [decomposition-template.md](references/decomposition-template.md)).
+   `mcp__joshu_connectors__project_kanban_ensure_board(projectSlug="<slug>", name="<Short title>")` creates the board and returns db_path.  
+   Then `mcp__joshu_connectors__project_kanban_create_triage_root(projectSlug="<slug>", title="...", body="...")` for the root task (body from [decomposition-template.md](references/decomposition-template.md)).
 
    **B) `kanban_create` / `kanban_list` tools** if your profile has the `kanban` toolset (check your tool list before assuming they're absent — you may have them even when the CLI is missing).
 
@@ -131,7 +131,7 @@ Owner can supervise at `hermes-admin.<box>/` — pick board `project-<slug>` in 
 
 **`kanban_*` tools not in toolset.** On Joshu jChat/voice (`api_server`), native `kanban_*` should be registered — use `tool_search` or `kanban_list` before assuming absence. On workers, prefer MCP (3A) when bridge tools fit. SQLite (3D) is **worker-only last resort**; never for `ea-scheduling` or owner chat mark-done flows.
 
-**SQLite db_path unknown.** Board databases live at `~/.hermes/kanban/boards/project-<slug>/kanban.db`. If the board hasn't been created yet, use `mcp_joshu_connectors_project_kanban_ensure_board` first, then locate the db from `.meta.db_path`.
+**SQLite db_path unknown.** Board databases live at `~/.hermes/kanban/boards/project-<slug>/kanban.db`. If the board hasn't been created yet, use `mcp__joshu_connectors__project_kanban_ensure_board` first, then locate the db from `.meta.db_path`.
 
 **ID collision on manual insert.** Always query existing task IDs (`SELECT id FROM tasks`) and use `secrets.token_hex(6)` with a collision-check loop. Do not guess or increment hex values.
 

@@ -1,0 +1,16 @@
+/**
+ * The file manager on a phone (change mobile-view, design D8): the upstream phone layout of
+ * file_explorer.html, with tap targets of 44 pixels. The theme script loads this file in
+ * SystemAO/file_system/file_explorer.html for both shells.
+ */
+@media (max-width: 560px) and (pointer: coarse) {
+  .fmNav button,
+  .fmPathbar .fmPathHome,
+  .fmStatusToggle .videmode {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .fmNavBtns {
+    gap: 2px;
+  }
+}

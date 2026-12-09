@@ -655,7 +655,7 @@ async function testMedia() {
     const off = await makeMedia({ kind: "image", prompt: "x" }, { ...deps, client: null, unavailable: "content router off" });
     assert.deepEqual([off.ok, off.status], [false, 503]);
 
-    assert.equal(parseMediaRequest({ kind: "audio", prompt: "x" }), "kind must be image or video");
+    assert.equal(parseMediaRequest({ kind: "sound", prompt: "x" }), "kind must be image, video, or audio");
     assert.equal(parseMediaRequest({ kind: "image" }), "prompt is required");
     assert.deepEqual(parseMediaRequest({ kind: "video", prompt: " p ", endpoint: "auto" }), { kind: "video", prompt: "p", options: {} });
 

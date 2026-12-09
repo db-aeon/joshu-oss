@@ -12,9 +12,9 @@ import path from "node:path";
 import { mock } from "node:test";
 
 import { resolveMessagingBotToken } from "../src/hermesMessagingEnv.ts";
-import { RealtimeGoalBroker } from "../src/realtimeGoals/broker.ts";
-import { OwnerOutbox } from "../src/realtimeGoals/outbox.ts";
-import { ownerTextForItem } from "../src/realtimeGoals/outboxDispatcher.ts";
+import { queuedReply, RealtimeGoalBroker } from "../src/realtimeGoals/broker.ts";
+import { OwnerOutbox } from "../src/ownerChannel/outbox/outbox.ts";
+import { ownerTextForItem } from "../src/ownerChannel/outbox/outboxDispatcher.ts";
 import {
   CALLBACK_SETTLE_MS,
   DEFAULT_OWNER_PREFS,
@@ -23,7 +23,7 @@ import {
   SMS_RECEIPT_TIMEOUT_MS,
   SMS_STATUS_POLL_MS,
   smsDeliveryVerdict,
-} from "../src/realtimeGoals/outboxPolicy.ts";
+} from "../src/ownerChannel/outbox/outboxPolicy.ts";
 import {
   deterministicDeliveryCommand,
   routeRealtimeGoalMessage,
@@ -190,6 +190,57 @@ try {
   assert.equal(plan([item("a")], { ...texting, activeCall: onCall.activeCall })[0].reason, "owner_on_call");
   // Owner texting overrides a jChat surface? No — surfaces stay on their surface.
   assert.equal(plan([item("j", { origin: { channel: "jchat", sessionKey: "joshu-hermes-chat:x" } })], texting)[0].type, "surface");
+
+  // ---- Channel choice and delivery route email (change owner-channel-choice) ----
+  const emailCaps = { email: true, channelChoice: "email" };
+  // Missed callback, channel choice email → email, never SMS.
+  const missedEmail = plan([missed], undefined, { caps: emailCaps })[0];
+  assert.deepEqual([missedEmail.type, missedEmail.route, missedEmail.reason], ["text", "email", "missed_call"]);
+  assert.match(ownerTextForItem(missed, "email", "missed_call"), /Here it is by email:/);
+  // Callback backoff, phone unreachable, outside call hours, no callback: email for channel choice email.
+  assert.equal(plan([item("n")], backoff, { caps: emailCaps })[0].route, "email");
+  assert.equal(plan([item("n")], { consecutiveMisses: 2 }, { caps: emailCaps })[0].route, "email");
+  assert.equal(plan([item("a")], undefined, { window: outside, caps: emailCaps })[0].route, "email");
+  assert.equal(plan([item("a")], undefined, { caps: { ...emailCaps, voice: false } })[0].route, "email");
+  // Callbacks still ring for channel choice email.
+  assert.deepEqual(plan([item("a")], undefined, { caps: emailCaps }), [{ type: "call", itemIds: ["a"], reason: "due" }]);
+  // Channel choice email without email: wait for the next call, no SMS.
+  const noMail = plan([item("a")], undefined, { caps: { voice: false, email: false, channelChoice: "email" } })[0];
+  assert.equal(noMail.type, "wait");
+  // Box darien 2026-10-08: no callback and no SMS, but email → the question goes by email.
+  const phoneQuestion = item("q", { kind: "blocked" });
+  const noMobile = plan([phoneQuestion], undefined, { caps: { voice: false, sms: false, email: true } })[0];
+  assert.deepEqual([noMobile.type, noMobile.route, noMobile.reason], ["text", "email", "voice_unavailable"]);
+  assert.match(ownerTextForItem(phoneQuestion, "email", "voice_unavailable"), /Reply to this email with your answer, or tell me on your next call\.$/);
+  // No callback, no SMS, no email → wait (the next call offers it).
+  assert.equal(plan([item("a")], undefined, { caps: { voice: false, sms: false, email: false } })[0].reason, "sms_unavailable");
+  // Channel choice sms with SMS → SMS as before, no email.
+  assert.equal(plan([item("a")], undefined, { caps: { voice: false, email: true, channelChoice: "sms" } })[0].route, "sms");
+  // An undelivered SMS of a phone item → email when the box can email.
+  const smsRejectedItem = item("u", { attempts: [{ at: iso(T0), route: "sms", outcome: "undelivered", detail: "twilio undelivered 30007" }] });
+  assert.equal(plan([smsRejectedItem], undefined, { caps: { voice: false, email: true } })[0].route, "email");
+  // An SMS request still gets an SMS answer for channel choice email (the owner texted).
+  assert.equal(plan([item("s", { origin: smsOrigin })], undefined, { caps: emailCaps })[0].route, "sms");
+  // The owner said "text me" for this goal: SMS for channel choice email too.
+  assert.equal(
+    plan([item("o", { routeOverride: { route: "sms", reason: "x", at: iso(T0) } })], undefined, { caps: emailCaps })[0].route,
+    "sms",
+  );
+  // An email route override waits when the box cannot email.
+  assert.equal(
+    plan([item("e", { routeOverride: { route: "email", reason: "x", at: iso(T0) } })], undefined, { caps: { email: false } })[0].reason,
+    "email_unavailable",
+  );
+  // A Telegram send that failed twice → email for channel choice email.
+  const tgEmail = plan([item("t", { origin: telegramOrigin, attempts: [tgFail, tgFail] })], undefined, { caps: emailCaps })[0];
+  assert.deepEqual([tgEmail.route, tgEmail.reason], ["email", "telegram_failing"]);
+  // Intake reply names the delivery route.
+  assert.match(queuedReply("pstn_voice"), /call you back/);
+  assert.match(queuedReply("pstn_voice", { voice: true, sms: true }), /call you back/);
+  assert.match(queuedReply("pstn_voice", { voice: false, sms: true }), /text you/);
+  assert.match(queuedReply("pstn_voice", { voice: false, sms: true, email: true, channelChoice: "email" }), /email you/);
+  assert.match(queuedReply("pstn_voice", { voice: false, sms: false, email: true }), /email you/);
+  assert.match(queuedReply("pstn_voice", { voice: false, sms: false, email: false }), /next call/);
 
   // ---- SMS delivery receipt (fleet audit 2026-10-10) ----
   const st = (status, errorCode) => ({ status, ...(errorCode ? { errorCode } : {}) });
@@ -427,6 +478,41 @@ try {
   const afterContact = await outbox.snapshot();
   assert.equal(afterContact.presence.consecutiveMisses, 0);
   assert.equal(afterContact.presence.backoffUntil, undefined);
+
+  // Change owner-direct-channels, design decision 5: a callback of a task is one call.
+  {
+    const voiceOverride = { route: "voice", reason: "task callback", at: iso(T0) };
+    const single = (id) => item(id, { singleTry: true, routeOverride: voiceOverride });
+    assert.deepEqual(plan([single("st")]), [{ type: "call", itemIds: ["st"], reason: "due" }], "a one-call item is called");
+    const backoff = { consecutiveMisses: 1, backoffUntil: iso(T0 + CALLBACK_SETTLE_MS + 10 * 60_000) };
+    assert.deepEqual(plan([single("st")], backoff), [{ type: "give_up", itemId: "st", reason: "call_backoff" }]);
+    const closed = () => ({ ok: false, civilHours: true });
+    assert.deepEqual(plan([single("st")], undefined, { window: closed }), [{ type: "give_up", itemId: "st", reason: "outside_call_hours" }]);
+    assert.deepEqual(plan([single("st")], undefined, { caps: { voice: false } }), [{ type: "give_up", itemId: "st", reason: "voice_unavailable" }]);
+
+    const answer = await outbox.addAnswer({
+      jobId: "owner-task:item-9",
+      origin: phoneOrigin,
+      title: "Amazon order",
+      text: "Place the order for $16.53?",
+      routeOverride: "voice",
+      singleTry: true,
+    });
+    assert.equal(answer.singleTry, true);
+    const oneCall = await outbox.startCallBatch([answer.id], false);
+    await outbox.callPlaced(oneCall.id, "CA-single");
+    await outbox.recordCallOutcome(oneCall.id, "CA-single", "voicemail");
+    const missedOnce = await outbox.finishCall(oneCall.id, "CA-single", "completed");
+    assert.equal(missedOnce.missed, true);
+    assert.equal((await outbox.get(answer.id)).state, "cancelled", "a missed one-call item is cancelled, so the task outbox takes the next channel");
+    assert.equal((await outbox.snapshot()).presence.consecutiveMisses, 0, "a missed one-call item does not back off other calls");
+
+    const later = await outbox.addAnswer({ jobId: "owner-task:item-10", origin: phoneOrigin, title: "Report", text: "Ready.", routeOverride: "voice", singleTry: true });
+    assert.equal(await outbox.giveUpSingleTry(later.id, "outside_call_hours"), true);
+    assert.equal((await outbox.get(later.id)).state, "cancelled");
+    assert.equal((await outbox.get(later.id)).attempts.at(-1).detail, "outside_call_hours");
+    console.log("ok one-call callback of a task");
+  }
   assert.equal(afterContact.presence.lastByChannel.sms.origin.replyAddress, "+13105550100");
 
   // Live call: pending offers, not-heard on hang-up.
@@ -748,6 +834,59 @@ try {
   assert.equal((await darien.ownerOutbox.get(quiet.id)).heard.evidence, "sms_sent");
   assert.equal(smsSends.length, 3, "no resend");
   assert.equal(delivered.length, 2);
+
+  mock.timers.reset();
+
+  // ---- Delivery route email: box without callback and SMS (box darien 2026-10-08) ----
+  await rm(path.join(temp, "state"), { recursive: true, force: true });
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-08T02:27:53Z") });
+  const mailSends = [];
+  let failNextMail = true;
+  const mailSenders = {
+    capabilities: () => ({ voice: false, sms: false, email: true, channelChoice: "sms" }),
+    callWindow: async () => ({ ok: true, civilHours: true }),
+    sendText: async (route, _address, text, _key, subject) => {
+      mailSends.push({ route, text, subject });
+      if (failNextMail) {
+        failNextMail = false;
+        return { ok: false, error: "nylas 503" };
+      }
+      return { ok: true, providerId: "msg-1" };
+    },
+    smsStatus: async () => ({ status: "sent" }),
+    enqueueSurface: async () => ({ ok: true }),
+    placeCallback: async () => ({ ok: false, error: "no callbacks" }),
+    onTextDelivered: async () => {},
+  };
+  const mailBroker = new RealtimeGoalBroker(process.cwd(), undefined, {
+    outboxSenders: () => mailSenders,
+    kanbanBridge: async () => ({ success: true }),
+  });
+  assert.equal(mailBroker.ownerTextRoute(), "email");
+  await mailBroker.store.insert(goalRecord("mail-phone", { status: "blocked", lastBlockReason: "Which number?" }));
+  const mailQuestion = (await mailBroker.ownerOutbox.upsertForGoal("mail-phone", "blocked", "Which number should I use?")).item;
+  await mailBroker.dispatchOutbox();
+  assert.equal(mailSends.length, 1);
+  assert.equal(mailSends[0].route, "email");
+  assert.match(mailSends[0].subject, /^Question about/);
+  let mailItem = await mailBroker.ownerOutbox.get(mailQuestion.id);
+  assert.equal(mailItem.state, "ready", "a failed email leaves the item open");
+  assert.ok(mailItem.retryAt, "a failed email waits for the retry");
+  await mailBroker.dispatchOutbox();
+  assert.equal(mailSends.length, 1, "no resend before the retry wait");
+  mock.timers.setTime(Date.parse("2026-10-08T02:30:00Z"));
+  await mailBroker.dispatchOutbox();
+  assert.equal(mailSends.length, 2);
+  mailItem = await mailBroker.ownerOutbox.get(mailQuestion.id);
+  assert.equal(mailItem.state, "heard");
+  assert.equal(mailItem.heard.via, "email");
+  assert.equal(mailItem.heard.evidence, "channel_delivered");
+
+  // Channel choice email: a box that can text still gets "email" for its own text route.
+  mailSenders.capabilities = () => ({ voice: true, sms: true, email: true, channelChoice: "email" });
+  assert.equal(mailBroker.ownerTextRoute(), "email");
+  mailSenders.capabilities = () => ({ voice: true, sms: true, email: true, channelChoice: "sms" });
+  assert.equal(mailBroker.ownerTextRoute(), "sms");
 
   mock.timers.reset();
   console.log("test-owner-outbox: ok");

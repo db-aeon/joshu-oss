@@ -16,6 +16,14 @@ export async function fetchVoiceStatus(voiceApiBase: string): Promise<VoiceStatu
   }
 }
 
+/**
+ * A page loaded over HTTPS may open only `wss://`. Behind the TLS edge of a hosted box, the voice
+ * route can see the request as plain HTTP and return `ws://` for the same host, so the page upgrades it.
+ */
+export function secureVoiceWsUrl(wsUrl: string, pageProtocol = typeof window !== "undefined" ? window.location.protocol : "https:"): string {
+  return pageProtocol === "https:" && wsUrl.startsWith("ws://") ? `wss://${wsUrl.slice("ws://".length)}` : wsUrl;
+}
+
 /** Start a browser voice session (OpenAI Realtime S2S via voice-realtime). */
 export async function startJoshuVoiceSession(params: {
   voiceApiBase: string;
@@ -30,7 +38,6 @@ export async function startJoshuVoiceSession(params: {
   onDesktopAction?: (action: { kind: "module" | "file"; target: string }) => void;
   /** @deprecated Use onThinkJobStart */
   onHermesJobStart?: () => void;
-  onDesktopAction?: (action: { kind: "module" | "file"; target: string }) => void;
   onError?: (message: string) => void;
 }): Promise<{ client: JoshuVoiceClient; stop: () => Promise<void> }> {
   const res = await fetch(
@@ -42,7 +49,7 @@ export async function startJoshuVoiceSession(params: {
   if (!json.wsUrl) throw new Error("Voice session missing wsUrl");
 
   const client = new JoshuVoiceClient({
-    wsUrl: json.wsUrl,
+    wsUrl: secureVoiceWsUrl(json.wsUrl),
     sessionId: `web:${params.sessionId}`,
     chatSessionId: params.sessionId,
     onUserTranscript: params.onUserTranscript,

@@ -6,15 +6,18 @@ import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
 import { syncHermesOwnerTimezone } from "../hermesOwnerTimezone.js";
 import { getOwnerTimeAnchor, resolveOwnerTimezone } from "../ownerLocalTime.js";
 import { sendOwnerText } from "../ownerTextChannel.js";
+import { isOwnerProjectsEnabled, ownerTasksService, setOwnerTasksTeamNotice } from "../ownerTasks/index.js";
+import { enqueueOwnerMessage } from "../proactive/ownerOutbox.js";
 import { proactiveResolveSessionKey, resolveProactiveOwnerReply } from "../proactive/resolveOwnerReply.js";
 import { ownerLocalDateString, readProactiveState, recordOwnerQuestionText, writeProactiveState } from "../proactive/state.js";
 import { fetchCompanionAvatar } from "./avatar.js";
 import { boxPublicBaseUrl, MembershipStore, teamsDir, type FetchLike } from "./membership.js";
 import { TeamRoomStore } from "./roomStore.js";
-import { TeamService } from "./service.js";
+import { MAX_COMPANION_MESSAGE_CHARS, TeamService, teamBoardSlug } from "./service.js";
 
 let store: TeamRoomStore | undefined;
 let service: TeamService | undefined;
+let teamNoticeSet = false;
 
 export function teamRoomStore(projectRoot: string): TeamRoomStore {
   store ??= new TeamRoomStore(teamsDir(projectRoot));
@@ -62,6 +65,23 @@ export function teamService(
         board,
       }),
     now: () => new Date(),
+    ownerProjects: () => isOwnerProjectsEnabled(),
+    enqueueOwnerMessage: (input) => enqueueOwnerMessage(projectRoot, input),
+    ensureTeamProject: async (slug) => {
+      const board = teamBoardSlug(slug);
+      const made = await ownerTasksService(projectRoot).createProject(`Team ${slug}`, { slug: board, board });
+      if (!made.ok) throw new Error(made.error);
+    },
   });
+  if (isOwnerProjectsEnabled() && !teamNoticeSet) {
+    teamNoticeSet = true;
+    // Change owner-projects (task 2.5): when the owner deletes a task that a team asked for, the
+    // companion says so in the team room.
+    const teams = service;
+    setOwnerTasksTeamNotice(async ({ teamSlug, text }) => {
+      const out = await teams.post(teamSlug, { text: text.replace(/\s+/g, " ").trim().slice(0, MAX_COMPANION_MESSAGE_CHARS) });
+      if (!out.body.ok) throw new Error(out.body.error);
+    });
+  }
   return service;
 }

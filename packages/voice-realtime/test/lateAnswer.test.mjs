@@ -3,6 +3,10 @@ import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import test, { after, beforeEach } from "node:test";
 
+// These tests cover the late answer of realtime goals, which runs only while switch
+// JOSHU_OWNER_PROJECTS is off (change owner-projects).
+delete process.env.JOSHU_OWNER_PROJECTS;
+
 /**
  * Fake Joshu jobs API. `plan.start` decides what POST /jobs answers; a job
  * listed in `plan.lateAnswers` resolves on the next GET wait.

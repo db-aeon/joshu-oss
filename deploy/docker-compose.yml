@@ -73,7 +73,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 600s
+      start_period: 1500s
 
   instance-agent:
     # Agent image of the release (JOSHU_INSTANCE_AGENT_IMAGE_REF). build: is for standalone use.

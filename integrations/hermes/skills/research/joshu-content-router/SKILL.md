@@ -1,10 +1,10 @@
 ---
 name: joshu-content-router
-description: Use the Joshu content router (toolset mcp-joshu-router) to get social posts, transcripts, prediction market odds, and other data, and to make images and videos; pass the hints of this skill and of skill joshu-content-cache to the research tools and the media tools; write a new hint of the owner into skill joshu-content-cache.
+description: Use the Joshu content router (toolset mcp-joshu-router) to get social posts, transcripts, prediction market odds, and other data; pass the hints of this skill and of skill joshu-content-cache to the research tools and the media tools; write a new hint of the owner into skill joshu-content-cache. For a picture, a video, a voiceover, or music, use skill joshu-media-requests.
 metadata:
   hermes:
     category: research
-    version: "1.0.1"
+    version: "1.1.1"
 ---
 
 # Content router
@@ -14,7 +14,7 @@ The content router is a service of Joshu. It has one catalog of the data and med
 Use this skill when:
 
 - you start a Research report or a recurring report (tools `research_report_make` and `research_recurring_save`): pass the hints that fit (section 4);
-- the owner asks for a picture or a video (section 5);
+- the owner asks for a picture, a video, a voiceover, or music (section 5 sends you to the skill for it);
 - the owner asks for data that no other tool has, for example the odds of a prediction market, or the posts of one account;
 - the owner tells you which source to use for a kind of request (section 6).
 
@@ -24,17 +24,17 @@ For a link to one social post, use skill `joshu-social-posts`.
 
 The content router is on when you have the tools of toolset `mcp-joshu-router`:
 
-- `mcp_joshu_router_catalog_search` with `q` (words) and `limit`: finds capabilities and provider endpoints, with the price, the success rate, and the latency of each one. Free.
-- `mcp_joshu_router_catalog_get` with `endpoint_id` or `capability_id`: the inputs and an example reply of one provider endpoint. Free.
-- `mcp_joshu_router_call` with `endpoint` (a provider endpoint id, or `auto` with `capability`) and `params`: calls the provider endpoint. Costs money.
+- `mcp__joshu_router__catalog_search` with `q` (words) and `limit`: finds capabilities and provider endpoints, with the price, the success rate, and the latency of each one. Free.
+- `mcp__joshu_router__catalog_get` with `endpoint_id` or `capability_id`: the inputs and an example reply of one provider endpoint. Free.
+- `mcp__joshu_router__call` with `endpoint` (a provider endpoint id, or `auto` with `capability`) and `params`: calls the provider endpoint. Costs money.
 
 When you do not have these tools, the content router is off, or the usage wallet is empty. Tell the owner when it matters, for example when the owner asks for a video.
 
 ## 2. Make a call
 
 1. Look for the job in the route cache first: `~/.hermes/skills/joshu-content-cache/references/routes.json` maps a kind of goal (for example "youtube videos" or "instagram video transcript") to a provider endpoint and the input name of the query.
-2. When the route cache has no entry, call `mcp_joshu_router_catalog_search` with a few words about the job. Pick a provider endpoint with a low price and a high success rate. Read its inputs with `mcp_joshu_router_catalog_get` before the first call.
-3. Call `mcp_joshu_router_call`. Make at most five paid calls for one request of the owner, unless the owner asks for more.
+2. When the route cache has no entry, call `mcp__joshu_router__catalog_search` with a few words about the job. Pick a provider endpoint with a low price and a high success rate. Read its inputs with `mcp__joshu_router__catalog_get` before the first call.
+3. Call `mcp__joshu_router__call`. Make at most five paid calls for one request of the owner, unless the owner asks for more.
 
 When a call fails with `insufficient_balance` (HTTP 402), the usage wallet is empty. Tell the owner that they can add money on the usage billing page of their Joshu account. Do not try again.
 
@@ -68,13 +68,16 @@ Before you call `research_report_make` or `research_recurring_save`, read the de
 
 Do not pass a hint that does not fit: each extra goal costs money on each report.
 
-## 5. Pictures and videos
+## 5. Pictures, videos, voiceovers, and music
 
-Use the Hermes tools `image_generate` and `video_generate`. On this box they call the content router (media provider `joshu`), and each picture or video takes its cost from the usage wallet. The file is saved on the Desktop of the owner, and the tool returns its path. Send the file to the owner.
+When the owner asks for a picture, a video clip, a voiceover, or a piece of music, use skill `joshu-media-requests`. It makes the file with the tool `media_make`, tells when the file also goes on a whiteboard of jWhiteboard as a media card, and tells how to answer on each channel. For a video ad, or another video with more than one scene, use skill `joshu-video-ad`.
 
-- Without a hint, leave out `model`: the content router picks with `auto`.
-- When a hint names a provider for the request, for example "Seedance for the best video" when the owner asks for the best quality video, find its provider endpoint with `mcp_joshu_router_catalog_search` (words "seedance video") and pass the id in argument `model` of `video_generate`.
-- `image_generate` has no argument for the provider endpoint, so a picture always uses `auto`.
+- Each file takes its cost from the usage wallet, like each other call of the content router.
+- Without a hint, leave out `endpoint` for a picture or a video: the content router picks with `auto`. A voiceover or music always needs a provider endpoint.
+- When a hint names a provider for the request, for example "Seedance for the best video" when the owner asks for the best quality video, find its provider endpoint with `mcp__joshu_router__catalog_search` (words "seedance video") and pass the id in argument `endpoint` of `media_make`.
+- Do not use `mcp__joshu_router__call` for a media file. The reply can hold the whole file, and the file would get no media card.
+
+The Hermes tools `image_generate` and `video_generate` also go through the content router and save the file on the Desktop of the owner. They add no media card and make no audio, so use `media_make` for a file that the owner asks for.
 
 ## 6. Write a hint of the owner
 

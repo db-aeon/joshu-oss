@@ -256,7 +256,7 @@ function hindsightSavesCheck(deps: FeatureCheckDeps): FeatureCheck {
   return {
     name: "hindsight_saves",
     config: () => (deps.hindsight.enabled() ? null : { ok: true, note: "Hindsight is turned off" }),
-    // Hindsight 0.7.2: GET /v1/default/banks/{bank}/operations?type=retain&exclude_parents=true
+    // Hindsight 0.7.2 and 1.3.1: GET /v1/default/banks/{bank}/operations?type=retain&exclude_parents=true
     // &limit=&offset= lists the save operations newest first, each with `status` (pending,
     // processing, completed, failed, cancelled), `created_at`, and `error_message`. This read
     // changes no memory of the owner.

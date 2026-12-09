@@ -175,3 +175,44 @@ button:disabled {
 .toggle-row input {
   width: auto;
 }
+
+.channel-order {
+  list-style: none;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.channel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border-subtle, #e0ddd8);
+  border-radius: 8px;
+}
+
+.channel-name {
+  font-weight: 600;
+}
+
+.channel-buttons {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.channel-buttons button {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.channel-removed {
+  margin-bottom: 0.5rem;
+}
+
+.channel-removed .actions {
+  margin-top: 0.35rem;
+}

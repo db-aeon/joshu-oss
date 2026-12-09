@@ -1,5 +1,7 @@
 # HITL Shared Browser Notes
 
+The Hermes parts of these notes describe the browser patches of Hermes before v0.23 (`patch-hermes-browser-cdp-guards.mjs`, the `browser_*` tools, and the terminal guard patches), which Joshu replaced with hooks of the Hermes plugin `joshu-runtime-guard` on `browser_exec`, `browser_cdp`, and `browser_dialog` ([`technical-reference/shared-browser.md`](technical-reference/shared-browser.md#design-decisions)).
+
 Working notes for the shared browser of a box: the browser that the companion, workers, and the owner use together in jWeb and on the browser handoff page. The notes cover Joshu, Hermes, the shared browser, and the jWeb ArozOS subservice.
 
 Fleet topology: [`vps-sandbox/runtime-topology.md`](vps-sandbox/runtime-topology.md).
@@ -35,12 +37,14 @@ Browser Use Cloud sessions bill until stopped or Browser Use’s ~4h cap. Joshu 
 |--------|--------|
 | **`CLOUD_BROWSER_IDLE_TIMEOUT_MS`** | Idle shutdown for cloud mode (default **300000** = 5 min). Falls back to `BROWSER_IDLE_TIMEOUT_MS` when unset. Timer resets on each qualifying **touch** (below). |
 | **`busy()`** | Blocks stop while: local browser sidecar phase is `running` (local Chromium path), a **pending handoff** holds the browser (`pendingHandoffBlocksCloudBrowser`: until the link expires while the owner has not opened the handoff page, then only while the last heartbeat or overlay poll is less than **10 min** old), or Hermes **`browser_*`** tools ran within the last **120s** (`hermesBrowserActivityRecent`). Agent **handoff lock** still applies for any `pending` record until complete/expiry — only cloud idle uses the owner-activity gate. |
-| **Orphan reconcile** | On startup and every lifecycle tick (~30s), when in-memory session is null, Joshu **GET**s the control plane. If CP has an active browser and nothing is busy → **POST stop**. If busy → hydrate in-memory session so the normal idle timer applies. |
+| **Orphan reconcile** | On startup and every lifecycle tick (~30s), when in-memory session is null, Joshu **GET**s the control plane. If CP has an active browser and nothing is busy → **POST stop**. If busy → hydrate in-memory session so the normal idle timer applies. The reconcile runs in the same queue as each start and stop of the session, and it does not stop the session that the process holds. |
 | **Live-frame touch** | `GET /api/browser/live-frame` resets idle only when the client passes **`?viewer=active`** (visible jWeb tab) or the request is a handoff viewer. Background/hidden tabs still get the cached iframe URL but **do not** keep the session alive. Implemented in [`cloud-live-frame.js`](../public/cloud-live-frame.js). |
-| **Hermes ensure** | Patched `tools/browser_tool.py` POSTs **`/api/browser/ensure`** at the start of every `browser_*` call ([`patch-hermes-browser-cdp-guards.mjs`](../scripts/patch-hermes-browser-cdp-guards.mjs), marker `joshu_cloud_browser_ensure`) — see [Hermes self-heal](#hermes-browser-self-heal-cloud) below. Counts as Hermes activity (touch + 120s `busy()` grace). `retargetBrowserCdp()` in [`hermesApi.ts`](../src/hermesApi.ts) also notes activity. Requires gateway reload after patch. Older patches POST `/api/browser/touch` (idle timer only; still served). |
+| **Hermes ensure** | The `pre_tool_call` hook of plugin `joshu-runtime-guard` POSTs **`/api/browser/ensure`** before every `browser_exec`, `browser_cdp`, and `browser_dialog` call ([`browser_guard.py`](../.hermes/plugins/joshu-runtime-guard/browser_guard.py)) — see [Hermes self-heal](#hermes-browser-self-heal-cloud) below. Counts as Hermes activity (touch + 120s `busy()` grace). `retargetBrowserCdp()` in [`hermesApi.ts`](../src/hermesApi.ts) also notes activity. `/api/browser/touch` (idle timer only) is still served. |
 | **Handoff heartbeat** | While handoff status is **pending**, heartbeat (~20s) touches via [`browserHandoff/routes.ts`](../src/browserHandoff/routes.ts). Terminal handoffs stop touching. Heartbeat extends link `expiresAt` by **15 min** per pulse, capped at **`HANDOFF_MAX_TTL_MS`** (default **3 h** from `createdAt`). Overlay `page-key` / `form-fields` / `fill-form` refresh **`lastOwnerActivityAt`** without extending the link. |
 | **Kanban cancel** | Cancelling a realtime-goal kanban task cancels pending handoffs for that `kanbanTaskId` ([`broker.ts`](../src/realtimeGoals/broker.ts), kanban bridge), unblocking idle stop. |
 | **SIGTERM / SIGINT** | `joshu-stack` shutdown POSTs cloud browser **stop** when cloud mode is enabled. |
+
+**Worker browsers:** the table above is for the shared browser. On Browser Use Cloud, each Kanban worker and each run of a Hermes cron job has its own worker browser (at most four for each box), which the Joshu server stops after 5 minutes without a browser call, when Hermes closes the session, when the Kanban task or the run ends, and at shutdown. A worker browser with a pending browser handoff keeps running. To see the worker browsers of a box, read the log lines `[worker-browser] started …` and `[worker-browser] stopped … (<reason>)` of the Joshu server, or open jWeb, which lists them in its header. Details: [`technical-reference/shared-browser.md`](technical-reference/shared-browser.md#worker-browsers-on-browser-use-cloud).
 
 **Stop rule (simplified):** stop when `now - lastTouch >= CLOUD_BROWSER_IDLE_TIMEOUT_MS` **and** `busy()` is false. Reconcile can stop sooner when the box restarted with no in-memory session but CP still holds a browser.
 
@@ -62,7 +66,7 @@ Browser Use Cloud sessions bill until stopped or Browser Use’s ~4h cap. Joshu 
 | **Owner closed handoff tab** | Heartbeats stop; record stays `pending` (agent lock) but **`lastOwnerActivityAt` ages out** after ~10 min. (A handoff that the owner never opened holds the browser until the link expires.) | Cloud browser can idle-stop ~5 min later. Handoff link still works until `expiresAt` (capped at 3 h from create), and `browser_handoff_status` returns a `message` that says Joshu stopped the browser and the staged page is gone. |
 | **Handoff link expired** | Nobody finished the handoff before `expiresAt`. | Cloud browser idle-stops ~5 min later; `browser_handoff_status` says so in `message`. |
 | **Stack restart** | In-memory session lost; orphan reconcile stops CP browser if nothing is busy. | Correct for orphans. Active work on the box dies with the restart anyway; CP stop prevents billing drift. |
-| **Hermes ensure patch missing** | Image-baked patch older than the repo (the canary box on 2026-09-24 had the handoff lock only), or gateway not reloaded after patch. | No wake: after an idle stop every `browser_*` gets **CDP 502** from the dead Browser Use URL, and the worker starts debugging the box. `hotpatch-realtime-goals.sh` re-applies the current patch. |
+| **Hermes ensure patch missing** | Image-baked patch older than the repo (the canary box on 2026-09-24 had the handoff lock only), or gateway not reloaded after patch. | No wake: after an idle stop every `browser_*` gets **CDP 502** from the dead Browser Use URL, and the worker starts debugging the box. `vps-start.sh` applies the current patch at each start, so a release update or a restart fixes it. |
 
 **Not a risk:** SIGTERM on deploy (intentional); data corruption (stop is remote browser teardown only); local Chromium (local Chromium has no idle shutdown).
 
@@ -74,15 +78,15 @@ Browser Use Cloud sessions bill until stopped or Browser Use’s ~4h cap. Joshu 
 
 #### Hermes browser self-heal (cloud)
 
-Trace `8a92b096` (canary box, 2026-09-24): after an idle stop, a kanban worker's `browser_navigate` hit **CDP 502** and the worker spent ~20 terminal calls reverse-engineering the box (ps/ss, grepping `dist/`, `hermes config set browser.cdp_url`) before it drove the browser with curl calls to a local HTTP API. Two causes: nothing on the Hermes path woke the browser, and Hermes resolves `BROWSER_CDP_URL` (process env, fixed at gateway/worker start) **before** `browser.cdp_url` in config.yaml — so even after Joshu rotated the session and rewrote config, running workers kept dialing the dead URL.
+Trace `8a92b096` (canary box, 2026-09-24, before worker browsers): after an idle stop, a kanban worker's `browser_navigate` hit **CDP 502** and the worker spent ~20 terminal calls reverse-engineering the box (ps/ss, grepping `dist/`, `hermes config set browser.cdp_url`) before it drove the browser with curl calls to a local HTTP API. Two causes: nothing on the Hermes path woke the browser, and Hermes resolves `BROWSER_CDP_URL` (process env, fixed at gateway/worker start) **before** `browser.cdp_url` in config.yaml — so even after Joshu rotated the session and rewrote config, running workers kept dialing the dead URL. The trace tells the behavior of that time. Since change worker-browsers, Joshu sets neither value for Hermes on Browser Use Cloud, and Hermes gets each address from the browser provider `joshu`.
 
 | Piece | Behavior |
 |-------|----------|
-| **`POST /api/browser/ensure`** ([`server.ts`](../src/server.ts), localhost only) | Cloud: `ensureLiveCloudBrowser()` in [`cloudBrowser.ts`](../src/cloudBrowser.ts) — trust a session that answered a CDP probe in the last **30s**; else probe `${cdpUrl}/json/version` (3s); if missing/dead → control-plane **ensure** (CP checks Browser Use, recreates on the same profile). Returns `{ ok, backend: "cloud", cdpUrl }`, or **502 `browser_unavailable`**. Local backends: `{ backend: "local", cdpUrl: "" }`. Concurrent calls share one round trip. |
-| **Patched `browser_tool.py`** | Before every `browser_*` (navigate, snapshot, click, type, scroll, back, press, console, get_images, vision): call ensure; when `cdpUrl` changed, set `os.environ["BROWSER_CDP_URL"]` in-process and drop cached `_active_sessions` bound to the old host (marked expired so cleanup skips `agent-browser close`). On `browser_unavailable`, return a tool error telling the worker to retry once then `kanban_block("system: …")`. Falls back to `/api/browser/touch` on stacks without `/ensure`. |
+| **`POST /api/browser/ensure`** ([`server.ts`](../src/server.ts), localhost only) | Cloud: `ensureLiveCloudBrowser()` in [`cloudBrowser.ts`](../src/cloudBrowser.ts) — trust a session that answered a CDP probe in the last **30s**; else probe `${cdpUrl}/json/version` (3s); if missing/dead → control-plane **ensure** (CP checks Browser Use, recreates on the same profile). For a conversation with the owner, returns `{ ok, backend: "cloud", session: "", cdpUrl, generation }`, or **502 `browser_unavailable`**. For a worker or a run of a Hermes cron job, the route starts the worker browser of the caller through the control plane and returns `{ ok, backend: "cloud", session: "<name>", generation }`, or **409 `browser_busy`** when four worker browsers run, or **502 `browser_unavailable`**. Local backends: `{ backend: "local", cdpUrl: "" }`. Concurrent calls share one round trip. |
+| **Hook of `joshu-runtime-guard`** ([`browser_guard.py`](../.hermes/plugins/joshu-runtime-guard/browser_guard.py)) | Before every `browser_exec`, `browser_cdp`, and `browser_dialog` call: call ensure with the Hermes task id, the Hermes session id, and the Kanban task id. When the generation of the browser of the caller changed, drop the browser sessions that Hermes cached in the process. On `browser_unavailable`, return a tool error telling the worker to retry once then `kanban_block("system: …")`. On `browser_busy`, tell the worker to wait and retry. On Browser Use Cloud, the hook does not set `BROWSER_CDP_URL`: Hermes gets each address from the browser provider `joshu`. |
 | **Broker** | `kanban_block` reasons starting with **`system:`** classify as system blocks ([`blockCause.ts`](../src/realtimeGoals/blockCause.ts)) → bounded auto-recovery, never paged to the owner as a question. |
 | **Skill** | [`joshu-browser-handoff`](../integrations/hermes/skills/browser/joshu-browser-handoff/SKILL.md) — *Browser down = system problem*: never inspect the box, change Hermes config, or curl local browser APIs. |
-| **Terminal guard** | `hermes config set|edit|…` and writes to `~/.hermes/config.yaml`, `config.user.yaml`, and the other runtime files are blocked for the agent terminal and for `execute_code` scripts ([`patch-hermes-terminal-secrets-guard.mjs`](../scripts/patch-hermes-terminal-secrets-guard.mjs), [agent-safety.md](agent-safety.md#runtime-files-and-hermes-approval-prompts)). |
+| **Terminal guard** | `hermes config set|edit|…` and writes to `~/.hermes/config.yaml`, `config.user.yaml`, and the other runtime files are blocked for the agent terminal and for `execute_code` scripts ([`terminal_guard.py`](../.hermes/plugins/joshu-runtime-guard/terminal_guard.py), [agent-safety.md](agent-safety.md#runtime-files-and-hermes-approval-prompts)). |
 
 #### Stable CDP relay (cloud browser)
 
@@ -94,8 +98,10 @@ voice turn or Kanban worker (api_server drains ~45 s, `/instance/health` 503).
 With the relay, Hermes is configured once with `http://127.0.0.1:9333`
 ([`cdpRelay.ts`](../src/cdpRelay.ts), `JOSHU_CDP_RELAY_PORT`). The relay serves
 `/json/*` from the current session (WebSocket URLs rewritten to the relay) and
-pipes `/devtools/*` WebSockets to it, waking the browser first
-(`ensureLiveCloudBrowser()`). When the session changes, the relay closes client
+pipes `/devtools/*` WebSockets to it. The relay uses only the session that runs
+(`cloudBrowserRelayUpstream()`) and never starts a browser: with no session, it
+answers 502, and the next Hermes browser tool call wakes the browser with
+`POST /api/browser/ensure`. When the session changes, the relay closes client
 sockets (1012) and bumps `generation`; `/api/browser/ensure` returns
 `{ cdpUrl: <relay>, generation }` and the patched `browser_tool.py`
 (`joshu_cloud_browser_ensure_v4`) drops cached CDP sessions on a new generation.
@@ -137,8 +143,8 @@ Fixes from the same canary-box session (AA passenger-details checkout, 2026-09-2
 | More headroom for long runs | Raise **`CLOUD_BROWSER_IDLE_TIMEOUT_MS`** on the box (e.g. 600000–900000). Fleet default matches `BROWSER_IDLE_TIMEOUT_MS=300000` from control-plane provision. |
 | Force stop now | Inside `joshu-stack`: `stopCloudBrowser("shutdown")` (CP POST stop). Clear pending handoffs; close visible jWeb browser panes. |
 | Verify CP state | CP GET `/api/instances/browser-use/browsers` → `404 browser_not_running` when stopped. |
-| Patch drift | `bash scripts/hotpatch-realtime-goals.sh <slug>` copies the current browser + terminal patch scripts into the container, applies them, `py_compile`s both tools, and reloads the gateway. Manually: `docker cp` the script in, `node patch-hermes-browser-cdp-guards.mjs /opt/hermes-agent/tools/browser_tool.py`, reload gateway. Check: `grep -c 'joshu_cloud_browser_ensure_v4\|joshu_bot_check_advice_v1' /opt/hermes-agent/tools/browser_tool.py` prints 2 or more. |
-| Tests | `npm run test:cloud-browser-lifecycle`, `npm run test:browser-handoff`, `npm run test:hermes-tool-patches`, `npm run test:cdp-relay` |
+| Guard drift | The browser guards are hooks of plugin `joshu-runtime-guard`, so a Hermes pin bump does not drop them. Check: `hermes plugins list` in the container shows `joshu-runtime-guard` enabled. |
+| Tests | `npm run test:cloud-browser-lifecycle`, `npm run test:browser-handoff`, `npm run test:runtime-guard-plugin`, `npm run test:cdp-relay` |
 
 #### Possible follow-ups (not implemented)
 
@@ -189,11 +195,13 @@ same pipeline:
   jWeb asks `/api/browser/live-frame?chrome=1` and gets the browser chrome of Browser Use
   (`ui=true`): the tab strip, back, forward, reload, and the address bar. So the owner sees a tab
   that a page opens (for example the 2-factor page of a Slack sign-in) and can switch to it.
-  jWeb hides its own address bar in that mode (`body.live-browser-chrome`); the clipboard bar
-  stays. The phone handoff page keeps `ui=false` (page only).
+  jWeb hides its own address bar in that mode (`body.live-browser-chrome`); the buttons
+  **Paste** and **Copy** stay. The phone handoff page keeps `ui=false` (page only).
 - Shared-tab contract: Joshu and Hermes both use the existing page. Extra tabs
-  are closed unless they are a sign-in popup. Handoff lock and the browser write
-  gate live in [`scripts/patch-hermes-browser-cdp-guards.mjs`](../scripts/patch-hermes-browser-cdp-guards.mjs).
+  are closed unless they are a sign-in popup. On Browser Use Cloud, only a
+  conversation with the owner uses the shared browser, and a worker uses its own
+  worker browser. Handoff lock and the browser write
+  gate live in [`browser_guard.py`](../.hermes/plugins/joshu-runtime-guard/browser_guard.py).
 - Same-tab shim: Joshu puts a script in each page (`installHitlShim` in
   [`src/chromiumSession.ts`](../src/chromiumSession.ts)) that loads
   `target="_blank"` links and `window.open` calls in the same tab. The one
@@ -210,14 +218,19 @@ Hermes [Browser Use mode](https://hermes-agent.nousresearch.com/docs/user-guide/
 is one `browser_exec` tool: the Hermes model writes Python and the CLI runs it,
 often in Hermes's own browser. Joshu does not use that mode.
 
-When `BROWSER_CDP_URL` is set, Joshu writes `browser.backend: "off"` and
+On local Chromium, `BROWSER_CDP_URL` is set, and Joshu writes `browser.backend: "off"` and
 `browser.cdp_url` to the Hermes config. On local Chromium, Joshu also drops the
 Hermes `browser` toolset. Web work is `browser_task`, which calls a sidecar
 (`browser/chromium/agent-service.py`) running the browser-use **Agent** class
 against that same CDP Chromium. The model is `ChatBrowserUse`. Fleet boxes send
 those completions to the control-plane relay (`BROWSER_USE_LLM_URL`); the `bu_`
-key stays on the control plane. On Browser Use Cloud, the sidecar does not run,
-and Joshu keeps the Hermes `browser` toolset on the CDP relay. jWeb and the
+key stays on the control plane. On Browser Use Cloud, the sidecar does not run.
+Joshu keeps the Hermes `browser` toolset, writes `browser.cloud_provider: joshu`
+and `browser.inactivity_timeout: 300`, and writes no CDP address for Hermes,
+because a CDP address wins over a browser provider. Hermes then asks the
+browser provider of plugin `joshu-runtime-guard` for the browser of each
+session: the shared browser for a conversation with the owner, and a worker
+browser for a worker. jWeb and the
 handoff page watch the tab with the live view. Xvfb remains so local Chromium
 has a screen.
 
@@ -231,8 +244,7 @@ That Hermes default is the wrong driver for this stack:
 - **The lock is a split between tools.** While a handoff is pending,
   `browser_snapshot` still works and navigate, click, type, press, and back are
   refused. `browser_exec` is one Python call that can look and click, so the
-  lock in [`scripts/patch-hermes-browser-cdp-guards.mjs`](../scripts/patch-hermes-browser-cdp-guards.mjs)
-  cannot express that split.
+  lock of the old Hermes patch could not express that split.
 
 Older Hermes checkouts ignore an unknown `backend` key and already expose the
 built-in tools. Writing `off` keeps a newer Hermes on those tools.
@@ -244,9 +256,9 @@ built-in tools. Writing `off` keeps a newer Hermes on those tools.
   ArozOS, Joshu on loopback at `/joshu`, ArozOS public on `127.0.0.1:8787`.
 - **`arozos/subservice/joshu/`** — jWeb module; `start.sh` runs
   `scripts/aroz-subproxy.mjs` to reverse-proxy `/joshu/*` to Joshu on `8788`.
-- **`scripts/apply-hermes-hitl-patch.sh`** applies the CDP browser guards
-  (`scripts/patch-hermes-browser-cdp-guards.mjs`, `tools/browser_tool.py`) and
-  the terminal mail and secrets guards to the Hermes checkout.
+- Plugin **`joshu-runtime-guard`** (`.hermes/plugins/joshu-runtime-guard/`)
+  holds the browser guards and the terminal mail and secrets guards as Hermes
+  hooks.
 - Pin in [`deploy/RELEASE.json`](../deploy/RELEASE.json): **`hermesRef`**, the
   Hermes Agent git SHA. Sync the Dockerfile default with
   `npm run vps:sync-hermes-pin` (runs in `vps:predeploy`).
@@ -259,8 +271,10 @@ jWeb is **browser-first**: a full-width live view, no legacy Hermes run sidebar.
 
 | UI | Role |
 | --- | --- |
-| **URL bar** (browser chrome) | `POST /joshu/api/camofox/navigate` → Playwright `ensureTab(url, { navigateExisting: true })`. Use this for addresses — **not** Paste into field (that targets page inputs via insert-text, not the address bar). |
-| **Paste into field** | Page form fields only (`insert-text`). Clipboard bar hint explains the split. |
+| **URL bar** (browser chrome) | `POST /joshu/api/camofox/navigate` → Playwright `ensureTab(url, { navigateExisting: true })`. Press Enter to load the address. Use this for addresses — **not** **Paste** (that targets page inputs via insert-text, not the address bar). Hidden on Browser Use Cloud, where Browser Use shows its own address bar. |
+| **Paste** and **Copy** (header) | **Paste** reads the clipboard of the owner's computer and sends the text to the focused field of the page (`insert-text`). **Copy** reads the selection of the page (`copy-selection`) and writes it to the clipboard of the owner's computer. Both work on local Chromium and on Browser Use Cloud. |
+| **Status** (header) | One of "Live", "Starting", "Reconnecting", "View only", and "Not available". jWeb connects the live view again by itself when the connection drops. |
+| **Settings** | The status of the shared browser in one sentence, and **Restart browser** with a confirm. |
 | **Identity bubble** (`public/jchat-bubble.js`) | Chat Head FAB from `GET /joshu/api/instance/identity`; click posts `joshu:toggle-jchat-docked` to the ArozOS desktop (same docked jChat as the taskbar avatar). Closed by default — no embedded iframe. |
 
 Status poll updates the URL bar from `lastBrowserUrl` unless the owner is editing it.
@@ -280,7 +294,7 @@ confirm, etc.) in the shared browser tab, use **`browser_handoff_request`** (Her
 | 5 | Agent | Poll `browser_handoff_status` → `completed`, then `browser_snapshot` to verify. Field `message` says in plain words whether the staged page is still there. |
 | 5b (SMS) | Joshu | After **I'm done**, `deliverSmsHandoffContinuation` waits 20s, runs a Hermes turn on the current `sms:` session of the owner, and texts the owner the assistant reply (never `nylas_send_message`). A system message of the turn gives the handoff brief, the staged page, the objective of the realtime goal, and the title and body of the Kanban task of the handoff ([shared browser technical reference](technical-reference/shared-browser.md#sms-continuation-after-a-browser-handoff)) |
 
-**Session continuity:** handoff pins the staged `pageUrl`. While the handoff is pending, the pinned URL replaces `CAMOFOX_START_URL` as the bootstrap URL. The handoff page sends a **heartbeat** every 20s. The heartbeat keeps the shared browser alive, opens the pinned URL again when the shared browser has no tab, and extends link expiry on owner activity (capped at **3 h** from create). Do not navigate away or restart the shared browser during a pending handoff.
+**Session continuity:** handoff pins the staged page: the visible tab, which is the tab in front, and not the first tab, which can be a page that an earlier task left open. While the handoff is pending, the handoff page, the form overlay, and the agent act on the pinned page ([technical reference](technical-reference/shared-browser.md#the-staged-page-and-the-owner-sign-of-a-browser-handoff)). The handoff record keeps the staged `pageUrl`. While the handoff is pending, the pinned URL replaces `CAMOFOX_START_URL` as the bootstrap URL. The handoff page sends a **heartbeat** every 20s. The heartbeat keeps the shared browser alive, opens the pinned URL again when the shared browser has no tab, and extends link expiry on owner activity (capped at **3 h** from create). Do not navigate away or restart the shared browser during a pending handoff.
 
 **Timeouts:** initial link TTL **45 min**; each heartbeat adds **15 min** to `expiresAt` up to
 **`HANDOFF_MAX_TTL_MS`** (default 3 h). A pending handoff that the owner has not opened keeps
@@ -288,9 +302,12 @@ Browser Use Cloud alive until the link expires. After the owner opened it,
 **`HANDOFF_OWNER_ACTIVITY_MS`** (default 10 min) controls how long a pending handoff keeps Browser Use
 Cloud alive after the owner leaves — agent lock is unchanged until complete/cancel/expiry.
 
-**Owner SMS:** any inbound owner text auto-completes a pending handoff for that SMS session before
-the agent's turn (`ownerHandoffConfirm.ts`). **jChat/voice:** Hermes calls **`browser_handoff_complete`**.
-The owner does not have to tap **I'm done** on the mobile link.
+**Only the owner ends a handoff:** the owner taps **I'm done** on the mobile link, or writes to the
+companion that they are done, and the companion calls **`browser_handoff_complete`**. Joshu refuses that
+call with `owner_not_confirmed` unless a message of the owner started the turn after the handoff was
+made. A handoff that shows the wrong page ends with **`browser_handoff_cancel`**. The SMS preflight
+(`ownerHandoffConfirm.ts`) completes a pending handoff of the same SMS session before the agent's turn,
+but since Hermes v0.23 the session keys do not match, so the owner SMS reaches the companion as a turn.
 
 **SMS continuation:** [`src/browserHandoff/smsContinue.ts`](../src/browserHandoff/smsContinue.ts) must use the **Joshu process singleton** `HermesApiRunner` from [`src/server.ts`](../src/server.ts) (passed through [`registerBrowserHandoffRoutes`](../src/browserHandoff/routes.ts)). Do **not** construct a second `HermesApiRunner` in the handoff path — an orphan runner sees a healthy `:8642` but does not own `this.gateway`, so `ensureApiServer()` logs `replacing existing Hermes gateway with current process env`, SIGTERMs the live gateway, and the in-flight chat stream aborts with **`terminated`**.
 
@@ -298,7 +315,7 @@ The owner does not have to tap **I'm done** on the mobile link.
 
 Skill: [`integrations/hermes/skills/browser/joshu-browser-handoff/SKILL.md`](../integrations/hermes/skills/browser/joshu-browser-handoff/SKILL.md).
 
-**Implementation:** [`src/browserHandoff/`](../src/browserHandoff/) (store + APIs), mobile shell [`public/handoff.js`](../public/handoff.js) + [`public/handoff-shell.css`](../public/handoff-shell.css) served at `GET /joshu/handoff/:id?t=&exp=`, Hermes plugin [`.hermes/plugins/joshu-browser-handoff/`](../.hermes/plugins/joshu-browser-handoff/), lock patch [`scripts/patch-hermes-browser-cdp-guards.mjs`](../scripts/patch-hermes-browser-cdp-guards.mjs) (via `scripts/apply-hermes-hitl-patch.sh`).
+**Implementation:** [`src/browserHandoff/`](../src/browserHandoff/) (store + APIs), mobile shell [`public/handoff.js`](../public/handoff.js) + [`public/handoff-shell.css`](../public/handoff-shell.css) served at `GET /joshu/handoff/:id?t=&exp=`, Hermes plugin [`.hermes/plugins/joshu-browser-handoff/`](../.hermes/plugins/joshu-browser-handoff/), lock hook [`browser_guard.py`](../.hermes/plugins/joshu-runtime-guard/browser_guard.py).
 
 **Auth:** the signed `t`/`exp` query is a capability token (proves the SMS link). Opening the
 link always shows a **Joshu sign-in gate** (box username + password checked against ArozOS
@@ -322,6 +339,9 @@ inputs of the remote page.
    they edit a field.
 4. **Fill and continue** posts values to `POST /joshu/api/browser-handoff/:id/fill-form`. Joshu
    fills the page over CDP (native setter + click by catalog button id). No AI on this path.
+   When the fill holds a username and one sign-in password, the answer of the route names the
+   website and the username, and the page asks whether to save the login
+   ([saved logins](technical-reference/saved-logins.md)).
 5. The overlay **auto-rescans** when the remote URL or field shape changes (poll `page-key`, no LLM).
    **Scan fields** lives under **More Options** as a manual override. **I'm done** is bottom-right.
 
@@ -335,20 +355,27 @@ and Joshu acts on the shared browser page over CDP:
 
 | Action | UI | Joshu API | Shared browser (CDP) |
 |--------|----|-----------|----------------------|
-| Navigate to URL | **URL bar → Go** | `POST /joshu/api/camofox/navigate` | Playwright navigate on shared HITL tab |
-| Paste into focused field | **Paste into field** | `POST /joshu/api/camofox/insert-text` | Insert text at the caret of the focused control |
+| Navigate to URL | **URL bar**, Enter key | `POST /joshu/api/camofox/navigate` | Playwright navigate on shared HITL tab |
+| Paste into focused field | **Paste** (jWeb), **Paste into field** (handoff page) | `POST /joshu/api/camofox/insert-text` | Insert text at the caret of the focused control |
 | Overlay scan (handoff) | **More Options → Scan fields** (auto on page change) | `GET /joshu/api/browser-handoff/:id/form-fields` | Form scan in the page + Joshu LLM labels |
 | Overlay page watch | (poll) | `GET /joshu/api/browser-handoff/:id/page-key` | Playwright evaluate — URL + control shape, no stamps |
 | Overlay fill (handoff) | **Fill and continue** | `POST /joshu/api/browser-handoff/:id/fill-form` | Fill in the page (no LLM) |
-| Copy selection / focused field | **Copy from browser** | `POST /joshu/api/camofox/copy-selection` | Read the selection or the focused field |
+| Copy selection / focused field | **Copy** (jWeb), **Copy from browser** (handoff page) | `POST /joshu/api/camofox/copy-selection` | Read the selection or the focused field |
 | Scroll / page keys | (API only) | `POST /joshu/api/camofox/scroll` | Playwright scroll, or a key press when the body has `key` |
 
-The textarea of the clipboard bar is the fallback when the Mac clipboard API is blocked: paste
+jWeb has no clipboard bar. **Paste** and **Copy** use the clipboard of the owner's computer
+directly ([`public/jweb-clipboard.js`](../public/jweb-clipboard.js)). When the browser of the owner
+refuses clipboard access, jWeb shows a one-line box: the owner pastes into the box with the keys,
+and jWeb sends the text to the page and hides the box. On local Chromium, the paste keys and the
+copy keys do the same as the buttons while the live view has the focus.
+
+The handoff page keeps its clipboard bar. Its textarea is the path for a phone: paste
 into the textarea, then tap **Paste into field**.
 
-Wiring: [`public/screencast-client.js`](../public/screencast-client.js) takes `pasteViaApi` and
-`copyViaApi` from [`public/app.js`](../public/app.js) (jWeb) and [`public/handoff.js`](../public/handoff.js)
-(handoff page).
+Wiring: jWeb connects its two buttons in [`public/app.js`](../public/app.js) with
+[`public/jweb-clipboard.js`](../public/jweb-clipboard.js). The handoff page gives `pasteViaApi`,
+`copyViaApi`, and its clipboard bar to [`public/screencast-client.js`](../public/screencast-client.js)
+from [`public/handoff.js`](../public/handoff.js).
 
 Live-box UI hotpatch: `public/` is image-baked — after recreate, `docker cp` the changed HTML/JS into `/opt/joshu/public/` or wait for the next image bake. Lane table: `vps-sandbox/hotpatch-running-box.md`.
 
@@ -480,6 +507,7 @@ Tests: `npm run test:hitl-tab-shim`, `npm run test:cloud-browser-active-page`.
 | `CAMOFOX_URL` | Health URL of the Chromium supervisor (default `http://127.0.0.1:9377`) |
 | `BROWSER_CDP_URL` | CDP endpoint of local Chromium (`http://127.0.0.1:9222`) |
 | `BROWSER_IDLE_TIMEOUT_MS` | Fallback of `CLOUD_BROWSER_IDLE_TIMEOUT_MS`; default **`300000`**. No effect on local Chromium |
+| `BROWSER_IDLE_TAB_MINUTES` | Local Chromium only: the supervisor points a tab at `about:blank` when its address has not changed for this many minutes, no browser handoff holds the browser, and the browser agent is not running (default **30**, `0` = off). An animated page in an idle tab otherwise keeps Chromium busy, because Chromium on Xvfb draws in software |
 | `PROXY_*` / `PROXY_COUNTRY` | Residential egress for local Chromium (Decodo). Self-host: set in `.env` / `instance.env`. Fleet boxes get `PROXY_*` from the control plane at provision |
 | `scripts/ensure-camofox-container.sh` | Create/start the local Chromium container (ports `9377` and `9222`) + wait for `/health` |
 | `src/browserScreencast.ts`, `public/screencast-client.js` | Live view of local Chromium (CDP screencast, `/api/browser/screencast`) |
@@ -514,7 +542,9 @@ mounts no host `public/`. Handoff and live view assets come from the sandbox ima
 An in-container `docker cp` is lost at the next recreate.
 
 **jWeb browser restart must not leave Hermes down (validated on a fleet box, 2026-08-22):**
-`restartCamofox()` POSTs `/joshu/api/camofox/restart` then `/joshu/api/hermes/reset`.
+On local Chromium, `restartBrowser()` of jWeb POSTs `/joshu/api/camofox/restart` then `/joshu/api/hermes/reset`.
+On Browser Use Cloud, `/joshu/api/camofox/restart` stops the shared browser and starts a new one,
+answers `cloud: true`, and jWeb does not call `/joshu/api/hermes/reset`.
 Reset used to SIGTERM the gateway and return. Instance health only **probes**
 `:8642` (no 180s `ensureApiServer` on that route), so jChat/Slack/cron/phone
 stayed dead. `HermesRunner.reset()` now stops then starts when auto-start is on;
@@ -524,7 +554,7 @@ a 30s watchdog also respawns a dead gateway.
 
 The CDP screencast fills the pane, and the browser viewport follows it. A wide jWeb frame or a tall phone frame is expected. The JPEG stays near 1024×768 pixels.
 
-**Browser chrome visible but no live view (zero-height black strip):** `.workspace` is a column flex; `.browser-column` must be `flex: 1` (and `min-height: 0`) so `#vnc-frame` has a definite height. Dropping the old two-column grid without that rule collapses the pane.
+**Browser chrome visible but no live view (zero-height black strip):** `.workspace` is a column flex; `.browser-column` must be `flex: 1` (and `min-height: 0`) so `#browser-frame` of jWeb has a definite height. Dropping the old two-column grid without that rule collapses the pane.
 
 ### ArozOS float window
 

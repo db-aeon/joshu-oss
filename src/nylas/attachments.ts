@@ -21,6 +21,23 @@ export type NylasSendAttachmentWire = {
 };
 
 const DEFAULT_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/**
+ * The most attachment bytes, all attachments together, that one send through the Nylas relay of the
+ * control plane can carry. The relay is a Vercel function, and Vercel refuses a request body over
+ * 4.5 MB with HTTP 413. Base64 makes an attachment a third larger, and the HTML body needs room too.
+ */
+export const RELAY_MAX_ATTACHMENT_BYTES = 3_000_000;
+
+/** The sum of the sizes of `attachments`. */
+export function attachmentBytes(attachments: readonly { size: number }[] | undefined): number {
+  return (attachments ?? []).reduce((n, a) => n + a.size, 0);
+}
+
+/** The error text of a send whose attachments are too large for the relay. */
+export function relayTooLargeError(bytes: number): string {
+  const mb = (n: number) => (n / 1_000_000).toFixed(1);
+  return `the attachments are ${mb(bytes)} MB, and an email through the Nylas relay can carry at most ${mb(RELAY_MAX_ATTACHMENT_BYTES)} MB of attachments; send a link to the file instead`;
+}
 const DEFAULT_MAX_ATTACHMENTS = 5;
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -40,6 +57,15 @@ const MIME_BY_EXT: Record<string, string> = {
   csv: "text/csv",
   md: "text/markdown",
   zip: "application/zip",
+  // Media files of a whiteboard (change media-studio-board).
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
 };
 
 function readString(value: unknown): string {

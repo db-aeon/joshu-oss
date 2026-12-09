@@ -1,15 +1,21 @@
 import type { Request, Response, Router } from "express";
-import { verifyArozosDesktopSession } from "../httpLocalhost.js";
+import { isDirectLocalhostRequest, verifyArozosDesktopSession } from "../httpLocalhost.js";
+import { directChannelSetUp } from "../ownerTasks/channelSetup.js";
+import { DIRECT_CHANNELS, type DirectChannel } from "../ownerTasks/types.js";
+import { ownerEmailAvailable, validateOwnerChannelChoice, validateOwnerChannelOrder } from "../ownerTextChannel.js";
 import { voiceLocalServiceAuthorized } from "../realtimeGoals/voiceCallback.js";
 import { reconcileOnboardingInBackground, saveOwnerMobileFromCall } from "./ownerMobileFromCall.js";
 import {
   normalizeE164,
   normalizeOwnerMobile,
   readTelephoneStatus,
+  channelChoiceOf,
+  resolveOwnerChannelChoice,
+  resolveOwnerChannelOrder,
   resolveThinkPassword,
   type TelephoneStatus,
 } from "./resolve.js";
-import { writeTelephoneSettingsFile, type TelephoneSettingsUpdate } from "./store.js";
+import { isOwnerChannelChoice, writeTelephoneSettingsFile, type TelephoneSettingsUpdate } from "./store.js";
 
 /** Two spoken English words (or a short phrase) — keep STT-friendly. */
 function validateThinkPassword(raw: string): string {
@@ -49,10 +55,75 @@ async function requireDesktopSession(req: Request, res: Response): Promise<boole
   return false;
 }
 
+/** Spoken by the companion and shown by the apps after a change of the channel choice. */
+function channelChoiceNote(choice: "sms" | "email"): string {
+  return choice === "email"
+    ? "Joshu will email you instead of texting. Approval requests still come by text message."
+    : "Joshu will text you again.";
+}
+
+/** Channel choice from a request body: undefined when absent, throws when invalid or not possible. */
+function channelChoiceUpdate(projectRoot: string, raw: unknown): "sms" | "email" | undefined {
+  if (raw === undefined) return undefined;
+  if (!isOwnerChannelChoice(raw)) throw new Error('ownerChannelChoice must be "sms" or "email"');
+  const problem = validateOwnerChannelChoice(projectRoot, raw);
+  if (problem) throw new Error(problem);
+  return raw;
+}
+
+/**
+ * For each direct channel, whether it is set up on the box, with the checks of directChannelSetUp
+ * (the same checks as the capabilities of the task outbox). For Slack and Telegram, set up means
+ * that the box has the bot token; the outbox also needs a direct chat of the owner there.
+ */
+export function ownerChannelSetup(projectRoot: string): Record<DirectChannel, boolean> {
+  return Object.fromEntries(DIRECT_CHANNELS.map((c) => [c, directChannelSetUp(projectRoot, c)])) as Record<
+    DirectChannel,
+    boolean
+  >;
+}
+
+const CHANNEL_NAMES: Record<DirectChannel, string> = {
+  sms: "text message",
+  email: "email",
+  call: "phone call",
+  slack: "Slack",
+  telegram: "Telegram",
+};
+
+function channelList(channels: readonly DirectChannel[]): string {
+  const names = channels.map((c) => CHANNEL_NAMES[c]);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")}, then ${names[names.length - 1]}`;
+}
+
+/** Spoken by the companion and shown by the apps after a change of the channel order. */
+function channelOrderNote(order: readonly DirectChannel[], setup: Record<DirectChannel, boolean>): string {
+  const parts = [`Joshu will try ${channelList(order)}.`];
+  const notSetUp = order.filter((c) => !setup[c]);
+  if (notSetUp.length) {
+    parts.push(`Not set up on the box yet, so Joshu skips them: ${notSetUp.map((c) => CHANNEL_NAMES[c]).join(", ")}.`);
+  }
+  parts.push("Approval requests still come by text message.");
+  return parts.join(" ");
+}
+
+/** The channel order and the channel setup, as the GET and PUT routes return them. */
+function channelOrderView(projectRoot: string) {
+  const order = resolveOwnerChannelOrder(projectRoot);
+  return {
+    ownerChannelOrder: order,
+    ownerChannelChoice: channelChoiceOf(order),
+    channelSetup: ownerChannelSetup(projectRoot),
+    approvalRequests: "sms" as const,
+  };
+}
+
 /** Telephone status for the apps. The passphrase only comes back from the passphrase route. */
-function telephoneStatusForApps(projectRoot: string): Omit<TelephoneStatus, "thinkPassword"> {
+function telephoneStatusForApps(
+  projectRoot: string,
+): Omit<TelephoneStatus, "thinkPassword"> & { channelSetup: Record<DirectChannel, boolean> } {
   const { thinkPassword: _passphrase, ...status } = readTelephoneStatus(projectRoot);
-  return status;
+  return { ...status, channelSetup: ownerChannelSetup(projectRoot) };
 }
 
 export function registerTelephoneRoutes(
@@ -94,6 +165,8 @@ export function registerTelephoneRoutes(
       ownerCaller?: string;
       pin?: string;
       trustVerifiedCallerId?: boolean;
+      ownerChannelChoice?: unknown;
+      ownerChannelOrder?: unknown;
     };
     try {
       const updates: TelephoneSettingsUpdate = {};
@@ -118,13 +191,31 @@ export function registerTelephoneRoutes(
         }
         updates.ownerCaller = n;
       }
-      if (!Object.keys(updates).length) {
+      if (body.ownerChannelChoice !== undefined && !isOwnerChannelChoice(body.ownerChannelChoice)) {
+        throw new Error('ownerChannelChoice must be "sms" or "email"');
+      }
+      // Checked before any write, so that a refused order saves nothing.
+      const order = body.ownerChannelOrder !== undefined ? validateOwnerChannelOrder(body.ownerChannelOrder) : undefined;
+      const choiceChanged =
+        body.ownerChannelChoice !== undefined && body.ownerChannelChoice !== resolveOwnerChannelChoice(projectRoot);
+      if (!Object.keys(updates).length && body.ownerChannelChoice === undefined && !order) {
         res.status(400).json({
-          error: "Provide thinkPassword, phoneNumber, ownerCaller, pin, and/or trustVerifiedCallerId",
+          error:
+            "Provide thinkPassword, phoneNumber, ownerCaller, pin, trustVerifiedCallerId, ownerChannelChoice, and/or ownerChannelOrder",
         });
         return;
       }
-      writeTelephoneSettingsFile(updates, projectRoot);
+      if (Object.keys(updates).length) writeTelephoneSettingsFile(updates, projectRoot);
+      if (order) {
+        updates.ownerChannelOrder = order;
+        writeTelephoneSettingsFile({ ownerChannelOrder: order }, projectRoot);
+        console.info(`[telephone] channel order set to ${order.join(",")} from the Telephone app`);
+      }
+      // After the owner mobile is saved, so that "sms" with a new mobile in the same save passes.
+      if (choiceChanged) {
+        updates.ownerChannelChoice = channelChoiceUpdate(projectRoot, body.ownerChannelChoice);
+        writeTelephoneSettingsFile({ ownerChannelChoice: updates.ownerChannelChoice }, projectRoot);
+      }
       if (updates.ownerCaller !== undefined) reconcileOnboarding(projectRoot, "telephone save");
       const notes: string[] = [];
       if (updates.thinkPassword !== undefined) {
@@ -140,6 +231,10 @@ export function registerTelephoneRoutes(
             : "Every call asks for the passphrase again.",
         );
       }
+      if (updates.ownerChannelChoice !== undefined) notes.push(channelChoiceNote(updates.ownerChannelChoice));
+      if (updates.ownerChannelOrder !== undefined) {
+        notes.push(channelOrderNote(resolveOwnerChannelOrder(projectRoot), ownerChannelSetup(projectRoot)));
+      }
       if (updates.ownerCaller !== undefined) {
         notes.push(
           updates.ownerCaller
@@ -154,6 +249,72 @@ export function registerTelephoneRoutes(
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  /**
+   * Channel choice for the companion (tools owner_channel_get and
+   * owner_channel_set of the connectors MCP server). Localhost only: Caddy
+   * must not reach these routes.
+   */
+  router.get("/api/owner-channel", (req: Request, res: Response) => {
+    if (!isDirectLocalhostRequest(req)) {
+      res.status(403).json({ ok: false, error: "owner channel API is localhost-only" });
+      return;
+    }
+    const status = readTelephoneStatus(projectRoot);
+    res.json({
+      ok: true,
+      ...channelOrderView(projectRoot),
+      ownerMobileSet: status.ownerCallerConfigured,
+      emailAvailable: ownerEmailAvailable(projectRoot),
+    });
+  });
+
+  router.put("/api/owner-channel", (req: Request, res: Response) => {
+    if (!isDirectLocalhostRequest(req)) {
+      res.status(403).json({ ok: false, error: "owner channel API is localhost-only" });
+      return;
+    }
+    const raw = (req.body ?? {}) as { ownerChannelChoice?: unknown; channel?: unknown };
+    try {
+      const choice = channelChoiceUpdate(projectRoot, raw.ownerChannelChoice ?? raw.channel);
+      if (!choice) throw new Error('ownerChannelChoice ("sms" or "email") is required');
+      // The store moves the channel to the front of a saved channel order.
+      writeTelephoneSettingsFile({ ownerChannelChoice: choice }, projectRoot);
+      console.info(`[telephone] channel choice set to ${choice}`);
+      res.json({ ok: true, ...channelOrderView(projectRoot), note: channelChoiceNote(choice) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  /**
+   * Channel order for the companion (tools owner_channel_order_get and owner_channel_order_set of
+   * the connectors MCP server). Localhost only, like /api/owner-channel.
+   */
+  router.get("/api/owner-channel/order", (req: Request, res: Response) => {
+    if (!isDirectLocalhostRequest(req)) {
+      res.status(403).json({ ok: false, error: "owner channel API is localhost-only" });
+      return;
+    }
+    res.json({ ok: true, ...channelOrderView(projectRoot), channels: DIRECT_CHANNELS });
+  });
+
+  router.put("/api/owner-channel/order", (req: Request, res: Response) => {
+    if (!isDirectLocalhostRequest(req)) {
+      res.status(403).json({ ok: false, error: "owner channel API is localhost-only" });
+      return;
+    }
+    const raw = (req.body ?? {}) as { order?: unknown; ownerChannelOrder?: unknown };
+    try {
+      const order = validateOwnerChannelOrder(raw.order ?? raw.ownerChannelOrder);
+      writeTelephoneSettingsFile({ ownerChannelOrder: order }, projectRoot);
+      console.info(`[telephone] channel order set to ${order.join(",")}`);
+      const view = channelOrderView(projectRoot);
+      res.json({ ok: true, ...view, note: channelOrderNote(view.ownerChannelOrder, view.channelSetup) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
 

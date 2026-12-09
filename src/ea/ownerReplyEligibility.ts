@@ -1,6 +1,10 @@
 /**
  * Deterministic gate: owner mailed the agent Nylas inbox with a non-meeting ask.
  * Ingress files, then path D spawns ea-owner-reply. No second LLM.
+ *
+ * With switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new owner-reply task: an email of the
+ * owner to the companion alone is a companion turn on platform joshu_email (change
+ * owner-email-companion-turn). Path D stays only for a box with the switch off.
  */
 import { resolveJoshuAgentEmails } from "./ingestFilters.js";
 import { resolveOwnerEmails } from "./agentAuthorization.js";
@@ -23,6 +27,7 @@ export type OwnerReplyEligibilityInput = {
   schedulingPathA?: boolean;
   to?: string[];
   cc?: string[];
+  bcc?: string[];
   projectRoot?: string;
   /** Override agent mailbox set (tests / API). */
   agentEmails?: Iterable<string>;
@@ -78,6 +83,7 @@ export function isOwnerReplyEligible(input: OwnerReplyEligibilityInput): OwnerRe
     from: input.from,
     to: input.to,
     cc: input.cc,
+    bcc: input.bcc,
     projectRoot: input.projectRoot,
     agentEmails: input.agentEmails,
     ownerEmails: input.ownerEmails,
@@ -100,13 +106,16 @@ function normalizeEmailList(values?: string[]): string[] {
 }
 
 /**
- * True when the owner addressed the agent directly (agent in To, no external in To).
- * False when owner emailed a counterparty and CC'd the agent (delegation / path A).
+ * True when the owner addressed the agent directly, with nobody but the owner and the agent in To,
+ * CC, or BCC. False when the owner emailed a counterparty, also when the counterparty is only in CC
+ * or BCC (change owner-email-companion-turn, requirement "An outsider in CC counts as on the email
+ * of the owner").
  */
 export function isOwnerDirectAgentAsk(input: {
   from?: string;
   to?: string[];
   cc?: string[];
+  bcc?: string[];
   projectRoot?: string;
   agentEmails?: Iterable<string>;
   ownerEmails?: Iterable<string>;
@@ -127,19 +136,20 @@ export function isOwnerDirectAgentAsk(input: {
   const cc = normalizeEmailList(input.cc);
   const agentInTo = to.some((e) => agentEmails.has(e));
   const agentInCc = cc.some((e) => agentEmails.has(e));
-  const externalInTo = to.filter((e) => !agentEmails.has(e) && !ownerEmails.has(e));
+  const external = [...to, ...cc, ...normalizeEmailList(input.bcc)].filter(
+    (e) => !agentEmails.has(e) && !ownerEmails.has(e),
+  );
+  if (external.length > 0) return false;
 
   // Agent Nylas inbox: delivered mail may omit To; owner inbound is always to the agent.
   if ((input.provider ?? "").trim().toLowerCase() === "nylas") {
-    if (externalInTo.length > 0) return false;
     return agentInTo || agentInCc || to.length === 0;
   }
 
-  if (!agentInTo) return false;
-  return externalInTo.length === 0;
+  return agentInTo;
 }
 
-/** Ingress card lines — spawn-only; ingress still must not research or send. */
+/** Ingress card lines (path D, switch JOSHU_OWNER_PROJECTS off only): spawn-only; ingress still must not research or send. */
 export function ownerReplyIngressPlaybookLines(eligible: boolean): string[] {
   if (!eligible) return [];
   return [

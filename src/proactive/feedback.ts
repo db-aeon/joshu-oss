@@ -77,7 +77,8 @@ export function parseTaskActionKeyword(body: string): TaskActionKeyword | null {
   return TASK_ACTION_MAP[normalized] ?? null;
 }
 
-function applyKeyword(state: ProactiveState, keyword: FeedbackKeyword): ProactiveState {
+/** The change of one reply word to the nudge settings (also used by the plain-word settings route). */
+export function applyKeyword(state: ProactiveState, keyword: FeedbackKeyword): ProactiveState {
   const next: ProactiveState = {
     ...state,
     preferences: { ...state.preferences, notes: [...state.preferences.notes] },

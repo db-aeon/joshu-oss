@@ -71,6 +71,26 @@ mkdir -p "${GBRAIN_HOME}" "$(dirname "${GBRAIN_LOG_FILE}")"
 
 bash "${SCRIPTS_DIR}/stop-gbrain.sh"
 
+# A new gbrain version migrates the PGLite brain in place on its first command,
+# and an older gbrain cannot open the brain after that. Keep one copy of the brain
+# from before the first start on each new version, and mark the upgrade as
+# pending: after gbrain 0.60 re-chunks the pages, their old vectors are gone, so
+# MCP search misses them until a full sync + `embed --stale` has run. The marker
+# makes that run happen once (here on a full boot, or through
+# ensure-gbrain-indexed.sh after a quick boot).
+GBRAIN_VERSION_MARKER="${GBRAIN_HOME}/.joshu-gbrain-version"
+GBRAIN_UPGRADE_PENDING="${GBRAIN_HOME}/.joshu-gbrain-upgrade-pending"
+gbrain_version="$("${GBRAIN_BIN}" --version 2>/dev/null | awk '{print $NF}' || true)"
+if [[ -n "${gbrain_version}" && -d "${GBRAIN_DB}" ]] \
+  && [[ "$(cat "${GBRAIN_VERSION_MARKER}" 2>/dev/null || true)" != "${gbrain_version}" ]]; then
+  gbrain_backup="${GBRAIN_DB}.pre-${gbrain_version}"
+  if [[ ! -e "${gbrain_backup}" ]]; then
+    echo "[gbrain] new gbrain ${gbrain_version}: copying the brain to ${gbrain_backup} before the migration"
+    cp -a "${GBRAIN_DB}" "${gbrain_backup}" && rm -f "${gbrain_backup}/.gbrain-lock" "${gbrain_backup}/postmaster.pid" || true
+  fi
+  echo "${gbrain_version}" >"${GBRAIN_UPGRADE_PENDING}"
+fi
+
 bash "${SCRIPTS_DIR}/bootstrap-joshu-files.sh"
 gbrain_repair_pglite_config_if_needed
 
@@ -137,6 +157,29 @@ fi
 
 run_gbrain config set search.mode "${GBRAIN_SEARCH_MODE:-balanced}" 2>/dev/null || true
 
+# gbrain 0.60 settings, applied at every start (idempotent):
+# - facts.extraction_enabled: on by default, it sends each changed page in full to
+#   a chat model on every sync. That would cost more than the embeddings, and the
+#   companion keeps its own memory in Hindsight, so it stays off.
+# - notices: gbrain adds advice for agents to MCP results. The first-run "ask" and
+#   the coaching notices tell the agent to relay gbrain setup choices or run gbrain
+#   maintenance, which is not the companion's job, so they are muted.
+# - maintenance.auto, transcripts archive, self_upgrade.mode: gbrain serve would run
+#   its own sync and embeds while idle, write agent sessions into the brain as
+#   pages, and check for updates. The MCP bridge owns sync, and the release owns
+#   the gbrain version, so all three stay off.
+# - embed.max_usd_per_page: a page over 1 MiB is embedded after the write up to
+#   this cost (gbrain default $2). A few cents covers a large normal page.
+run_gbrain config set facts.extraction_enabled false >/dev/null 2>&1 || true
+run_gbrain config set maintenance.auto false >/dev/null 2>&1 || true
+run_gbrain config set self_upgrade.mode off >/dev/null 2>&1 || true
+run_gbrain config set embed.max_usd_per_page "${GBRAIN_EMBED_MAX_USD_PER_PAGE:-0.05}" >/dev/null 2>&1 || true
+run_gbrain transcripts archive off >/dev/null 2>&1 || true
+for notice_code in first_run_decisions onboard_opportunities features_auto_fix backup_coverage \
+  hosted_option harness_wiring skillopt_loop_deprecated; do
+  run_gbrain notices mute "${notice_code}" >/dev/null 2>&1 || true
+done
+
 # Pre-June-2026 boot registered a federated `j-<user>` source per Desktop and
 # synced into it, while the MCP bridge writes the same files into `default`.
 # Pages left in `j-*` break updates (createVersion "page not found" + re-embed
@@ -174,7 +217,19 @@ if [[ "${quick_boot}" != "true" ]]; then
   # --skip-failed: do not block boot when a previously recorded bad file (e.g. HERMES.md)
   # is still in the failure ledger. Excludes are enforced via Desktop/.gitignore.
   run_gbrain sync ${sync_root:+--repo "${sync_root}"} --no-pull --yes --skip-failed 2>>"${GBRAIN_LOG_FILE}" || true
-  run_gbrain embed --stale 2>>"${GBRAIN_LOG_FILE}" || true
+  # gbrain 0.60 refuses a backfill without a terminal unless it has a cost cap.
+  if run_gbrain embed --stale --max-usd "${GBRAIN_EMBED_MAX_USD:-5}" 2>>"${GBRAIN_LOG_FILE}"; then
+    if [[ -f "${GBRAIN_UPGRADE_PENDING}" ]]; then
+      echo "[gbrain] upgrade to $(cat "${GBRAIN_UPGRADE_PENDING}") finished: full sync + embed done"
+      mv -f "${GBRAIN_UPGRADE_PENDING}" "${GBRAIN_VERSION_MARKER}"
+    fi
+  else
+    echo "[gbrain] WARN: embed --stale failed; see ${GBRAIN_LOG_FILE}" >&2
+  fi
+elif [[ -f "${GBRAIN_UPGRADE_PENDING}" ]]; then
+  echo "[gbrain] upgrade to $(cat "${GBRAIN_UPGRADE_PENDING}") pending: ensure-gbrain-indexed.sh runs the full sync + embed after boot"
+elif [[ -n "${gbrain_version}" && ! -f "${GBRAIN_VERSION_MARKER}" ]]; then
+  echo "${gbrain_version}" >"${GBRAIN_VERSION_MARKER}"
 fi
 
 # Soft-delete pages whose file is gone (full syncs never delete). Needs the

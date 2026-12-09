@@ -436,7 +436,7 @@ Plugin reference: [hermes-integration — joshu-app-gui](hermes-integration.md#j
 |---------|----------------------------|----------------------------|
 | Embedded **chat** | `jmail:owner@example.com:chat:1` | `joshu-app:jmail:jmail:owner@example.com:chat:1` |
 | **Voice** | `jmail:owner@example.com` | (voice WebSocket — separate) |
-| jChat | UUID session id | `joshu-hermes-chat:{sessionId}` |
+| jChat | Hermes session id | not AG-UI: the jChat relay on the gateway socket ([jchat.md](technical-reference/jchat.md)); Joshu key `joshu-hermes-chat:{sessionId}` for goals |
 
 The Hermes session id of an embedded chat is the thread id, encoded by `toHermesSessionId` in `src/agUiAppContext.ts` when Hermes would reject it. Hermes uses the session id as a file name, so it rejects `/`, `\`, `..`, a drive prefix, control characters, and ids over 256 characters. jNotes puts the path of the file in the thread id, so `md-editor:Notes/plan.md:chat:1` goes to Hermes as `md-editor:Notes%2Fplan.md:chat:1`. A thread id that Hermes accepts stays the same. The session key keeps the thread id as it is.
 
@@ -547,7 +547,7 @@ Wire event: `app_action` on the voice WebSocket (parallel to `desktop_action`).
 | `DELETE` | `/joshu/api/ag-ui/session?threadId=` | Drop Hermes transcript for a chat thread (localhost) |
 | `POST` | `/joshu/api/app-gui-actions/enqueue` | Plugin enqueue (localhost; keyed by session) |
 | `GET` | `/joshu/api/app-gui-actions/drain?sessionKey=` | Debug drain |
-| `POST` | `/joshu/api/apps/:id/invoke` | Headless `agent.actions[]` only |
+| `POST` | `/joshu/api/apps/:id/invoke` | Headless `agent.actions[]` only. Needs a desktop session or a direct localhost request ([Box API edge security](vps-sandbox/box-api-edge-security.md)) |
 
 AG-UI run body includes `state.appId`, `state.mode`, `state.gui` (snapshot). Session key sent to Hermes: `joshu-app:{appId}:{threadId}`.
 

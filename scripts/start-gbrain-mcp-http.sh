@@ -22,6 +22,19 @@ export OPENAI_API_KEY="${OPENAI_API_KEY:-${HINDSIGHT_API_EMBEDDINGS_OPENAI_API_K
 
 gbrain_require_pglite_brain
 GBRAIN_BIN="${GBRAIN_BIN:-gbrain}"
+
+# The vps-start watchdog, the MCP supervisor of the Joshu API, the brain API, and
+# ensure-gbrain-indexed.sh can each run this script. Two runs at once each start a bridge, and
+# the second run stops the first bridge while the gbrain serve of that bridge keeps the brain,
+# so one start runs at a time. A run that waited finds the bridge healthy and exits.
+if command -v flock >/dev/null 2>&1; then
+  mkdir -p "${GBRAIN_HOME}"
+  exec 9>"${GBRAIN_HOME}/gbrain-mcp-http.start.lock"
+  if ! flock -w "${GBRAIN_MCP_HTTP_START_LOCK_WAIT:-300}" 9; then
+    echo "[gbrain-mcp-http] another start still runs after ${GBRAIN_MCP_HTTP_START_LOCK_WAIT:-300}s; giving up" >&2
+    exit 1
+  fi
+fi
 # Joshu gbrain fixes (idempotent; also baked into the image).
 node "${SCRIPTS_DIR}/patch-gbrain.mjs" || true
 
@@ -64,19 +77,32 @@ fi
 
 mkdir -p "$(dirname "${GBRAIN_LOG_FILE}")" "${GBRAIN_HOME}"
 
+# The server keeps the log file open while it runs, so rotate before each start. Keep one
+# older file, like the service logs of vps-start.sh.
+GBRAIN_LOG_MAX_BYTES="${GBRAIN_LOG_MAX_BYTES:-${JOSHU_LOG_MAX_BYTES:-20000000}}"
+if [[ -f "${GBRAIN_LOG_FILE}" ]] && (( $(wc -c <"${GBRAIN_LOG_FILE}") > GBRAIN_LOG_MAX_BYTES )); then
+  mv -f "${GBRAIN_LOG_FILE}" "${GBRAIN_LOG_FILE}.1" 2>/dev/null || true
+fi
+
 export GBRAIN_HOME
 export GBRAIN_MCP_HTTP_PORT
 export GBRAIN_MCP_HTTP_HOST
 export GBRAIN_MCP_HTTP_URL
 export GBRAIN_LOG_FILE
+# gbrain 0.60 serve runs an idle sweep (its own sync, embeds, and upkeep) unless
+# GBRAIN_SWEEP=0. The MCP bridge owns sync, so the sweep stays off.
+export GBRAIN_SWEEP="${GBRAIN_SWEEP:-0}"
 export PATH="${HOME}/.bun/bin:/usr/local/bin:${PATH}"
 
 echo "[gbrain-mcp-http] starting on ${GBRAIN_MCP_HTTP_URL} (GBRAIN_HOME=${GBRAIN_HOME}, log: ${GBRAIN_LOG_FILE})"
 
 start_server_once() {
   stop_pid_file_process "${GBRAIN_MCP_HTTP_PID_FILE}" "gbrain-mcp-http-server" "[gbrain-mcp-http]"
+  # An older bridge may not end its gbrain serve when it stops; stop every serve of this brain.
+  bash "${SCRIPTS_DIR}/stop-gbrain.sh" >/dev/null 2>&1 || true
 
-  nohup node "${SCRIPTS_DIR}/gbrain-mcp-http-server.mjs" >>"${GBRAIN_LOG_FILE}" 2>&1 &
+  # 9>&-: the bridge must not hold the start lock, or the next start waits for it.
+  nohup node "${SCRIPTS_DIR}/gbrain-mcp-http-server.mjs" >>"${GBRAIN_LOG_FILE}" 2>&1 9>&- &
   server_pid=$!
   printf '%s\n' "${server_pid}" > "${GBRAIN_MCP_HTTP_PID_FILE}"
 

@@ -16,6 +16,8 @@ Think of it as **conversation plus curation**, not an auto-diagram generator.
 
 Joshu auto-classifies into those three kinds. There is no Accept chip in a whiteboard session.
 
+A board can also hold pictures, videos, voiceovers, and music that Joshu makes for you, and files that you drop on it. Each file shows as a small picture that you double-click to open. Select a picture and say what you want to use it as a reference. The user manual has the chapter for it: [Pictures, video, and sound](user-manual/11-pictures-video-and-sound.md).
+
 ---
 
 ## Quick start

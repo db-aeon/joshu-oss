@@ -70,16 +70,24 @@ body.darkTheme {
 
 /* Desktop icon labels — readable on dark wallpaper */
 .launchIcon .launchIconText {
-  display: block !important;
+  /* Wrap to two lines, then end with "...". The icon cell is 70 px wide, so a
+     single line cuts most names. Break at a word edge when the name has one. */
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2 !important; /* ArozOS unclamps on hover and select; keep it */
+  line-clamp: 2 !important;
   height: auto !important;
   margin: 0.15rem 0 0 !important;
-  padding: 0 0.1rem !important;
+  padding: 0 !important;
   overflow: hidden !important;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal !important;
+  word-break: normal !important;
+  overflow-wrap: anywhere;
+  width: 100%;
   max-width: 100%;
   font-family: "Work Sans", ui-sans-serif, system-ui, sans-serif !important;
-  font-size: 13px !important;
+  font-size: 12px !important;
   font-weight: 400 !important;
   line-height: 1.25 !important;
   color: #fff !important;
@@ -92,6 +100,19 @@ body.darkTheme {
   text-align: center;
   background: transparent !important;
   border: none !important;
+}
+
+/* App names can break with a hyphen ("jWhite-board"). File names do not,
+   because a made-up hyphen in a file name reads as part of the name. */
+.launchIcon[type="shortcut"] .launchIconText {
+  hyphens: auto;
+}
+
+/* The full name of a cut label is in the browser tooltip (`title`, set by
+   aroz-desktop-icon-tooltips.js). ArozOS's own info card would show the name a
+   second time, so hide it. */
+#fileDescriptor {
+  display: none !important;
 }
 
 .launchIconLabel {

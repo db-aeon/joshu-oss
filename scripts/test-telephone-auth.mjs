@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -136,6 +136,48 @@ try {
     body: { callSid: "CA-1", caller: "+13105550199" },
   });
   assert.equal(fromVoice.status, 409, "the voice service reaches the route (owner mobile already set)");
+
+  // ---- Channel choice (change owner-channel-choice) ----
+  // The companion route is localhost only.
+  assert.equal((await call("GET", "/api/owner-channel", { cookie: GOOD_COOKIE })).status, 403);
+  assert.equal((await call("PUT", "/api/owner-channel", { cookie: GOOD_COOKIE, body: { channel: "email" } })).status, 403);
+  const channel = await call("GET", "/api/owner-channel", { via: "local" });
+  assert.equal(channel.status, 200);
+  assert.equal(channel.json.ownerChannelChoice, "sms", "no saved channel choice means sms");
+  assert.equal(channel.json.approvalRequests, "sms");
+  // Email without a companion mailbox is refused, and nothing changes.
+  const noMailbox = await call("PUT", "/api/owner-channel", { via: "local", body: { channel: "email" } });
+  assert.equal(noMailbox.status, 400);
+  assert.match(noMailbox.json.error, /cannot email the owner/);
+  assert.equal(readTelephoneSettingsFile().ownerChannelChoice, undefined);
+  // With the companion mailbox: saved, with a note that approvals stay on SMS.
+  const nylasDir = path.join(temp, "aroz", "files", "users", "owner", ".joshu", "nylas");
+  await mkdir(nylasDir, { recursive: true });
+  await writeFile(path.join(nylasDir, "agent.json"), JSON.stringify({ grantId: "g1", email: "companion@box.test" }));
+  await writeFile(path.join(nylasDir, "profile.json"), JSON.stringify({ primaryWorkEmail: "owner@example.com" }));
+  const toEmail = await call("PUT", "/api/owner-channel", { via: "local", body: { channel: "email" } });
+  assert.equal(toEmail.status, 200);
+  assert.match(toEmail.json.note, /Approval requests still come by text message/);
+  assert.equal(readTelephoneSettingsFile().ownerChannelChoice, "email");
+  assert.equal((await call("GET", "/api/telephone", { cookie: GOOD_COOKIE })).json.telephone.ownerChannelChoice, "email");
+  // SMS without the Twilio SMS gateway is refused.
+  const noSms = await call("PUT", "/api/owner-channel", { via: "local", body: { channel: "sms" } });
+  assert.equal(noSms.status, 400);
+  assert.match(noSms.json.error, /no owner mobile for SMS/);
+  // The Telephone app: an invalid value is refused; a valid change saves and keeps the owner mobile.
+  Object.assign(process.env, {
+    TWILIO_ACCOUNT_SID: "AC1",
+    TWILIO_AUTH_TOKEN: "tok",
+    TWILIO_PHONE_NUMBER: "+13105550000",
+    TWILIO_SMS_WEBHOOK_URL: `https://${BOX}/joshu/api/twilio/sms`,
+  });
+  assert.equal((await call("PUT", "/api/telephone", { cookie: GOOD_COOKIE, body: { ownerChannelChoice: "fax" } })).status, 400);
+  const mobileBefore = readTelephoneSettingsFile().ownerCaller;
+  const toSms = await call("PUT", "/api/telephone", { cookie: GOOD_COOKIE, body: { ownerChannelChoice: "sms" } });
+  assert.equal(toSms.status, 200);
+  assert.equal(toSms.json.telephone.ownerChannelChoice, "sms");
+  assert.equal(readTelephoneSettingsFile().ownerCaller, mobileBefore);
+  assert.equal(readTelephoneSettingsFile().ownerChannelChoice, "sms");
 
   console.log("telephone auth: ok");
 } finally {

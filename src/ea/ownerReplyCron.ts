@@ -255,7 +255,7 @@ export async function queueOwnerReplyTask(opts: {
   }
 
   const actionTaken = result.action_taken ?? "created";
-  if (setupMention && actionTaken === "created") recordSetupMention(process.cwd(), "email");
+  if (setupMention && actionTaken === "created") await recordSetupMention(process.cwd(), "email").catch(() => false);
   console.info(
     `[ea-owner-reply] action=${actionTaken} board=${EA_OWNER_REPLY_BOARD} task=${result.task_id ?? "?"} message=${messageId}`,
   );

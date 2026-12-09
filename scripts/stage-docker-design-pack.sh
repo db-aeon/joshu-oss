@@ -66,13 +66,8 @@ if should_stage_branding; then
     exit 1
   fi
   rsync -a --exclude .git "${pack}/" "${STAGING}/"
-  # Icon / desktop glyph assets live in the fleet repo (not always in joshu-design).
-  for sub in icons desktop-icons; do
-    if [[ -d "${ROOT_DIR}/arozos/${sub}" ]]; then
-      mkdir -p "${STAGING}/arozos/${sub}"
-      rsync -a "${ROOT_DIR}/arozos/${sub}/" "${STAGING}/arozos/${sub}/"
-    fi
-  done
+  # The app icons and the file type icons are not staged: the theme script copies them from the
+  # repository (arozos/icons, arozos/desktop-icons), also on a box with the design pack.
   # init-black.jpg ships in fleet web-overlays when absent from the design pack.
   if [[ ! -f "${STAGING}/arozos/web-overlays/init-black.jpg" \
     && -f "${ROOT_DIR}/arozos/web-overlays/init-black.jpg" ]]; then

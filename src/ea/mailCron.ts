@@ -1,3 +1,5 @@
+import { projectsStatePath } from "../ownerTasks/paths.js";
+import { resolveMergedProjectSlugSync } from "../ownerTasks/projectsStore.js";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -27,8 +29,10 @@ import {
   mailTrackTaskIdempotencyKey,
 } from "./mailDedup.js";
 import type { MailAgentAuthorization } from "./agentAuthorization.js";
-import { OUTSIDER_NEEDS_OWNER_OK, resolveOwnerEmails } from "./agentAuthorization.js";
-import { ownerOkQuestionSent, readOutsiderSendRecord } from "./outsiderSendRecord.js";
+import { OUTSIDER_NEEDS_OWNER_OK, readMailMirrorFrontmatter, resolveOwnerEmails } from "./agentAuthorization.js";
+import { ownerOkQuestionSent, ownerTaskForThread, readOutsiderSendRecord } from "./outsiderSendRecord.js";
+import { readLatestMessageBody } from "../connectors/mirrorBodyPreview.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import { resolveJoshuAgentEmails } from "./ingestFilters.js";
 import { mailIngressOpenGoalLines } from "../realtimeGoals/doneElsewhere.js";
 import { RealtimeGoalStore } from "../realtimeGoals/store.js";
@@ -61,7 +65,8 @@ export type MailTrackTaskSummary = {
 
 const OPEN_TRACK_STATUSES = ["ready", "running", "blocked", "todo"] as const;
 
-async function ensureProjectBoard(
+/** Make the project board and the project folder when they are missing; returns the board slug. */
+export async function ensureProjectBoard(
   filesRoot: string,
   folderSlug: string,
   name?: string,
@@ -108,6 +113,7 @@ export async function buildMailIngressTaskBody(
     from: input.from,
     to: input.to,
     cc: input.cc,
+    bcc: input.bcc,
     projectRoot,
     agentEmails: gateAgentEmails,
     ownerEmails: resolveOwnerEmails(projectRoot, input.accountEmail),
@@ -177,6 +183,7 @@ export async function buildMailIngressTaskBody(
     from: input.from,
     to: input.to,
     cc: input.cc,
+    bcc: input.bcc,
     ownerEmails: resolveOwnerEmails(projectRoot, input.accountEmail),
     disposition: "track",
     category: input.classification.category,
@@ -184,8 +191,10 @@ export async function buildMailIngressTaskBody(
     projectRoot,
     agentEmails: gateAgentEmails,
   });
+  // With switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new owner-reply task (change
+  // owner-email-companion-turn): an email of the owner to the companion alone is a companion turn.
   const ownerReplyEligible =
-    ownerReplyGate.eligible && !hasMeetingNegotiation && !hasOwnerDeliverable;
+    !isOwnerProjectsEnabled() && ownerReplyGate.eligible && !hasMeetingNegotiation && !hasOwnerDeliverable;
   const schedulingEligible =
     schedulingHint && !ownerReplyEligible && !hasOwnerDeliverable;
   const schedulingHandoffOnly = hasMeetingNegotiation && schedulingHint;
@@ -194,13 +203,19 @@ export async function buildMailIngressTaskBody(
     auth.reason === OUTSIDER_NEEDS_OWNER_OK &&
     input.classification.category === "scheduling" &&
     !ownerOkQuestionSent(outsiderSends, threadId);
+  // The owner asked by email, but the card allows only filing: the worker tells the owner
+  // when the email asked for something (spec mail-agent-authorization, file-only notice).
+  const ownerAuthored = Boolean(fromEmail && ownerEmails.has(fromEmail.toLowerCase()));
   const allowedActions = schedulingEligible
     ? "file,schedule"
     : ownerReplyEligible
       ? "file,reply"
       : ownerOkNeeded
         ? "file,ask_owner"
-        : "file";
+        : ownerAuthored && auth.agent_authorized
+          ? "file,tell_owner"
+          : "file";
+  const fileOnlyNotice = allowedActions === "file,tell_owner";
   const lines = [
     "kind: mail_ingress",
     `board: ${EA_MAIL_INGRESS_BOARD}`,
@@ -246,7 +261,12 @@ export async function buildMailIngressTaskBody(
       : []),
     ...(ownerOkNeeded
       ? [
-          "After filing: send ONE owner-OK question with nylas_send_message — reply on this thread (replyToMessageId, exact parent subject, sourcePath) to the owner only. Say who wrote, what they asked, and that you offer no times until the owner replies on this thread.",
+          "After filing: send ONE owner-OK question with nylas_send_message — reply on this thread (replyToMessageId, exact parent subject, sourcePath, ownerOkQuestion: true) to the owner only. Say who wrote, what they asked, and that you offer no times until the owner replies on this thread. If Joshu answers owner_ok_not_needed, the thread was answered or the owner was asked since this card was written: send nothing more, note the reason in the journal, and file only.",
+        ]
+      : []),
+    ...(fileOnlyNotice
+      ? [
+          "The owner wrote this email, and this card allows only filing. After filing: if the email asks you to do something (schedule, reply, send, book), do not do it and do not write to anybody else. Send ONE file-only notice with nylas_send_message: a reply on this thread (replyToMessageId, exact parent subject, sourcePath) to the owner only, no CC. Say what you filed, that you did not act on it from this email, and how the owner can get it done: write to you alone, forward the email to you, or text or chat you. If Joshu refuses a step the owner asked for (for example 403 scheduling_not_eligible), do not retry it; send the file-only notice. If the email asks for nothing (an update, a done, an FYI), send nothing.",
         ]
       : []),
     ...(auth.owner_on_thread === false
@@ -310,6 +330,37 @@ export function buildMailTrackTaskBody(opts: {
   ].join("\n");
 }
 
+/**
+ * The reply of an outsider to an email of an owner task goes to that task (change
+ * owner-email-companion-turn, design decision 5). Returns the id of the task, or null when no open
+ * task of the owner wrote on this thread.
+ */
+export async function handOutsiderReplyToOwnerTask(
+  input: AfterMirrorThreadInput,
+  projectRoot: string,
+  service?: Pick<import("../ownerTasks/service.js").OwnerTasksService, "outsiderReply">,
+): Promise<string | null> {
+  if (!isOwnerProjectsEnabled()) return null;
+  try {
+    const fm = await readMailMirrorFrontmatter(input.filesRoot, input.sourcePath);
+    const messageIds = (fm?.thread_messages ?? []).map((m) => m.id).filter(Boolean) as string[];
+    const taskId = ownerTaskForThread(readOutsiderSendRecord(input.filesRoot), { threadId: input.threadId, messageIds });
+    if (!taskId) return null;
+    const text = await readLatestMessageBody(input.filesRoot, input.sourcePath, { maxChars: 8000 });
+    const tasks = service ?? (await import("../ownerTasks/index.js")).ownerTasksService(projectRoot);
+    const out = await tasks.outsiderReply(taskId, input.from ?? "", text);
+    if (!out.ok) {
+      console.info(`[ea-mail] outsider reply thread=${input.threadId} not handed to task ${taskId}: ${out.error}`);
+      return null;
+    }
+    console.info(`[ea-mail] outsider reply thread=${input.threadId} handed to task ${taskId}${out.value.unblocked ? " (unblocked)" : ""}`);
+    return taskId;
+  } catch (error) {
+    console.warn(`[ea-mail] outsider reply handoff thread=${input.threadId}: ${(error as Error).message}`);
+    return null;
+  }
+}
+
 /** Create one Kanban ingress task per trackable email on ea-mail-ingress. */
 export async function queueMailIngressTask(
   input: AfterMirrorThreadInput & {
@@ -330,9 +381,24 @@ export async function queueMailIngressTask(
   }
 
   const { filesRoot, projectRoot = process.cwd() } = input;
+  // A thread of a merged project goes to the project that it was merged into (change owner-projects).
+  const liveSlug = resolveMergedProjectSlugSync(projectsStatePath(projectRoot), normalizeProjectSlug(input.classification.project_slug));
+  if (liveSlug !== normalizeProjectSlug(input.classification.project_slug)) {
+    input = { ...input, classification: { ...input.classification, project_slug: liveSlug } };
+  }
   const profile = readAgentProfile(projectRoot);
   const assistantEmail = readAgentGrant(projectRoot)?.email;
-  const body = await buildMailIngressTaskBody(input, profile, assistantEmail);
+  const handedTo = await handOutsiderReplyToOwnerTask(input, projectRoot);
+  const body = [
+    await buildMailIngressTaskBody(input, profile, assistantEmail),
+    ...(handedTo
+      ? [
+          "",
+          `handed_to_task: ${handedTo}`,
+          `Note: handed to task ${handedTo}. The work on that task wrote to the sender and continues with this reply. File the email; do not answer the sender and do not tell the owner about it.`,
+        ]
+      : []),
+  ].join("\n");
   const canonicalId = mailIngressCanonicalId({
     rfcMessageId: input.rfcMessageId,
     messageId,

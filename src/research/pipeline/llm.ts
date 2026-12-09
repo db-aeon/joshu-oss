@@ -4,7 +4,7 @@
  */
 
 import { resolveBoxSecret } from "../../boxSecrets/resolve.js";
-import { JOSHU_OPENROUTER_DEFAULT_MODEL, withOpenRouterDataPolicy } from "../../joshuOpenRouterDefaults.js";
+import { JOSHU_OPENROUTER_DEFAULT_MODEL, withOpenRouterDataPolicy, joshuOpenRouterHeaders } from "../../joshuOpenRouterDefaults.js";
 import { ResearchStepError, type ResearchStep } from "../errors.js";
 
 export type JsonCallOpts = {
@@ -50,8 +50,7 @@ export async function callJson<T = unknown>(opts: JsonCallOpts): Promise<{ value
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
-          "HTTP-Referer": "https://joshu.local",
-          "X-Title": `Joshu research report (${opts.step})`,
+          ...joshuOpenRouterHeaders(`research report (${opts.step})`),
         },
         body: JSON.stringify(
           withOpenRouterDataPolicy({

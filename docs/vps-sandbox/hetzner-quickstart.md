@@ -1,255 +1,289 @@
 # Ubuntu VPS quickstart (Hetzner / DigitalOcean)
 
-Docker Compose is deprecated. The supported way to run a box is single-container mode, as [`self-host.md`](../self-host.md) tells, and a later release removes Docker Compose. A box on a Compose host keeps working until then. This quickstart sets up a Compose host.
+This quickstart runs a Joshu box on an Ubuntu server that you rent from Hetzner or DigitalOcean. The box runs as one container from the release image, in single-container mode, as [`self-host.md`](../self-host.md) tells. The Docker Compose runtime is deprecated, so this guide does not use it. Caddy runs on the server, gets the HTTPS certificate for your hostname, and sends the traffic to the box.
 
-Step-by-step: create an Ubuntu VPS, download Joshu from GitHub, set your hostname, run the installer, open the desktop. **API keys** (OpenRouter) are added in the **Welcome** app after first login — not on the command line.
+You don't download the source code. The release image holds all the code of the box and the template of the instance config, so you need only Docker and the image.
 
-No proprietary control plane — this is **standalone self-host** only. Control-plane managed boxes skip Welcome's Connect AI step (keys are provisioned automatically).
+The box has no control plane, so this is a standalone self-host. You add the API keys (OpenRouter, and Gemini for voice) in the **Welcome** app after your first sign-in, not on the command line.
 
-**You need before you start:**
+You need before you start:
 
-- A [Hetzner Cloud](https://console.hetzner.cloud/) or [DigitalOcean](https://cloud.digitalocean.com/) account
-- A domain you control (for HTTPS), e.g. `mybox.example.com`
+- A [Hetzner Cloud](https://console.hetzner.cloud/) or [DigitalOcean](https://cloud.digitalocean.com/) account.
+- A domain that you control, for the HTTPS hostname of the box, e.g. `mybox.example.com`.
 
-**Example values used below** (replace with yours):
+The steps use these example values. Replace them with yours.
 
 | What | Example |
 | --- | --- |
 | VPS public IP | `203.0.113.50` |
 | Hostname | `mybox.example.com` |
-| Release image | `ghcr.io/db-aeon/joshu-oss:0.1.59` (see [`deploy/RELEASE.json`](../../deploy/RELEASE.json)) |
+| Release image | `ghcr.io/db-aeon/joshu-oss:0.1.68`, or a newer version (see [`deploy/RELEASE.json`](../../deploy/RELEASE.json)) |
+
+Version 0.1.68 is the first public image that starts in single-container mode.
 
 ---
 
-## Step 1 — Create the Ubuntu server (8 GB RAM)
+## Step 1. Create the Ubuntu server (8 GB RAM)
 
-Pick one provider. The rest of this guide is the same.
+Pick one provider. The rest of this guide is the same for both.
 
 ### Hetzner
 
-1. Open [Hetzner Cloud Console](https://console.hetzner.cloud/) → your project → **Add server**.
-2. **Image:** Ubuntu **24.04**
-3. **Type:** **CPX31** (8 GB RAM) or larger
-4. **Location:** pick a region close to you (`ash` US, `nbg1` / `fsn1` EU)
-5. **SSH key:** add your public key (so you can `ssh root@…`)
-6. **Firewall (recommended):** allow inbound **22**, **80**, **443**
-7. Click **Create & buy now**
-8. Copy the server **IPv4** address from the dashboard.
+1. Open [Hetzner Cloud Console](https://console.hetzner.cloud/), go to your project, and click **Add server**.
+2. **Image:** Ubuntu 24.04.
+3. **Type:** CPX31 (8 GB RAM) or larger.
+4. **Location:** pick a region close to you (`ash` in the US, `nbg1` or `fsn1` in the EU).
+5. **SSH key:** add your public key, so that you can sign in with `ssh root@…`.
+6. **Firewall (recommended):** allow inbound TCP 22, 80, and 443.
+7. Click **Create & buy now**.
+8. Copy the **IPv4** address of the server from the dashboard.
 
 ### DigitalOcean
 
-1. Open [DigitalOcean](https://cloud.digitalocean.com/) → **Create** → **Droplets**.
-2. **Image:** Ubuntu **24.04 LTS**
-3. **Size:** 4 vCPU / **8 GB RAM** (`s-4vcpu-8gb`) or larger — same class as Hetzner CPX31. 2 GB droplets OOM under Postgres + Hermes + local Chromium.
-4. **Region:** close to you (`nyc3`, `sfo3`, `ams3`, …)
-5. **Authentication:** SSH key (you will `ssh root@…`)
-6. **Firewall (recommended):** **Networking → Firewalls** — inbound TCP **22**, **80**, **443**; outbound **all**. With no firewall, DO allows all inbound, which also works.
-7. Create the droplet and copy the public **IPv4**.
+1. Open [DigitalOcean](https://cloud.digitalocean.com/), click **Create**, and then **Droplets**.
+2. **Image:** Ubuntu 24.04 LTS.
+3. **Size:** 4 vCPU and 8 GB RAM (`s-4vcpu-8gb`) or larger, the same class as Hetzner CPX31. A server with 2 GB runs out of memory with Postgres, Hermes, and the local Chromium.
+4. **Region:** close to you (`nyc3`, `sfo3`, `ams3`, and so on).
+5. **Authentication:** SSH key.
+6. **Firewall (recommended):** in **Networking**, **Firewalls**, allow inbound TCP 22, 80, and 443, and all outbound traffic. With no firewall, DigitalOcean allows all inbound traffic, which also works.
+7. Create the server and copy its public **IPv4** address.
 
-If your SSH agent has several keys, pin the one you uploaded: `ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes root@…`.
-
-DigitalOcean Ubuntu often runs `unattended-upgrades` for a minute after first boot. If bootstrap fails with `Could not get lock /var/lib/dpkg/lock-frontend`, wait and re-run Step 6 (the installer now retries apt).
+If your SSH agent has several keys, pin the one that you uploaded: `ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes root@…`.
 
 ---
 
-## Step 2 — Point DNS at the server
+## Step 2. Point DNS at the server
 
-The desktop and Joshu API use your main hostname. **Hermes Admin** (cron, skills, Kanban) uses a separate subdomain on the same VPS IP.
+Make one DNS record for the hostname of the box:
 
-| Type | Name / host | Points to | Serves |
+| Type | Name | Points to | Serves |
 | --- | --- | --- | --- |
-| A | `mybox` | `203.0.113.50` | `https://mybox.example.com/` (ArozOS desktop) |
-| A | `hermes-admin.mybox` | `203.0.113.50` | `https://hermes-admin.mybox.example.com/` (Hermes Admin) |
+| A | `mybox` | `203.0.113.50` | `https://mybox.example.com/` (the desktop and the Joshu API) |
 
-If `CUSTOMER_DOMAIN` is itself a subdomain (e.g. `community.project-aeon.com`), the Hermes record is **`hermes-admin.community`** → same IP (full name `hermes-admin.community.project-aeon.com`).
+If your DNS is at Cloudflare, make the record **DNS only** (grey cloud), not proxied, so that Caddy can get a certificate from Let's Encrypt in step 7.
 
-Wait until both resolve:
+Wait until the name resolves to the IPv4 address of the server:
 
 ```bash
 dig +short mybox.example.com A
-dig +short hermes-admin.mybox.example.com A
 ```
-
-Both should return your VPS IPv4 before bootstrap finishes TLS.
 
 ---
 
-## Step 3 — Log in to the VPS
+## Step 3. Sign in to the server
 
 ```bash
 ssh root@203.0.113.50
 ```
 
-All remaining steps run on the server as `root`.
+All the other steps run on the server as `root`.
 
 ---
 
-## Step 4 — Install `git` and clone Joshu
+## Step 4. Install Docker and Caddy
 
-Ubuntu images often already have `git`. The extra `apt-get` is harmless.
+These are the Docker install commands of `deploy/scripts/bootstrap-vps.sh`. Caddy comes from the Ubuntu package archive.
 
 ```bash
-apt-get update && apt-get install -y git
-
-git clone --depth 1 --branch main \
-  https://github.com/db-aeon/joshu-oss.git \
-  /opt/joshu
+apt-get update
+apt-get install -y ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io caddy
 ```
 
-If `apt-get` says the dpkg lock is held, wait ~30s and retry (DigitalOcean first boot).
+DigitalOcean Ubuntu often runs `unattended-upgrades` for a minute after the first boot. If `apt-get` fails with `Could not get lock /var/lib/dpkg/lock-frontend`, wait about 30 seconds and run the same command again.
 
 ---
 
-## Step 5 — Set your hostname (minimal `instance.env`)
+## Step 5. Write the instance config
 
-Bootstrap needs your public hostname and image pin. Internal secrets (Hermes gateway keys, admin password) are **generated automatically**.
+The box keeps all owner data, the instance config, and the service logs in one folder on the disk of the server, the data root. This guide uses `/srv/joshu`, which the container sees as `/data`. The template of the instance config is in the release image, so you read it from there:
 
 ```bash
-mkdir -p /etc/joshu/secrets
-chmod 700 /etc/joshu /etc/joshu/secrets
-cp /opt/joshu/deploy/.env.vps.example /etc/joshu/instance.env
-chmod 600 /etc/joshu/instance.env
-nano /etc/joshu/instance.env
+docker pull ghcr.io/db-aeon/joshu-oss:0.1.68
+mkdir -p /srv/joshu/secrets
+chmod 700 /srv/joshu/secrets
+docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  /opt/joshu/.image/host/deploy/.env.vps.example > /srv/joshu/secrets/instance.env
+chmod 600 /srv/joshu/secrets/instance.env
+nano /srv/joshu/secrets/instance.env
 ```
 
-Set **these** fields (search with **Ctrl+W** in `nano`). Copy the version pins from [`deploy/RELEASE.json`](../../deploy/RELEASE.json) — do not leave the example file's older tags.
+Set these fields. In `nano`, search with **Ctrl+W**.
 
 ```dotenv
 CUSTOMER_DOMAIN=mybox.example.com
-VPS_IPV4=203.0.113.50
-ACME_EMAIL=you@example.com
-# Same username you will type on the first-visit "Create account" page:
+# The same username that you type on the first "Create account" page (step 8):
 JOSHU_AROZ_USER=yourname
 
-JOSHU_RELEASE_VERSION=0.1.59
-JOSHU_IMAGE_REF=ghcr.io/db-aeon/joshu-oss:0.1.59
-JOSHU_VOICE_IMAGE_REF=ghcr.io/db-aeon/joshu-oss-voice-realtime:0.1.59
+# The version and the image that you run:
+JOSHU_RELEASE_VERSION=0.1.68
+JOSHU_IMAGE_REF=ghcr.io/db-aeon/joshu-oss:0.1.68
+
+# Joshu serves Hermes Admin under the hostname of the box (see "Hermes Admin" below):
+JOSHU_HERMES_DASHBOARD_DIRECT=false
 ```
 
-Save: **Ctrl+O** Enter, **Ctrl+X**.
+Save with **Ctrl+O** and Enter, and close with **Ctrl+X**.
 
-You do **not** need to set `OPENROUTER_API_KEY`, `HERMES_API_KEY`, or `API_SERVER_KEY` here — bootstrap generates gateway secrets; Welcome collects OpenRouter after login. `JOSHU_AROZ_USER` must match the ArozOS username you create in Step 7 (VPS file-brain paths require it).
+Set the release version and the image to the image that you run, because the template can name an older version. The health check compares the release version with the version of the code in the image, and it reports `"healthy": false` when they differ. `JOSHU_AROZ_USER` must match the desktop username that you create in step 8, because the paths of the file brain use it. Quote each value that has a space in it.
+
+Then fill in the internal secrets with the script of the image that the Compose installer also runs:
+
+```bash
+docker run --rm -v /srv/joshu/secrets:/etc/joshu --entrypoint bash \
+  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  /opt/joshu/.image/host/deploy/scripts/ensure-instance-env-secrets.sh /etc/joshu/instance.env
+```
+
+The script writes the gateway keys `HERMES_API_KEY` and `API_SERVER_KEY` and the Hermes Admin password `JOSHU_HERMES_DASHBOARD_PASSWORD` when they are empty, and it keeps each value that is already set. Because the template names a voice image (`JOSHU_VOICE_IMAGE_REF`), the script also turns on voice with Gemini Live. You don't set `OPENROUTER_API_KEY` here, because Welcome asks for it after the first sign-in.
 
 ---
 
-## Step 6 — Run bootstrap
+## Step 6. Start the box
 
 ```bash
-cd /opt/joshu
-ENV_FILE=/etc/joshu/instance.env bash deploy/scripts/bootstrap-vps.sh
+docker run -d --name joshu --restart unless-stopped \
+  -v /srv/joshu:/data \
+  -e JOSHU_DATA_ROOT=/data \
+  -p 127.0.0.1:8080:8080 \
+  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  bash /opt/joshu/.image/scripts/vps-start.sh
 ```
 
-Bootstrap will:
-
-1. Install Docker
-2. Generate `HERMES_API_KEY`, `API_SERVER_KEY`, and `JOSHU_HERMES_DASHBOARD_PASSWORD` if missing
-3. Pull the Joshu image and start the stack
-
-First run takes **10–20 minutes**. If it fails immediately on `Could not get lock /var/lib/dpkg/lock-frontend`, wait for unattended-upgrades and run the same command again.
-
-Optional — view Hermes admin password (auto-generated):
+The box serves plain HTTP on port 8080, and the command publishes the port only on `127.0.0.1`, so only Caddy on the same server reaches it. On the first start, the start script copies what the image has at each data path to a folder under `/srv/joshu`, and that takes some minutes. Then the box answers:
 
 ```bash
-grep JOSHU_HERMES_DASHBOARD_PASSWORD /etc/joshu/instance.env
+curl -sS http://127.0.0.1:8080/joshu/api/instance/health
 ```
+
+The service logs are in `/srv/joshu/logs/`, one file for each service, and `docker logs joshu` shows the same lines.
 
 ---
 
-## Step 7 — Open the desktop
+## Step 7. Turn on HTTPS with Caddy
 
-In a browser: `https://mybox.example.com/`
+Replace the default Caddyfile with one site for the hostname of the box, and reload Caddy:
 
-**First visit** (no users yet): ArozOS redirects to **Create account** (`/user.html`). Use the **same username** as `JOSHU_AROZ_USER`, pick the `administrator` group, then sign in. **Welcome** opens and asks for your **OpenRouter** API key (Connect AI step). Paste a key from [openrouter.ai/keys](https://openrouter.ai/keys) to enable jChat. On the same step you can optionally add a [Gemini API key](https://aistudio.google.com/apikey) for the microphone in jChat (voice uses Gemini Live, not OpenAI).
+```bash
+cat > /etc/caddy/Caddyfile <<'EOF'
+mybox.example.com {
+  reverse_proxy 127.0.0.1:8080
+}
+EOF
+systemctl reload caddy
+```
 
-You can skip Connect AI and add keys later by reopening **Welcome** from the desktop (Review step shows Gemini if you skipped voice).
+Caddy gets a certificate from Let's Encrypt over ports 80 and 443, so the DNS record of step 2 must point at the server first. Caddy also passes the WebSocket connections that voice uses, with no extra setting.
 
-Health check (laptop):
+You can use a Cloudflare Tunnel instead of Caddy, with no open port 80 or 443. [`self-host.md`](../self-host.md), step 1, tells how.
+
+---
+
+## Step 8. Open the desktop
+
+In a browser, open `https://mybox.example.com/`.
+
+On the first visit there are no users yet, so ArozOS opens **Create account** (`/user.html`). Use the same username as `JOSHU_AROZ_USER`, pick the `administrator` group, and then sign in. The box refuses any other username for the first account, and it ignores capital letters. If the page says that the desktop is still starting, wait one minute and click **Create account** again.
+
+**Welcome** opens and asks for your OpenRouter API key in step **Connect AI**. Paste a key from [openrouter.ai/keys](https://openrouter.ai/keys) to turn on jChat. On the same step you can add a [Gemini API key](https://aistudio.google.com/apikey) for the microphone in jChat, because voice uses Gemini Live. You can skip Connect AI and add the keys later. Open **Welcome** again from the desktop, and the **Review** step shows Gemini if you skipped voice.
+
+To check the health from your laptop:
 
 ```bash
 curl -sS https://mybox.example.com/joshu/api/instance/health
 ```
 
-Before Connect AI, overall `"healthy": false` is normal (`hermes` and `gbrain` wait on keys; `hindsight` also waits on keys, but it is not part of `healthy`). `curl -fsS` (fail on HTTP 503) is the wrong check at this stage. Expect `components.joshu.ok` and `components.arozos.ok` to be `true`. After OpenRouter + Gemini in Welcome, re-check until `"healthy": true`.
+Before Connect AI, `"healthy": false` is normal, because `hermes` and `gbrain` wait for the keys. `hindsight` also waits for the keys, but it is not part of `healthy`. For the same reason `curl -fsS`, which fails on HTTP 503, is the wrong check at this stage. Expect `components.joshu.ok` and `components.arozos.ok` to be `true`. After you add the OpenRouter and Gemini keys in Welcome, check again until you see `"healthy": true`.
 
 ---
 
-## Hermes Admin (desktop shortcut)
+## Hermes Admin
 
-On a VPS, Hermes Admin is **not** at `/joshu/hermes-admin/` (that path is for **local dev** only). Bootstrap enables **direct mode** by default: Caddy serves the dashboard on its own hostname at site root.
+Hermes Admin is the dashboard of Hermes, with the cron jobs, the skills, and the Kanban boards. In single-container mode the box does not serve Hermes Admin on a hostname of its own (`hermes-admin.mybox.example.com`). With `JOSHU_HERMES_DASHBOARD_DIRECT=false` from step 5, Joshu serves it under the hostname of the box.
 
 | | |
 | --- | --- |
-| **URL** | `https://hermes-admin.mybox.example.com/` |
-| **Open from** | Desktop **Hermes Admin** shortcut (url shortcut → full HTTPS URL) |
-| **Login** | User `admin` (or `JOSHU_HERMES_DASHBOARD_USER`) + password from `instance.env` |
-| **Requires** | DNS **A** record from [Step 2](#step-2--point-dns-at-the-server) |
+| **URL** | `https://mybox.example.com/joshu/hermes-admin/` |
+| **Open from** | The **Hermes Admin** shortcut on the desktop |
+| **Sign-in** | User `admin` (or `JOSHU_HERMES_DASHBOARD_USER`) and the password from the instance config |
 
-View the auto-generated dashboard password:
+To see the password that the script of step 5 made:
 
 ```bash
-grep JOSHU_HERMES_DASHBOARD_PASSWORD /etc/joshu/instance.env
+grep JOSHU_HERMES_DASHBOARD_PASSWORD /srv/joshu/secrets/instance.env
 ```
 
-Confirm the stack sees the dashboard:
+The box starts no Hermes Admin when `JOSHU_HERMES_DASHBOARD_PASSWORD` is empty. This password is not your desktop password.
+
+To check that the box serves the dashboard:
 
 ```bash
 curl -fsS https://mybox.example.com/joshu/api/hermes-dashboard/status
-# expect: "directExposure":true, "publicUrl":"https://hermes-admin.mybox.example.com"
+# expect: "directExposure":false, "publicUrl":"https://mybox.example.com/joshu/hermes-admin"
 ```
 
-**Wrong URL symptom:** `Cannot GET /joshu/hermes-admin/` — you opened the local-dev path on a VPS. Use the `hermes-admin.*` subdomain instead.
+---
 
-**Alternative (no extra DNS):** set `JOSHU_HERMES_DASHBOARD_DIRECT=false` in `/etc/joshu/instance.env`, re-render Caddy (`bash deploy/scripts/render-caddyfile.sh /etc/joshu/instance.env`), and restart the stack. Joshu then proxies `https://mybox.example.com/joshu/hermes-admin/`. Direct subdomain mode is recommended for production parity.
+## Optional: voice in jChat
 
-`JOSHU_HERMES_DASHBOARD_PASSWORD` is **not** your ArozOS desktop login — only Hermes Admin / gateway dashboard access.
+The script of step 5 turns on voice, so you only need a Gemini API key. Add it in **Welcome**, step **Connect AI**, or on the **Review** step if you skipped it. In single-container mode the voice service runs inside the box container.
+
+If voice is off, set `JOSHU_VOICE_MODE=realtime_s2s`, `JOSHU_WEB_VOICE_ENABLED=true`, and `JOSHU_VOICE_PROVIDER=gemini_live` in `/srv/joshu/secrets/instance.env`, and run `docker restart joshu`.
 
 ---
 
-## Optional — voice in jChat
+## Optional: Twilio phone number
 
-Voice is **on by default** for OSS self-host when `JOSHU_VOICE_IMAGE_REF` is set in `deploy/.env.vps.example` (bootstrap enables `voice-rt` automatically). You only need a **Gemini API key** — add it in **Welcome → Connect AI** (optional field) or on the **Review** step if you skipped it earlier. No manual `instance.env` edits required.
-
-If you disabled voice or run an older box, see [`deploy/README.md`](../../deploy/README.md) for compose profile `voice-rt`.
+Voice in the browser does not need Twilio. To answer a real phone number on this box, buy a Twilio number and set up the webhooks and secrets yourself, as [`twilio-self-host.md`](twilio-self-host.md) tells.
 
 ---
 
-## Optional — Twilio phone number (PSTN)
+## Update the box
 
-Browser voice does **not** need Twilio. To answer a real phone number on this box, buy a Twilio number and wire webhooks + secrets yourself — step-by-step: [`twilio-self-host.md`](twilio-self-host.md).
+To update the box, start a new container from the newer image with the same data root, as [`self-host.md`](../self-host.md), section "Update the box", tells:
+
+1. Pull the new image: `docker pull ghcr.io/db-aeon/joshu-oss:<version>`.
+2. Set `JOSHU_RELEASE_VERSION` and `JOSHU_IMAGE_REF` in `/srv/joshu/secrets/instance.env` to the new version.
+3. Remove the old container with `docker rm -f joshu`, and run the command of step 6 with the new version.
+
+---
+
+## Build the image from source
+
+To run an image that you build yourself, build it as [`deploy/README.md`](../../deploy/README.md), section "Build image", tells. Then use the name of your image in place of `ghcr.io/db-aeon/joshu-oss:0.1.68` in steps 5 and 6, and in `JOSHU_IMAGE_REF`. You need a clone of the repository only on the machine where you build the image.
 
 ---
 
 ## Forgot ArozOS password
 
-On a self-hosted box, Joshu does **not** send email reset links. The **Forgot password?** panel points at SSH recovery. The old ArozOS `/reset.html` flow (temporary password from another admin) is still in the binary but the Joshu overlay no longer uses it.
-
-On a **solo** self-host box you are usually both admin and user. If you are locked out but still have **SSH as root**:
-
-### Option A — SSH reset (recommended when locked out)
+A self-hosted box does not send email reset links. If you are locked out but can still sign in to the server as `root` over SSH, set a new password with the password helper of the image. ArozOS keeps its database open while it runs, so stop the box first. Use the image that the box runs.
 
 ```bash
 ssh root@203.0.113.50
-cd /opt/joshu
 
-# List ArozOS usernames (folder names under the data volume)
-docker volume inspect deploy_joshu_arozos --format '{{ .Mountpoint }}'
-ls "$(docker volume inspect deploy_joshu_arozos --format '{{ .Mountpoint }}')/files/users/"
+# List the desktop usernames
+ls /srv/joshu/arozos/files/users/
 
-# Set a new login password (stops joshu-stack briefly, updates system/ao.db)
-bash scripts/arozos-reset-password.sh YOUR_USERNAME 'your-new-strong-password'
+docker stop joshu
+docker run --rm -v /srv/joshu:/data --entrypoint /opt/joshu-tools/arozos-reset-password \
+  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  -db /data/arozos/system/ao.db -user YOUR_USERNAME -password 'your-new-strong-password'
+docker start joshu
 ```
 
-First run pulls a small `golang:1.23-alpine` image and compiles the helper (~1–2 minutes). Later runs are faster.
+The helper also ends the old desktop sessions. When the box is back, sign in at `https://mybox.example.com/` with the new password.
 
-Log in at `https://mybox.example.com/` with the new password.
+The **Forgot password?** panel on the sign-in page names the script `/opt/joshu/scripts/arozos-reset-password.sh`. That script is for a box on a Docker Compose host, and a server set up with this guide does not have it. Use the commands above instead.
 
-### Option B — Another admin on the same box (upstream ArozOS)
+If another administrator is still signed in to the same box, that person can also reset your password in **System Settings**, under **Users**.
 
-Joshu overlays no longer use `validateResetKey`. If another admin is still signed in, they can reset the user from **System Settings → Users**. Otherwise use Option A (SSH) or, on a fleet box, the emailed link from **Forgot password?**.
-
-### Not the same as Hermes admin
-
-`JOSHU_HERMES_DASHBOARD_PASSWORD` in `/etc/joshu/instance.env` is only for [Hermes Admin](#hermes-admin-desktop-shortcut) — not your ArozOS desktop login.
+The Hermes Admin password `JOSHU_HERMES_DASHBOARD_PASSWORD` is not your desktop password. See [Hermes Admin](#hermes-admin).
 
 ---
 
@@ -257,61 +291,25 @@ Joshu overlays no longer use `validateResetKey`. If another admin is still signe
 
 | Problem | What to check |
 | --- | --- |
-| `Could not get lock /var/lib/dpkg/lock-frontend` | First-boot unattended-upgrades (common on DigitalOcean). Wait and re-run bootstrap. |
-| `docker pull` → `registry: denied` | Image tag not published yet, or GHCR package still private. Confirm tag in [`deploy/RELEASE.json`](../../deploy/RELEASE.json). After a release build, `docker pull` should work without login. If building from source instead: run `bash scripts/ensure-vendor-for-build.sh` first (OSS clone has no `vendor/`). |
-| Joshu API crash: `Cannot find module '.../dist/excalidraw/errors.js'` | **0.1.59** — Vite wiped tsc CWM JS in `dist/excalidraw/`. Rebuilt GHCR tags include the files. If host `dist/` was synced from the old image: `docker pull` the pin, `bash scripts/sync-dist-from-image.sh`, recreate `joshu-stack`. `deploy/hotfixes/cwm-backend-js/` is a git fallback if the image still lacks `errors.js`. |
-| Certificate error in browser | DNS not pointing at VPS yet; records must be **DNS-only** (grey cloud), not proxied, for Caddy HTTP-01 |
-| Health `curl` fails with **503** | Expected until Welcome → Connect AI. Use `curl -sS` and check `components.joshu.ok` / `arozos.ok`. |
-| Chat empty / 401 | Add OpenRouter in **Welcome → Connect AI**, or check gateway keys in `instance.env` |
-| `JOSHU_AROZ_USER is required on VPS` | Set `JOSHU_AROZ_USER` to your ArozOS username and recreate `joshu-stack`. |
-| Desktop icons broken (placeholder images) | `img/joshu/*.png` missing from ArozOS `web/` — re-run theme apply + icon copy (image **0.1.30+** or host `git pull` + restart). See below. |
-| Desktop has icons but no window chrome | `aroz-vanilla-shell.css` not applied — same fix; hard-refresh after restart |
-| Site works then **502** / box “down” for minutes | Usually **not** provider sleep — `joshu-stack` crash loop (failed healthcheck). Check `docker compose logs joshu-stack` and restart count. Common on **0.1.29** without host `git pull`: missing `packages/email-signature/dist` bind mount + broken Camofox `server.js`. Fix below. |
-| Locked out of ArozOS login | No email reset — use SSH script or admin temporary password. See [Forgot ArozOS password](#forgot-arozos-password-self-host). |
-| Hermes Admin **Cannot GET /joshu/hermes-admin/** | VPS uses **direct mode** — open `https://hermes-admin.mybox.example.com/` (not `/joshu/`). Add DNS **A** record ([Step 2](#step-2--point-dns-at-the-server)). See [Hermes Admin](#hermes-admin-desktop-shortcut). |
-| `git clone` fails | Outbound HTTPS from VPS |
+| `Could not get lock /var/lib/dpkg/lock-frontend` | `unattended-upgrades` runs after the first boot, which is common on DigitalOcean. Wait and run the same command again. |
+| `docker pull` fails with `denied` or `manifest unknown` | The image tag is not published. Check the version in [`deploy/RELEASE.json`](../../deploy/RELEASE.json) and on the releases page. The public images need no `docker login`. |
+| Certificate error in the browser | The DNS record does not point at the server yet, or Cloudflare proxies it. Make the record DNS only (grey cloud), and check `journalctl -u caddy`. |
+| **502** from Caddy | The box is not up yet, or it restarts. The first start takes some minutes. Check `docker ps`, `docker logs joshu`, and the files in `/srv/joshu/logs/`. |
+| Health `curl` fails with **503** | This is expected until Welcome, step Connect AI. Use `curl -sS`, and check `components.joshu.ok` and `components.arozos.ok`. |
+| Health shows the `dist` component with status `drift` | `JOSHU_RELEASE_VERSION` names another version than the image. Set it and `JOSHU_IMAGE_REF` to the image that you run, and run `docker restart joshu`. |
+| Chat empty, or HTTP 401 | Add the OpenRouter key in **Welcome**, step **Connect AI**, or check the gateway keys in the instance config. |
+| `JOSHU_AROZ_USER is required on VPS` | Set `JOSHU_AROZ_USER` to your desktop username, and run `docker restart joshu`. |
+| Locked out of the desktop | The box sends no reset email. See [Forgot ArozOS password](#forgot-arozos-password). |
+| Hermes Admin does not open | Set `JOSHU_HERMES_DASHBOARD_DIRECT=false` and a `JOSHU_HERMES_DASHBOARD_PASSWORD`, run `docker restart joshu`, and open `https://mybox.example.com/joshu/hermes-admin/`. See [Hermes Admin](#hermes-admin). |
 
-### Stack crash loop (502 / intermittent outage)
-
-Hetzner VPS instances do **not** sleep like a laptop. Intermittent **502** from Caddy almost always means `joshu-stack` is restarting (`docker inspect deploy-joshu-stack-1 --format '{{.RestartCount}}'`).
-
-After `git pull` on `/opt/joshu` (needs **main** with email-signature mount fix + vanilla theme):
-
-```bash
-cd /opt/joshu
-git pull origin main
-source /etc/joshu/instance.env
-bash scripts/sync-dist-from-image.sh
-cd deploy
-docker compose -f docker-compose.yml --env-file /etc/joshu/instance.env up -d --force-recreate joshu-stack
-```
-
-Wait for health: `curl -fsS http://127.0.0.1:8788/joshu/api/instance/health | head -c 200`
-
-Use **CPX31 / `s-4vcpu-8gb` (8 GB RAM)** or larger — 2 GB hosts OOM under Postgres + Hermes + local Chromium.
-
-### Desktop icons or missing chrome
-
-On older images, vanilla theme did not copy module icons into `web/img/joshu/`. After `git pull` on `/opt/joshu`:
-
-```bash
-cd /opt/joshu/deploy
-docker compose -f docker-compose.yml --env-file /etc/joshu/instance.env exec joshu-stack bash -c '
-  python3 /opt/joshu/scripts/apply_arozos_joshu_theme.py /var/lib/arozos/web/
-  mkdir -p /var/lib/arozos/web/img/joshu
-  cp -a /opt/joshu/arozos/icons/*.png /var/lib/arozos/web/img/joshu/ 2>/dev/null || true
-'
-docker compose -f docker-compose.yml --env-file /etc/joshu/instance.env restart joshu-stack
-```
-
-Hard-refresh the browser (Cmd+Shift+R). Confirm: `curl -fsSI https://YOUR_DOMAIN/img/joshu/chat.png` and `curl -fsSI https://YOUR_DOMAIN/aroz-vanilla-shell.css` return `200`.
+Use a server with 8 GB of RAM or more (CPX31 or `s-4vcpu-8gb`). A server with 2 GB runs out of memory with Postgres, Hermes, and the local Chromium.
 
 ---
 
 ## Next steps
 
-- [welcome-onboarding.md](../welcome-onboarding.md) — Welcome wizard + Connect AI
-- [connectors.md](../connectors.md) — mail and calendar
-- [self-host.md](../self-host.md) · [deploy/README.md](../../deploy/README.md)
+- [welcome-onboarding.md](../welcome-onboarding.md): the Welcome wizard and Connect AI.
+- [connectors.md](../connectors.md): mail and calendar.
+- [self-host.md](../self-host.md) and [deploy/README.md](../../deploy/README.md).
 
-Managed hosting (control plane) — control-plane.md.
+Managed hosting with the control plane: control-plane.md.

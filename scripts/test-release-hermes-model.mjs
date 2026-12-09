@@ -12,6 +12,8 @@
  *   an old control plane model.
  * - patch-instance-env.mjs --unset removes a key and keeps the other lines.
  * - drop-control-plane-models.mjs (single-container mode) removes the same lines from a file.
+ * - The same script cleans the Hermes .env at each start, and instance.env in the hand upgrade
+ *   (change box-update-fixes).
  *
  * Usage: npm run test:release-hermes-model
  */
@@ -39,7 +41,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 1. One model for the release.
 const fallbacks = [
   ["deploy/scripts/vps-start.sh", /JOSHU_HERMES_MODEL:-([^}"]+)\}/g],
-  ["scripts/fix-hermes-gateway-on-vps.sh", /JOSHU_HERMES_MODEL:-([^}"]+)\}/g],
   ["packages/voice-realtime/src/config.ts", /envTrim\("JOSHU_HERMES_MODEL", "([^"]+)"\)/g],
 ];
 for (const [file, pattern] of fallbacks) {
@@ -114,5 +115,42 @@ assert.equal(await readFile(boxEnv, "utf8"), "OPENROUTER_API_KEY=x\nHINDSIGHT_AP
 await writeFile(boxEnv, "JOSHU_HERMES_MODEL=~anthropic/claude-sonnet-latest\nHINDSIGHT_API_LLM_MODEL=gpt-4o-mini\n");
 drop();
 assert.equal(await readFile(boxEnv, "utf8"), "JOSHU_HERMES_MODEL=~anthropic/claude-sonnet-latest\nHINDSIGHT_API_LLM_MODEL=gpt-4o-mini\n");
+
+// 6. The Hermes .env (change box-update-fixes). The start script loads this file into the
+// environment of the box, so an old JOSHU_HERMES_MODEL line in it wins over the release. The
+// drop script removes that line and keeps each other line as it is, with no new quotes.
+const hermesEnv = path.join(dir, "hermes.env");
+const otherLines = "OPENROUTER_API_KEY=sk or-with space\nTELEGRAM_HOME_CHANNEL_NAME=\"Owner's chat\"\n# a comment\nAPI_SERVER_KEY=a$b`c\n";
+await writeFile(hermesEnv, `JOSHU_HERMES_MODEL=deepseek/deepseek-v4-flash\n${otherLines}`);
+const dropHermes = () =>
+  execFileSync("npx", ["tsx", path.join(root, "scripts/drop-control-plane-models.mjs"), "--file", hermesEnv], { env: dropEnv });
+dropHermes();
+assert.equal(await readFile(hermesEnv, "utf8"), otherLines);
+// A deliberate override stays.
+await writeFile(hermesEnv, `JOSHU_HERMES_MODEL=anthropic/claude-sonnet-5.5\n${otherLines}`);
+dropHermes();
+assert.equal(await readFile(hermesEnv, "utf8"), `JOSHU_HERMES_MODEL=anthropic/claude-sonnet-5.5\n${otherLines}`);
+
+// The rule is the rule of instance.env: with the provider "openrouter" in the same file, a
+// control plane Hindsight model goes too. A value in single quotes is read as the value.
+await writeFile(hermesEnv, `JOSHU_HERMES_MODEL='deepseek/deepseek-v4.1-flash'\nHINDSIGHT_API_LLM_PROVIDER=openrouter\nHINDSIGHT_API_LLM_MODEL=google/gemini-3.1-flash-lite\n${otherLines}`);
+dropHermes();
+assert.equal(await readFile(hermesEnv, "utf8"), `HINDSIGHT_API_LLM_PROVIDER=openrouter\n${otherLines}`);
+
+// 7. The start script cleans the Hermes .env before it loads the file, in each mode, and the
+// hand upgrade script cleans instance.env before it recreates the stack.
+const startScript = await readFile(path.join(root, "deploy/scripts/vps-start.sh"), "utf8");
+const dropAt = startScript.indexOf('drop-control-plane-models.mjs" --file "${HERMES_HOME}/.env"');
+const loadAt = startScript.indexOf('load_env_file "${HERMES_HOME}/.env"');
+assert.ok(dropAt > 0 && loadAt > dropAt, "vps-start drops the model line of the Hermes .env before it loads the file");
+const guard = startScript.lastIndexOf("\nif ", dropAt);
+assert.ok(!startScript.slice(guard, dropAt).includes("JOSHU_SINGLE_CONTAINER"), "the Hermes .env cleanup runs in each mode");
+const upgradeScript = await readFile(path.join(root, "scripts/lib/upgrade-box-remote.sh"), "utf8");
+const upgradeDropAt = upgradeScript.indexOf('drop-control-plane-models.mjs --file "${ENV_FILE}"');
+const pinsAt = upgradeScript.indexOf('patch-instance-env.mjs --file "${ENV_FILE}"');
+const recreateAt = upgradeScript.indexOf("up -d --force-recreate caddy joshu-stack");
+// Before the pins: a failure of the cleanup must leave the box as it was, and it only warns.
+assert.ok(upgradeDropAt > 0 && pinsAt > upgradeDropAt && recreateAt > pinsAt, "the upgrade over SSH drops the model lines before it writes the pins and recreates the stack");
+assert.match(upgradeScript.slice(upgradeDropAt, pinsAt), /\|\| log "WARNING: could not drop the model lines/);
 
 console.log("ok release hermes model");

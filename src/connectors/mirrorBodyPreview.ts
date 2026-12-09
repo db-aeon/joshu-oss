@@ -88,3 +88,25 @@ export async function readClassifierBodyPreview(
     return "";
   }
 }
+
+/**
+ * The body of the latest message of a mail mirror for a companion turn (change
+ * owner-email-companion-turn): reply quotes stripped, except for a forward, whose forwarded email is
+ * the request. "" when the mirror cannot be read.
+ */
+export async function readLatestMessageBody(
+  filesRoot: string,
+  sourcePath: string,
+  opts: { keepQuotes?: boolean; maxChars?: number } = {},
+): Promise<string> {
+  const maxChars = opts.maxChars ?? 8000;
+  try {
+    const body = stripMirrorFrontmatter(await readFile(path.join(filesRoot, sourcePath), "utf8"));
+    if (!opts.keepQuotes) return buildClassifierBodyPreview(body, maxChars);
+    const sections = parseGmailThreadMirrorSections(body);
+    const latest = sections.length > 0 ? sections[sections.length - 1]!.body.trim() : body.trim();
+    return latest.slice(0, maxChars);
+  } catch {
+    return "";
+  }
+}

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response, Router } from "express";
 import { loadActionGuardPolicy } from "../actionGuard/policy.js";
-import { createPending, cleanupPending } from "../actionGuard/pending.js";
+import { cancelGuardPrompt, openGuardPrompt } from "../actionGuard/pending.js";
 import type { HermesApiRunner } from "../hermesApi.js";
 import { syncHermesMessagingEnv } from "../hermesApi.js";
 import { buildHermesMessagingDotenvEntries } from "../hermesMessagingEnv.js";
@@ -270,7 +270,7 @@ export function registerSafetySettingsRoutes(
 
   router.post("/api/safety-settings/test-approval", async (_req: Request, res: Response) => {
     const policy = loadActionGuardPolicy(projectRoot);
-    const pending = createPending(
+    const pending = await openGuardPrompt(
       "safety_settings:test",
       { note: "Safety Settings test approval" },
       policy.approvalTimeoutMs,
@@ -278,18 +278,18 @@ export function registerSafetySettingsRoutes(
     );
     try {
       await notifyOwnerForApproval(
-        pending.id,
+        pending,
         "safety_settings:test",
         { note: "Safety Settings test approval" },
         projectRoot,
       );
       res.json({
         ok: true,
-        pendingId: pending.id,
-        message: "Test sent — reply Y or N by SMS to approve or deny.",
+        pendingId: String(pending.id),
+        message: `Test sent — reply YES ${pending.id} or NO ${pending.id} by SMS.`,
       });
     } catch (err) {
-      cleanupPending(pending.id, projectRoot);
+      await cancelGuardPrompt(pending.id, projectRoot);
       res.status(503).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });

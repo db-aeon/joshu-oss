@@ -5,6 +5,9 @@
 
 import http from "node:http";
 import { isReadOnlyGbrainTool } from "./gbrain-mcp-readonly.mjs";
+import { extractMcpToolText } from "./gbrain-mcp-rest.mjs";
+
+export { extractMcpToolText };
 
 /** @typedef {{ resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; kind: string }} InspectPending */
 
@@ -246,24 +249,6 @@ export function createGbrainMcpInspect(childWriter, writeMessage, log) {
   return { handleChildMessage, startHttpServer, callTool, markParentSessionReady };
 }
 
-/**
- * @param {unknown} result
- * @returns {string}
- */
-export function extractMcpToolText(result) {
-  if (!result || typeof result !== "object") return String(result ?? "");
-  const content = /** @type {{ content?: unknown }} */ (result).content;
-  if (!Array.isArray(content)) return JSON.stringify(result);
-  return content
-    .map((item) => {
-      if (!item || typeof item !== "object") return "";
-      const row = /** @type {{ type?: string; text?: string }} */ (item);
-      return row.type === "text" && typeof row.text === "string" ? row.text : JSON.stringify(item);
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-}
 
 /**
  * @param {import('node:http').ServerResponse} res

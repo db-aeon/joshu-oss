@@ -85,6 +85,11 @@ export type ProactiveState = {
    * an older Ref line still finds the board of its task.
    */
   refBoards?: Record<string, string>;
+  /**
+   * Owner-local date YYYY-MM-DD of the last morning cleanup of the task files (change
+   * owner-projects, task 2.6). Runs only while switch JOSHU_OWNER_PROJECTS is on.
+   */
+  taskFileCleanupDate?: string | null;
 };
 
 export type ProactiveCandidate = {
@@ -95,6 +100,8 @@ export type ProactiveCandidate = {
   blockReason: string | null;
   body?: string;
   projectSlug?: string;
+  /** Name of the project of a task (switch JOSHU_OWNER_PROJECTS on). */
+  projectName?: string;
   /** Lower = higher priority. */
   rankScore: number;
   rankSignals: {

@@ -12,6 +12,16 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+
+def _connect_board(board=None):
+    """Open the database of a Kanban board. Hermes v0.23 moved ``connect`` from
+    ``hermes_cli.kanban_db`` to ``hermes_cli.kanban_db_connect`` (change hermes-v0234-upgrade)."""
+    try:
+        from hermes_cli.kanban_db_connect import connect
+    except ImportError:
+        from hermes_cli.kanban_db import connect
+    return connect(board=board)
+
 HERMES_AGENT_ROOT = Path(__file__).resolve().parent.parent
 if str(HERMES_AGENT_ROOT) not in sys.path:
     env_root = os.environ.get("HERMES_AGENT_ROOT", "").strip()
@@ -60,6 +70,10 @@ def _task_summary(task: Any, *, include_body: bool = False) -> Dict[str, Any]:
         "block_kind": getattr(task, "block_kind", None),
         # Skills that Hermes preloads for the worker (hermes --skills).
         "skills": getattr(task, "skills", None),
+        # Tenant "owner" is the owner-task mark (openspec/glossary.md, "Owner projects").
+        "tenant": getattr(task, "tenant", None),
+        "created_by": getattr(task, "created_by", None),
+        "goal_mode": bool(getattr(task, "goal_mode", False)),
     }
     created = getattr(task, "created_at", None)
     if created is not None:
@@ -245,6 +259,20 @@ def _optional_create_kwargs(sig_params: Any, payload: Dict[str, Any]) -> Dict[st
     parents = _parse_parents(payload.get("parents"))
     if "parents" in sig_params and parents:
         out["parents"] = parents
+    tenant = str(payload.get("tenant") or "").strip()
+    if "tenant" in sig_params and tenant:
+        out["tenant"] = tenant
+    created_by = str(payload.get("created_by") or "").strip()
+    if "created_by" in sig_params and created_by:
+        out["created_by"] = created_by
+    if "goal_mode" in sig_params and payload.get("goal_mode"):
+        out["goal_mode"] = True
+        goal_max_turns = payload.get("goal_max_turns")
+        if "goal_max_turns" in sig_params and goal_max_turns is not None:
+            try:
+                out["goal_max_turns"] = int(goal_max_turns)
+            except (TypeError, ValueError):
+                pass
     max_runtime = payload.get("max_runtime_seconds")
     if "max_runtime_seconds" in sig_params and max_runtime is not None:
         try:
@@ -311,7 +339,7 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
         marks = ",".join("?" for _ in statuses)
         found: List[Dict[str, Any]] = []
         for slug in boards:
-            board_conn = kanban_db.connect(board=slug)
+            board_conn = _connect_board(slug)
             rows = board_conn.execute(
                 f"SELECT id FROM tasks WHERE status IN ({marks}) AND instr(body, ?) > 0",
                 (*statuses, text),
@@ -320,6 +348,29 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
                 task = kanban_db.get_task(board_conn, row["id"])
                 if task:
                     found.append({**_task_summary(task, include_body=True), "board": slug})
+        return {"success": True, "tasks": found}
+
+    if action == "list_tenant":
+        # Owner projects: the Kanban tasks of one tenant on the boards whose slug starts with one of
+        # `prefixes`, in one process, so the project block does not start one process per board.
+        tenant = str(payload.get("tenant") or "").strip()
+        if not tenant:
+            return {"success": False, "error": "tenant is required"}
+        prefixes = tuple(str(p).strip() for p in (payload.get("prefixes") or []) if str(p).strip())
+        include_activity = bool(payload.get("include_activity"))
+        limit = int(payload.get("limit") or 200)
+        found: List[Dict[str, Any]] = []
+        for meta in kanban_db.list_boards(include_archived=False):
+            slug = str(meta.get("slug") or "").strip()
+            if not slug or (prefixes and not slug.startswith(prefixes)):
+                continue
+            board_conn = _connect_board(slug)
+            for task in kanban_db.list_tasks(board_conn, tenant=tenant, limit=limit):
+                summary = _task_summary(task)
+                if include_activity:
+                    summary = _enrich_task_summary(board_conn, summary, include_activity=True)
+                summary["board"] = slug
+                found.append(summary)
         return {"success": True, "tasks": found}
 
     if action == "list_blocked":
@@ -334,7 +385,7 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
             slug = str(meta.get("slug") or "").strip()
             if not slug or (exclude_prefix and slug.startswith(exclude_prefix) and slug not in include):
                 continue
-            board_conn = kanban_db.connect(board=slug)
+            board_conn = _connect_board(slug)
             for task in kanban_db.list_tasks(board_conn, status="blocked", limit=limit):
                 cause = _block_cause(kanban_db.list_events(board_conn, task.id))
                 found.append(
@@ -350,7 +401,7 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
                     return {"success": True, "tasks": found, "truncated": True}
         return {"success": True, "tasks": found, "truncated": False}
 
-    conn = kanban_db.connect(board=board)
+    conn = _connect_board(board)
 
     if action == "find_by_idempotency":
         key = str(payload.get("idempotency_key") or "").strip()
@@ -572,17 +623,67 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
         limit = payload.get("limit")
         include_body = bool(payload.get("include_body"))
         include_activity = bool(payload.get("include_activity"))
-        tasks = kanban_db.list_tasks(
-            conn,
-            status=str(status) if status else None,
-            limit=int(limit) if limit is not None else 50,
-        )
+        list_kwargs: Dict[str, Any] = {
+            "status": str(status) if status else None,
+            "limit": int(limit) if limit is not None else 50,
+        }
+        tenant = str(payload.get("tenant") or "").strip()
+        if tenant:
+            list_kwargs["tenant"] = tenant
+        tasks = kanban_db.list_tasks(conn, **list_kwargs)
         summaries = [_task_summary(t, include_body=include_body) for t in tasks]
         if include_activity:
             summaries = [_enrich_task_summary(conn, s, include_activity=True) for s in summaries]
         return {
             "success": True,
             "tasks": summaries,
+        }
+
+    if action == "archive_board":
+        # Owner projects: a merged project archives its board (boards/_archived/<slug>-<ts>/).
+        slug = str(payload.get("slug") or "").strip()
+        if not slug:
+            return {"success": False, "error": "slug is required"}
+        remove_board = getattr(kanban_db, "remove_board", None)
+        if not callable(remove_board):
+            return {"success": False, "error": "this Hermes version cannot archive a board"}
+        try:
+            out = remove_board(slug, archive=True)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        return {"success": True, "slug": slug, "result": {k: str(v) for k, v in dict(out or {}).items()}}
+
+    if action == "notify_subscribe":
+        # Owner projects: a task wakes the companion in the owner inbox chat (delivery mode "wake").
+        task_id = str(payload.get("task_id") or "").strip()
+        platform = str(payload.get("platform") or "").strip()
+        chat_id = str(payload.get("chat_id") or "").strip()
+        if not task_id or not platform or not chat_id:
+            return {"success": False, "error": "task_id, platform, and chat_id are required"}
+        from hermes_cli import kanban_db_notify as kbn
+
+        sub_kwargs: Dict[str, Any] = {"task_id": task_id, "platform": platform, "chat_id": chat_id}
+        for key in ("thread_id", "user_id", "chat_type", "delivery_mode"):
+            value = str(payload.get(key) or "").strip()
+            if value:
+                sub_kwargs[key] = value
+        kbn.add_notify_sub(conn, **sub_kwargs)
+        return {"success": True, "task_id": task_id, "subscription": sub_kwargs}
+
+    if action == "reclaim":
+        # Stop the worker of a running task and put the task back to ready. The next worker run reads
+        # every comment of the task, so a detail of the owner reaches the work.
+        task_id = str(payload.get("task_id") or "").strip()
+        if not task_id:
+            return {"success": False, "error": "task_id is required"}
+        reason = str(payload.get("reason") or "").strip() or None
+        reclaimed = bool(kanban_db.reclaim_task(conn, task_id, reason=reason))
+        task = kanban_db.get_task(conn, task_id)
+        return {
+            "success": True,
+            "task_id": task_id,
+            "reclaimed": reclaimed,
+            "task": _task_summary(task) if task else {"task_id": task_id},
         }
 
     if action == "show":
@@ -860,7 +961,11 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
         complete_fn = getattr(kanban_db, "complete_task", None)
         if callable(complete_fn):
-            ok = complete_fn(conn, task_id)
+            # Joshu closes the task on purpose (an owner or a handoff decision). Hermes v0.23
+            # refuses to close a task whose worker is alive without force (its dispatcher then
+            # ends that worker, spec kanban-worker-stop), and refuses a completion with no
+            # summary, so the audit comment is the summary (change hermes-v0234-upgrade).
+            ok = complete_fn(conn, task_id, summary=str(comment).strip(), force=True)
         else:
             conn.execute("UPDATE tasks SET status = ? WHERE id = ?", ("done", task_id))
             conn.commit()

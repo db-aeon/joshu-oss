@@ -25,6 +25,7 @@ import {
 } from "./agentAuthorization.js";
 import {
   isOwnerAgentInboxSender,
+  isOwnerEmailToCompanionAlone,
   ownerAgentInboxMailClassification,
   ownerMailHasExternalRecipients,
   shouldForceTrackOwnerAgentInbox,
@@ -32,6 +33,8 @@ import {
 import type { AfterMirrorThreadInput, InboundMailClassification } from "./triageTypes.js";
 import { ownerOkQuestionSent, readOutsiderSendRecord } from "./outsiderSendRecord.js";
 import { parseEmailAddress } from "./schedulingTypes.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
+import type { OwnerEmailMirrorRef } from "../ownerChannel/outbox/emailPlatform.js";
 export type { AfterMirrorThreadInput, TriageProvider } from "./triageTypes.js";
 export {
   archiveTriageStub,
@@ -254,6 +257,28 @@ export async function createTriageStubAfterMirror(input: AfterMirrorThreadInput)
 
   const latestMessageId = messageId?.trim() || `${threadId}-${receivedAt ?? "unknown"}`;
 
+  // A bounce of an email that the owner outbox sent to the owner (change owner-direct-channels,
+  // design decision 6): the item goes out on the next channel, and the notice makes no task.
+  if (projectRoot && isOwnerProjectsEnabled() && sourcePath) {
+    const { isDeliveryStatusNotice } = await import("../ownerChannel/outbox/emailBounce.js");
+    if (isDeliveryStatusNotice({ from, subject })) {
+      const { handleOwnerEmailBounce } = await import("../ownerChannel/outbox/index.js");
+      const body = await readBodyPreviewForClassify(filesRoot, sourcePath);
+      const itemId = await handleOwnerEmailBounce(projectRoot, {
+        body,
+        receivedAt: Date.parse(receivedAt ?? "") || Date.now(),
+        ownerEmails: resolveOwnerEmails(projectRoot, input.accountEmail),
+      }).catch((error: Error) => {
+        console.warn(`[triage] bounce check failed for ${provider}/${threadId}: ${error.message}`);
+        return null;
+      });
+      if (itemId) {
+        console.info(`[triage] email to the owner bounced: outbox item=${itemId} goes to the next channel (${provider}/${threadId})`);
+        return;
+      }
+    }
+  }
+
   const runClassifier =
     classify &&
     !process.env.JOSHU_EA_CLASSIFIER_DISABLED?.trim() &&
@@ -290,6 +315,27 @@ export async function createTriageStubAfterMirror(input: AfterMirrorThreadInput)
     const agentEmails = projectRoot ? resolveJoshuAgentEmails(projectRoot) : new Set<string>();
     const recipients = { to: input.to, cc: input.cc, bcc: input.bcc };
     const fromAddr = parseEmailAddress(from);
+    if (
+      projectRoot &&
+      isOwnerProjectsEnabled() &&
+      isOwnerEmailToCompanionAlone({ from, ...recipients, ownerEmails, agentEmails })
+    ) {
+      // An email of the owner to the companion alone is one companion turn on the gateway (change
+      // owner-email-companion-turn): no classifier, no triage stub, no ingress task. An answer to an
+      // owner-OK question is such an email; the turn gives the OK with the scheduling tool.
+      const { handOwnerEmailToCompanionTurn } = await import("./ownerEmailTurn.js");
+      await handOwnerEmailToCompanionTurn(input, latestMessageId);
+      await markMailDedupProcessed({
+        filesRoot,
+        dedupKey,
+        provider,
+        threadId,
+        subject,
+        rfcMessageId,
+        messageId: latestMessageId,
+      }).catch(() => {});
+      return;
+    }
     if (
       fromAddr &&
       ownerEmails.has(fromAddr) &&
@@ -355,6 +401,26 @@ export async function createTriageStubAfterMirror(input: AfterMirrorThreadInput)
     filesRoot,
     filename,
     buildMinimalStubLines(input, "new").join("\n"),
+  );
+}
+
+/**
+ * File an email of the owner to the companion alone through mail ingress, when platform joshu_email
+ * did not take it in time (change owner-email-companion-turn, design, Risks). The ingress task allows
+ * only filing, so the owner gets the file-only notice instead of silence.
+ */
+export async function fileOwnerEmailThroughIngress(mirror: OwnerEmailMirrorRef, projectRoot: string): Promise<void> {
+  const input: AfterMirrorThreadInput = {
+    ...mirror,
+    provider: mirror.provider as AfterMirrorThreadInput["provider"],
+    projectRoot,
+  };
+  const latestMessageId = mirror.messageId?.trim() || `${mirror.threadId}-${mirror.receivedAt ?? "unknown"}`;
+  await routeMailByClassification(
+    input,
+    ownerAgentInboxMailClassification("Owner email that the companion turn did not take in time"),
+    latestMessageId,
+    "",
   );
 }
 

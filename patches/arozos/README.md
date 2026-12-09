@@ -5,7 +5,7 @@ Applied at build time by [`scripts/apply-arozos-patches.sh`](../../scripts/apply
 
 | Patch | Upstream base | Description |
 |-------|---------------|-------------|
-| `joshu-core.patch` | `e3819d1` | System settings hook, desktop splash/overlay recovery, float-window drag/resize stability, media player, stock-module denylist (`HiddenModules`), admin desktop login page `/system/auth/joshu-login` (`src/auth_joshu.go`) |
+| `joshu-core.patch` | `e3819d1` | System settings hook, desktop splash/overlay recovery, float-window drag/resize stability, media player, stock-module denylist (`HiddenModules`), admin desktop login page `/system/auth/joshu-login` (`src/auth_joshu.go`), first account limited to the owner user (`src/auth_joshu_owner.go`), phone-only redirect to `mobile.html` |
 
 **License:** These patches are **GPLv3** (derivative of ArozOS). They must ship
 with source when you distribute a combined image containing modified ArozOS.
@@ -26,12 +26,14 @@ does not use them.
 | File | Joshu change |
 |------|--------------|
 | `src/auth_joshu.go` (new) | Admin desktop login page `/system/auth/joshu-login`. |
-| `src/mod/modules/module.go` | `HiddenModules`: stock apps that do not register. The list also holds the 30 stock apps that upstream added between `8894ffe` and `e3819d1`, so the update does not change the apps the owner sees. |
+| `src/auth_joshu_owner.go` (new), `src/mod/joshu/owneruser/` (new), `src/auth.go` | The first account of a box must be the owner user (`JOSHU_AROZ_USER`), compared without case, and sign-in takes the owner user in any case. The package `owneruser` has the compare and its Go test. |
+| `src/mod/modules/module.go` | `HiddenModules`: stock apps that do not register. The list also holds the 30 stock apps that upstream added between `8894ffe` and `e3819d1`, so the update does not change the apps the owner sees, and seven older stock apps that an owner does not use. |
 | `src/setting.go`, `src/setting_joshu.go` (new), `src/startup.go` | Settings group Joshu with the pages Hermes Gateway and Box State. |
 | `src/system.go` | No Vendor page in the About group. |
 | `src/web/SystemAO/locale/system_settings.json` | English labels for the Joshu group. |
 | `src/web/SystemAO/utilities/mediaPlayer.html`, `src/web/Video/embedded.html` | Video does not start alone, and a saved volume of zero is ignored. |
-| `src/web/desktop.html` | Black start screen, cleanup of stuck full-screen layers, stable move and resize of float windows, Joshu folder icons, default volume 0.7. |
+| `src/web/script/ao_module.js` | `getIconFromExt` gives a `.csv` file the spreadsheet icon, not the code icon. |
+| `src/web/desktop.html` | Black start screen, cleanup of stuck full-screen layers, stable move and resize of float windows, Joshu folder icons, default volume 0.7. Only a phone goes to `mobile.html`; a tablet keeps the desktop (`aroz-phone-device.js` of the theme script). |
 
 The move from `8894ffe` to `e3819d1` dropped one part: the line `.DS_Store` in
 `.gitignore`, because upstream has that line now.

@@ -261,7 +261,12 @@ export class CwmBoardStore {
     }
   }
 
-  private async loadUnlocked(paths: CwmBoardPaths): Promise<CwmLoadedBoard> {
+  /**
+   * Load a board. With `write` false, the load changes no file: a missing sidecar gives an empty
+   * workspace in memory, a missing event log gives no events, and an event tail is replayed in
+   * memory only. The whiteboard view and the media file routes read a board this way.
+   */
+  private async loadUnlocked(paths: CwmBoardPaths, write = true): Promise<CwmLoadedBoard> {
     await this.assertExistingBoard(paths);
     await rejectSymlinkIfPresent(paths.workspacePath, "CWM workspace sidecar");
     await rejectSymlinkIfPresent(paths.eventsPath, "CWM event log");
@@ -277,7 +282,7 @@ export class CwmBoardStore {
         throw new CwmStoreCorruptError(`Invalid CWM workspace sidecar: ${errorMessage(error)}`);
       }
       workspace = createEmptyWorkspace({ id: expectedWorkspaceId });
-      await atomicWriteJson(paths.workspacePath, workspace);
+      if (write) await atomicWriteJson(paths.workspacePath, workspace);
     }
 
     if (workspace.id !== expectedWorkspaceId) {
@@ -287,12 +292,14 @@ export class CwmBoardStore {
     }
 
     // Opening with append creates the exact empty JSONL sidecar during first-board bootstrap.
-    const eventHandle = await open(
-      paths.eventsPath,
-      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-      0o600,
-    );
-    await eventHandle.close();
+    if (write) {
+      const eventHandle = await open(
+        paths.eventsPath,
+        constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      await eventHandle.close();
+    }
     const events = await readCwmEventsFile(paths.eventsPath);
 
     for (const [index, event] of events.entries()) {
@@ -320,10 +327,16 @@ export class CwmBoardStore {
       } catch (error) {
         throw new CwmStoreCorruptError(`Could not replay CWM event tail: ${errorMessage(error)}`);
       }
-      await atomicWriteJson(paths.workspacePath, workspace);
+      if (write) await atomicWriteJson(paths.workspacePath, workspace);
     }
 
     return { paths, workspace, events };
+  }
+
+  /** Load a board and change no file. */
+  async readHead(relativePath: string): Promise<CwmLoadedBoard> {
+    const paths = resolveCwmBoardPaths(this.filesRoot, relativePath);
+    return this.lock.run(paths.boardPath, () => this.loadUnlocked(paths, false));
   }
 
   async getHead(relativePath: string): Promise<CwmLoadedBoard> {

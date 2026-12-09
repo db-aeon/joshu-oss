@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { loadActionGuardPolicy, type ActionGuardPolicy } from "../actionGuard/policy.js";
+import { isActionGuardEnabled, loadActionGuardPolicy, type ActionGuardPolicy } from "../actionGuard/policy.js";
 import { ensureActionGuardDir, actionGuardPolicyPath } from "../actionGuard/paths.js";
 import { ownerChannelStatus, readOwnerChannelConfig, writeOwnerChannelConfig } from "../ownerChannel/config.js";
 import { isMcpToolPolicyEnabled, loadMcpToolPolicy } from "../mcpToolPolicy.js";
@@ -61,7 +61,10 @@ export type SafetySettingsPayload = {
   status: {
     ownerChannelLinked: boolean;
     smsConfigured: boolean;
+    /** The gates ask the owner (or refuse, without an approval channel) before a guarded write. */
     gateEnabled: boolean;
+    /** How the action guard asks the owner: `none` means a guarded write does not run. */
+    approvalChannel: "sms" | "none";
   };
   browser: {
     backend: BrowserBackend;
@@ -119,6 +122,7 @@ export function readSafetySettings(projectRoot = process.cwd()): SafetySettingsP
   const local = readLocalEnvOverrides(projectRoot);
   const fileRaw = readPolicyFileRaw(projectRoot);
   const smsConfigured = twilioSmsGatewayEnabled(projectRoot);
+  const gateEnabled = isActionGuardEnabled(projectRoot);
 
   const mcpFromEnv = envTrim("JOSHU_MCP_TOOL_POLICY_ENABLED");
   const mcpToolPolicyEnabled = mcpFromEnv
@@ -169,7 +173,7 @@ export function readSafetySettings(projectRoot = process.cwd()): SafetySettingsP
     },
     ownerChannel: {
       ...owner,
-      gateActive: policy.enabled && owner.linked,
+      gateActive: gateEnabled,
       smsConfigured,
     },
     secrets: {
@@ -192,7 +196,8 @@ export function readSafetySettings(projectRoot = process.cwd()): SafetySettingsP
     status: {
       ownerChannelLinked: owner.linked,
       smsConfigured,
-      gateEnabled: policy.enabled && owner.linked,
+      gateEnabled,
+      approvalChannel: owner.linked ? "sms" : "none",
     },
     browser: {
       backend: resolveBrowserBackend(projectRoot),

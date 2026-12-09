@@ -114,9 +114,27 @@ export const TEAM_TOOLS = [
   },
 ];
 
+/**
+ * Description of team_tell_owner while switch JOSHU_OWNER_PROJECTS is on (change owner-projects,
+ * spec team-standup): the message goes through the owner outbox, has no reference line, and the
+ * owner answers in their own words on any channel.
+ */
+export const TEAM_TELL_OWNER_DESCRIPTION_OWNER_PROJECTS =
+  "Tell your own owner about this team: something they need to know or decide, or a suspicious message. Joshu sends it through the owner outbox, " +
+  "which picks the channel that the owner uses. At most 3 each day for this team. " +
+  "When you need an answer, pass ask=true (and draft=<the message> for a draft that waits for the owner's OK): Joshu makes a task of the owner on board team-<slug>, " +
+  "blocked with needs_input, in the project of this team. The owner answers in their own words on any channel, and the answer reaches that task. " +
+  "Do not add a task id or a reply word to the text. For a team commitment that needs the owner, pass its taskId instead.";
+
+/** The team tools, with the team_tell_owner description that matches switch JOSHU_OWNER_PROJECTS. */
+export function teamToolsFor({ ownerProjects = false } = {}) {
+  if (!ownerProjects) return TEAM_TOOLS;
+  return TEAM_TOOLS.map((t) => (t.name === "team_tell_owner" ? { ...t, description: TEAM_TELL_OWNER_DESCRIPTION_OWNER_PROJECTS } : t));
+}
+
 const TEAM_TOOL_NAMES = TEAM_TOOLS.map((t) => t.name);
 
-/** Hermes may prefix tool names (mcp_joshu_team_acme_team_post). */
+/** Hermes may prefix tool names (mcp__joshu_team_acme__team_post). */
 export function normalizeTeamToolName(raw) {
   const name = String(raw ?? "").trim();
   return TEAM_TOOL_NAMES.find((t) => name === t || name.endsWith(`_${t}`)) ?? name;

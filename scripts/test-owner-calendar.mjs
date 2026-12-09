@@ -5,7 +5,8 @@
  * end time zone of a write).
  * Spec: openspec/changes/archive/2026-11-18-calendar-all-accounts/specs/owner-calendar/spec.md and
  * openspec/changes/archive/2026-11-18-calendar-meet-and-event-tools/specs/owner-calendar/spec.md and
- * openspec/changes/archive/2026-11-18-calendar-event-end-timezone/specs/owner-calendar/spec.md
+ * openspec/changes/archive/2026-11-18-calendar-event-end-timezone/specs/owner-calendar/spec.md and
+ * openspec/changes/owner-availability-own-calendars/specs/owner-calendar/spec.md
  *
  * Usage: npm run test:owner-calendar
  */
@@ -29,7 +30,10 @@ import {
   wantsMeetingRoom,
   withOwnerAttendee,
 } from "../src/connectors/composio/calendarOwner.js";
-import { combineCalendarFreeBusy as combine } from "../src/connectors/composio/calendarAvailability.js";
+import {
+  combineCalendarFreeBusy as combine,
+  ownerFreeBusyCalendarIds,
+} from "../src/connectors/composio/calendarAvailability.js";
 import { connectorsToolBlockReason } from "../src/mcpToolPolicy.js";
 
 const A = { connectedAccountId: "ca_A", accountKey: "acct_a", email: "owner@gmail.com", enabled: true, isDefault: true };
@@ -541,6 +545,38 @@ function createArgs(input) {
   assert.equal(none.ok, false);
   assert.equal(none.kind, "no_reader");
   assert.ok(none.writableCalendars.find((w) => w.accountKey === "acct_c").calendars.includes("boss@example.com"));
+}
+
+// Owner availability counts only the calendars of the owner (change owner-availability-own-calendars).
+{
+  const owner = new Set(["owner@work.com", "owner@gmail.com"]);
+  const list = [
+    { id: "owner@work.com", primary: true, accessRole: "owner", selected: true },
+    // A colleague's calendar that the owner shows in Google Calendar.
+    { id: "colleague@work.com", accessRole: "reader", selected: true },
+    { id: "boss@work.com", accessRole: "writer", selected: true },
+    // The owner's personal Gmail calendar, shared to the work account.
+    { id: "owner@gmail.com", accessRole: "reader", selected: true },
+    // A secondary calendar that the owner made, and one that a team shares.
+    { id: "abc123@group.calendar.google.com", accessRole: "owner", selected: true },
+    { id: "team456@group.calendar.google.com", accessRole: "reader", selected: true },
+    { id: "en.usa#holiday@group.v.calendar.google.com", accessRole: "reader", selected: true },
+    { id: "room-1@resource.calendar.google.com", accessRole: "reader", selected: true },
+  ];
+  const ids = ownerFreeBusyCalendarIds(list, owner, "owner@gmail.com");
+  assert.deepEqual(ids, ["primary", "owner@gmail.com", "abc123@group.calendar.google.com"]);
+  assert.ok(!ids.includes("colleague@work.com"), "a colleague's calendar does not count");
+  assert.ok(!ids.includes("boss@work.com"), "a calendar that the owner can write for another person does not count");
+
+  // Without a calendar list, the defaults are primary and personalEmail.
+  assert.deepEqual(ownerFreeBusyCalendarIds([], new Set(), "owner@gmail.com"), ["primary", "owner@gmail.com"]);
+  assert.deepEqual(ownerFreeBusyCalendarIds([], new Set()), ["primary"]);
+
+  // Case does not matter for an owner address.
+  assert.deepEqual(ownerFreeBusyCalendarIds([{ id: "Owner@Gmail.com", accessRole: "reader" }], owner), [
+    "primary",
+    "Owner@Gmail.com",
+  ]);
 }
 
 function combineAll(merged) {

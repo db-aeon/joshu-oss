@@ -19,6 +19,10 @@ import {
 } from "../dist/browserHandoff/smsContinue.js";
 
 delete process.env.JOSHU_ACTION_GUARD_ENABLED;
+// A managed box: without an instance agent token, the box counts as self-hosted and the action
+// guard is on by default (spec action-guard).
+process.env.INSTANCE_AGENT_TOKEN = "managed-box-token";
+delete process.env.JOSHU_STANDALONE;
 
 const now = Date.now();
 const phone = "+15551234567";

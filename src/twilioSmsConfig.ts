@@ -62,8 +62,7 @@ export function defaultTwilioSmsSystemPrompt(): string {
     "For login-gated sites (Amazon orders, bank, checkout, 2FA): load skill joshu-browser-handoff,",
     "navigate in the shared browser tab, call browser_handoff_request, and text the returned handoff URL.",
     "Do not guess from Gmail/Composio alone when the answer requires the owner's logged-in browser session.",
-    "Owner SMS auto-completes any pending handoff for this session before your turn — the browser is already unlocked when you reply.",
-    "You can still call browser_handoff_complete if a pending handoff remains (e.g. jChat); owner does not need to tap I'm done on the link.",
+    "Only the owner ends a browser handoff: when the owner texts that they are done and a handoff is still pending, call browser_handoff_complete. Never call it in the turn in which you made the handoff.",
     "After handoff completes, reply with the answer in your assistant message only — never nylas_send_message on SMS.",
   ].join(" ");
 }

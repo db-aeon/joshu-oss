@@ -1,9 +1,15 @@
 /**
- * Owner calendar FreeBusy scope — primary plus personal / selected Gmail calendars.
+ * Owner calendar FreeBusy scope: the calendars of the owner, not the calendars of other people
+ * that the owner shows in Google Calendar.
  */
+import { resolveOwnerEmails } from "../../ea/agentAuthorization.js";
 import { readAgentProfile } from "../../nylas/profile.js";
-import type { CalendarExecuteContext } from "./calendar.js";
+import { readConnectorsRegistry } from "../registry.js";
+import type { CalendarExecuteContext, GoogleCalendarEntry } from "./calendar.js";
 import { fetchGoogleCalendarList, type GoogleCalendarFreeBusyInterval } from "./calendar.js";
+
+/** Calendar ids of the secondary calendars that a Google account makes ("Family", "Travel"). */
+const SECONDARY_CALENDAR_SUFFIX = "@group.calendar.google.com";
 
 function normalizeCalendarId(id: string): string {
   return id.trim().toLowerCase();
@@ -27,9 +33,41 @@ function addCalendarId(items: string[], id: string): void {
 }
 
 /**
- * Default FreeBusy calendars: primary, profile personalEmail, and selected/reader
- * Gmail calendars on the connected Google account (e.g. owner@gmail.com).
+ * The calendars of one calendar account that count for owner availability: `primary`,
+ * `personalEmail`, each listed calendar whose id is an owner address, and each listed
+ * secondary calendar that the owner owns. A calendar of another person (a colleague, a
+ * family member) does not count, even when the owner shows it in Google Calendar, because
+ * the meetings of that person are not meetings of the owner.
  */
+export function ownerFreeBusyCalendarIds(
+  calendars: GoogleCalendarEntry[],
+  ownerAddresses: Set<string>,
+  personalEmail?: string,
+): string[] {
+  const items: string[] = ["primary"];
+  if (personalEmail) addCalendarId(items, personalEmail);
+  for (const cal of calendars) {
+    if (!cal.id || cal.primary) continue;
+    if (!isSchedulableEmailCalendarId(cal.id)) continue;
+    const id = normalizeCalendarId(cal.id);
+    const ownSecondary = id.endsWith(SECONDARY_CALENDAR_SUFFIX) && cal.accessRole === "owner";
+    if (ownerAddresses.has(id) || ownSecondary) addCalendarId(items, cal.id);
+  }
+  return items;
+}
+
+/** Owner addresses (`resolveOwnerEmails`) plus the email of each calendar account in the registry. */
+async function ownerCalendarAddresses(projectRoot: string): Promise<Set<string>> {
+  const addresses = resolveOwnerEmails(projectRoot);
+  const accounts = (await readConnectorsRegistry(projectRoot))?.googleCalendar?.accounts ?? [];
+  for (const account of accounts) {
+    const email = account.email?.trim().toLowerCase();
+    if (email?.includes("@")) addresses.add(email);
+  }
+  return addresses;
+}
+
+/** Default FreeBusy calendars of one calendar account (`ownerFreeBusyCalendarIds`), or `explicitItems`. */
 export async function resolveOwnerCalendarFreeBusyItems(
   projectRoot: string,
   ctx: CalendarExecuteContext,
@@ -37,24 +75,17 @@ export async function resolveOwnerCalendarFreeBusyItems(
 ): Promise<string[]> {
   if (explicitItems?.length) return explicitItems;
 
-  const items: string[] = ["primary"];
-  const profile = readAgentProfile(projectRoot);
-  if (profile?.personalEmail) addCalendarId(items, profile.personalEmail);
-
+  const personalEmail = readAgentProfile(projectRoot)?.personalEmail;
   try {
-    const calendars = await fetchGoogleCalendarList(projectRoot, ctx);
-    for (const cal of calendars) {
-      if (!cal.id || cal.primary) continue;
-      if (!isSchedulableEmailCalendarId(cal.id)) continue;
-      if (cal.selected || cal.accessRole === "owner" || cal.accessRole === "reader") {
-        addCalendarId(items, cal.id);
-      }
-    }
+    const [calendars, addresses] = await Promise.all([
+      fetchGoogleCalendarList(projectRoot, ctx),
+      ownerCalendarAddresses(projectRoot),
+    ]);
+    return ownerFreeBusyCalendarIds(calendars, addresses, personalEmail);
   } catch {
-    // Profile-based defaults only when calendar list fails.
+    // Profile-based defaults only when the calendar list fails.
+    return ownerFreeBusyCalendarIds([], new Set(), personalEmail);
   }
-
-  return items;
 }
 
 function mergeOverlappingIntervals(

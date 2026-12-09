@@ -46,6 +46,11 @@ test("wrap-up lines promise a text only while an answer is pending", () => {
   assert.equal(wrapUpLine("closing", false), "Sounds good. Talk soon.");
 });
 
+test("wrap-up line follows the channel choice email", () => {
+  assert.equal(wrapUpLine("decline", true, "email"), "No problem — I'll email you the answer as soon as it's ready.");
+  assert.doesNotMatch(wrapUpLine("decline", true, "email"), /text/);
+});
+
 test("punctuated short answers are clear, not noise", () => {
   assert.equal(classifyUserTranscript("No."), "clear");
   assert.equal(classifyUserTranscript("Yes!"), "clear");

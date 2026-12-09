@@ -15,11 +15,17 @@ Stock ArozOS apps (File Manager, System Setting, Trash Bin) are **not** Joshu su
 
 Joshu does **not** expose a set of stock ArozOS apps in the start menu / Module List. Registration is skipped in `vendor/arozos/src/mod/modules/module.go` (`HiddenModules`, part of `patches/arozos/joshu-core.patch`):
 
-Browser, Clock, Image Paste, IoT Hub, Management Gateway, Manga, **MDEditor** and **NotepadA** (Joshu **jNotes** owns `.md` / `.txt`), Memo, Music, Photo, Serverless, Speedtest, Tasks Scheduler, Timer, Unit Tester, Video (Media web app — not Video Player), Web Builder, Web Downloader.
+Browser, Clock, Image Paste, IoT Hub, Management Gateway, Manga, **MDEditor** and **NotepadA** (Joshu apps own these types: **Office** opens `.md` since change office-editor, and **jNotes** opens `.txt`), Memo, Music, Photo, Serverless, Speedtest, Tasks Scheduler, Timer, Unit Tester, Video (Media web app — not Video Player), Web Builder, Web Downloader.
 
 The list also holds the stock apps that upstream added between the pins `8894ffe` and `e3819d1`, so that the upstream update did not change the apps the owner sees:
 
 AGI Forge, AI Chat, Arozcast, Audio Studio, Calculator, Calendar, Chatspace, Cine Studio, CronDemo, Dashboard, Docker Manager, Docs, FFmpeg Factory, GitApp, MeetRoom, Movie, Musicify, Notes, OTP Authenticator, PDF Tool, Pixel Studio, Productivity, Raw Editor, Reminders, SQLite Admin, Sheets, Slides, Terminal, Text, Zip File Manager.
+
+The list also holds seven older stock apps that an owner does not use: 3D Model Viewer, Camera, Gcode Viewer, OfficeViewer (the **Office** app owns `.docx`, `.xlsx`, `.pptx`, and `.csv`), OnScreenKeyboard, Paint, and Recorder.
+
+Code Studio stays shown, because it is the only app of the box for code files such as `.py`, `.js`, and `.json`. Code Studio also lists `.md`, `.txt`, and `.csv`, but the Office app stays the default app for `.md` and `.csv` (`aroz-office-defaults.js`). File Manager, System Setting, Trash Bin, PDF Viewer, Audio Player, Video Player, and Zip Extractor also stay shown, because they open files or run the desktop. The test `npm run test:arozos-hidden-apps` checks both lists.
+
+We hide a stock app with `HiddenModules` and do not delete its folder from the image. The build copies the upstream `web/` folder whole, so a deleted folder would have to be deleted again at each move to a newer ArozOS commit, and a hidden app does not register, so the owner never sees it.
 
 To show one of these apps, remove its line from `HiddenModules` and rebuild the patch ([`patches/arozos/README.md`](../patches/arozos/README.md)).
 
@@ -35,9 +41,9 @@ Joshu-owned apps update **both** `moduleInfo.json` and shortcuts. Subservice dir
 | jChat | jChat | `jChat.shortcut` | `arozos/subservice/hermes-chat/` |
 | jWhiteboard | jWhiteboard | `jWhiteboard.shortcut` | `arozos/subservice/excalidraw/` |
 | jNotes | jNotes | `jNotes.shortcut` | `arozos/subservice/md-editor/` |
+| Office | Office | `Office.shortcut` (opened without a file, the app lists the Desktop files that it opens) | `arozos/subservice/office-app/` |
 | Memory | Memory | `Memory.shortcut` | `arozos/subservice/hindsight-viewer/` |
 | File Brain | File Brain | `File Brain.shortcut` | `arozos/subservice/file-brain-viewer/` |
-| jMovie | jMovie | `jMovie.shortcut` | `arozos/subservice/jmovie/` |
 | jMail | jMail | `jMail.shortcut` | `arozos/subservice/jmail/` |
 | Connectors | Connectors | `Connectors.shortcut` | `arozos/subservice/connectors/` |
 | Safety | Safety | `Safety.shortcut` | `arozos/subservice/safety-settings/` |
@@ -47,7 +53,7 @@ Joshu-owned apps update **both** `moduleInfo.json` and shortcuts. Subservice dir
 | Telephone | Telephone | `Telephone.shortcut` | `arozos/subservice/telephone/` |
 | Multiplayer | Multiplayer | `Multiplayer.shortcut` | `arozos/subservice/boss-mode/` |
 | Research | Research | `Research.shortcut` | `arozos/subservice/research/` |
-| Hermes Admin | *(url shortcut)* | `Hermes Admin.shortcut` | VPS: `https://hermes-admin.<customer-domain>/`; local dev: Joshu proxy at `/joshu/hermes-admin/` |
+| Hermes Admin | *(url shortcut)* | `Hermes Admin.shortcut` | Compose host: `https://hermes-admin.<customer-domain>/`; single-container mode, which has no Hermes Admin host, and local dev: Joshu proxy at `/joshu/hermes-admin/` (`JOSHU_HERMES_DASHBOARD_DIRECT=false`). With switch `JOSHU_OWNER_PROJECTS` on, a box that Joshu runs (`CONTROL_PLANE_URL` and `JOSHU_INSTANCE_ID` set) has no such shortcut (`hermes_admin_shortcut_hidden` in `scripts/lib/arozos-desktop-shortcuts.sh`); a self-hosted box keeps it |
 | Files | *(stock)* `File Manager` | `File Manager.shortcut` | — |
 | Settings | *(stock)* `System Setting` | `System Setting.shortcut` | — |
 | Trash | *(stock)* `Trash Bin` | `Trash Bin.shortcut` | — |
@@ -132,10 +138,21 @@ After shortcut changes: **hard-refresh** the desktop (Cmd+Shift+R) or re-login. 
 1. **`moduleInfo.json`** — set `"Name"` (Joshu subservices only).
 2. **`scripts/dev-arozos.sh` and `deploy/scripts/vps-start.sh`** — update `*_SHORTCUT_CONTENT` and the matching `install_*_shortcuts` function (path, `rm` old files).
 3. **App bundle** — `apps/<app>/index.html` and in-app title if shown.
-4. **Icons** — `arozos/icons/` → `web/img/joshu/` via `apply_arozos_joshu_theme.py` (required for Joshu desktop shortcuts). Full Tango library (unused icons included): `arozos/tango-icons/` → `web/img/tango/`. See [Tango icon pipeline](design/README.md#tango-icon-pipeline).
+4. **Icons** — `arozos/icons/` → `web/img/joshu/` and `arozos/desktop-icons/` → `web/img/desktop/` via `apply_arozos_joshu_theme.py`, from this repository only (required for Joshu desktop shortcuts). Full Tango library (unused icons included): `arozos/tango-icons/` → `web/img/tango/`. See [Tango icon pipeline](design/README.md#tango-icon-pipeline).
 5. **Docs / README** — user-facing names.
 6. **Restart** — `npm run dev:arozos`; confirm boot log `Subservice Registered: <Name>`.
 7. **Verify** — double-click opens the app; label matches line 2 of the shortcut file on disk.
+
+## Checklist: remove a desktop app
+
+A box keeps the app folder and the desktop shortcut of an app after the image stops shipping the app, because the start copies the subservices of the image into the ArozOS data folder with `rsync -a` and never deletes a folder. So a removal needs a cleanup step on the box.
+
+1. **Code**: delete `apps/<app>/` and `arozos/subservice/<dir>/`, and remove the app from `deploy/Dockerfile`, `scripts/dev-arozos.sh`, the `build:*` scripts of `package.json`, and `JOSHU_AROZ_SUBSERVICE_IDS` in `scripts/lib/arozos-desktop-shortcuts.sh`.
+2. **Shortcut**: remove the `*_SHORTCUT_CONTENT` line and the `install_*_shortcuts` function of the app.
+3. **Cleanup on the box**: add `"<dir>:<shortcut file>"` to `JOSHU_AROZ_RETIRED_DESKTOP_APPS` in the same file. At each start, `remove_retired_joshu_desktop_apps` deletes the app folder `subservice/<dir>/` and the shortcut file from the desktop template and from each owner Desktop. It does not touch any other file on the owner Desktop, and it does not delete the saved data of the app.
+4. **Companion**: remove the module and its aliases from `.hermes/plugins/joshu-desktop/validate.py`, `packages/app-agent/src/desktopActions.ts`, and `packages/voice-realtime/src/desktopModules.ts`.
+
+The retired desktop apps so far are jMovie (`jmovie`, removed on 2026-11-29) and the placeholder app "Movie" (`placeholder-movie`). `bash scripts/test-arozos-retired-apps.sh` checks the cleanup step.
 
 Quick local repair without full restart (stock shortcuts only):
 
@@ -149,9 +166,11 @@ printf '%s' $'module\nFiles\nFile Manager\nimg/joshu/file-manager.png\n' \
 
 Visible labels are enabled in `arozos/web-overlays-vanilla/aroz-vanilla-shell.css` (`.launchIcon .launchIconText`):
 
-- **Work Sans**, 13px, white text
+- **Work Sans**, 12px, white text
 - Tight dark edge via multi-offset `text-shadow` (macOS-style on wallpaper)
-- Hover tooltips still sync via `aroz-desktop-icon-tooltips.js` (also guards folder glyph `src` against thumbnail overwrites)
+- The label wraps to two lines and ends with "..." when the name is longer. Hover and select do not change the label.
+- When a label is cut, the icon gets a browser tooltip (`title`) with the full name. A name that fits gets no tooltip. The CSS hides the ArozOS info card (`#fileDescriptor`), so the tooltip is the only thing that shows on hover.
+- `aroz-desktop-icon-tooltips.js` puts the full file name in the label. ArozOS cuts long names before it renders them, so the script reads the name from the icon's `filename` attribute. A shortcut keeps its `ShortcutName`. The script also guards folder glyph `src` against thumbnail overwrites.
 
 Deploy overlay after CSS/JS edits:
 
@@ -180,5 +199,4 @@ python3 scripts/apply_arozos_joshu_theme.py .local/arozos-data/web
 - Connectors (OAuth, multi-Gmail): [`docs/connectors-arozos-app.md`](connectors-arozos-app.md)
 - Safety (action guard, owner SMS): [`docs/safety-settings-arozos-app.md`](safety-settings-arozos-app.md)
 - Schedules (Hermes cron): [`docs/schedules-arozos-app.md`](schedules-arozos-app.md)
-- jMovie: [`docs/jmovie-arozos-app.md`](jmovie-arozos-app.md)
 - VPS boot + shortcut refresh: [`docs/hitl-camofox-notes.md`](hitl-camofox-notes.md)

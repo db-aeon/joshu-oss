@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response, Router } from "express";
 import { CwmBackendError, CwmInputError } from "./excalidraw/errors.js";
 import { CwmBoardService } from "./excalidraw/service.js";
 import { CwmBoardStore } from "./excalidraw/store.js";
-import { isDesktopBrowserOrLocalRequest } from "./httpLocalhost.js";
+import { verifyArozosDesktopSession } from "./httpLocalhost.js";
 import { resolveJoshuFilesPaths } from "./joshuFilesPaths.js";
 
 export const CWM_API_BASE = "/api/excalidraw/cwm";
@@ -12,8 +12,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function isLocalhostRequest(req: Request): boolean {
-  return isDesktopBrowserOrLocalRequest(req);
+/** Owner check of the whiteboard data routes: a desktop session that ArozOS confirms, or direct localhost. */
+export function isLocalhostRequest(req: Request): Promise<boolean> {
+  return verifyArozosDesktopSession(req);
 }
 
 /** Match the files API: echo only localhost origins used by ArozOS subservices. */
@@ -93,29 +94,36 @@ function route(handler: AsyncRoute): (req: Request, res: Response) => void {
   };
 }
 
+const services = new Map<string, CwmBoardService>();
+
+/**
+ * The whiteboard service of the files root of the owner. Each caller must use this one
+ * service, because its store holds the lock that puts the writes of one whiteboard in order.
+ */
+export function cwmBoardService(): CwmBoardService {
+  const paths = resolveJoshuFilesPaths(process.cwd());
+  if (!paths) {
+    throw new CwmBackendError(
+      503,
+      "JOSHU_FILES_UNAVAILABLE",
+      "joshu files paths unavailable",
+    );
+  }
+  let current = services.get(paths.filesRoot);
+  if (!current) {
+    current = new CwmBoardService(new CwmBoardStore(paths.filesRoot));
+    services.set(paths.filesRoot, current);
+  }
+  return current;
+}
+
 export function registerExcalidrawCwmRoutes(router: Router): void {
-  const services = new Map<string, CwmBoardService>();
-  const service = (): CwmBoardService => {
-    const paths = resolveJoshuFilesPaths(process.cwd());
-    if (!paths) {
-      throw new CwmBackendError(
-        503,
-        "JOSHU_FILES_UNAVAILABLE",
-        "joshu files paths unavailable",
-      );
-    }
-    let current = services.get(paths.filesRoot);
-    if (!current) {
-      current = new CwmBoardService(new CwmBoardStore(paths.filesRoot));
-      services.set(paths.filesRoot, current);
-    }
-    return current;
-  };
+  const service = cwmBoardService;
 
   // This router is registered after express.json(). All CWM methods share one localhost gate.
-  router.use(CWM_API_BASE, (req: Request, res: Response, next: NextFunction) => {
+  router.use(CWM_API_BASE, async (req: Request, res: Response, next: NextFunction) => {
     setCwmApiCors(req, res);
-    if (!isLocalhostRequest(req)) {
+    if (!(await isLocalhostRequest(req))) {
       res.status(403).json({
         ok: false,
         error: "Curatorial Whiteboard API is localhost-only",

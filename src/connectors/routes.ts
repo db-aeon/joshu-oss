@@ -672,7 +672,7 @@ export function registerConnectorRoutes(
     if (agentRestWriteBlocked(req)) {
       res.status(403).json({
         error:
-          "Principal Gmail send is disabled for agents. Use mcp_joshu_connectors_nylas_send_message (agent mailbox).",
+          "Principal Gmail send is disabled for agents. Use mcp__joshu_connectors__nylas_send_message (agent mailbox).",
       });
       return;
     }
@@ -721,7 +721,7 @@ export function registerConnectorRoutes(
     if (agentRestWriteBlocked(req)) {
       res.status(403).json({
         error:
-          "Principal Gmail reply is disabled for agents. Use mcp_joshu_connectors_nylas_send_message (agent mailbox).",
+          "Principal Gmail reply is disabled for agents. Use mcp__joshu_connectors__nylas_send_message (agent mailbox).",
       });
       return;
     }
@@ -969,7 +969,7 @@ export function registerConnectorRoutes(
     };
     const availabilityNote = connectedAccountId
       ? "busy/free from Google FreeBusy API across queried calendars of ONE calendar account. Use calendars.combined for scheduling (union of busy on all items). Transparent events (Show as free) are NOT in busy[]."
-      : "busy/free from Google FreeBusy API across all calendar accounts (accounts[]). Use calendars.combined for scheduling (union of busy on all calendars). Transparent events (Show as free) are NOT in busy[]. Default items per calendar account: primary + owner personalEmail + selected Gmail calendars.";
+      : "busy/free from Google FreeBusy API across all calendar accounts (accounts[]). Use calendars.combined for scheduling (union of busy on all calendars). Transparent events (Show as free) are NOT in busy[]. Default items per calendar account: primary + owner personalEmail + calendars whose id is an owner address + secondary calendars that the owner owns. Calendars of other people do not count.";
     res.json({
       ok: true,
       source: "live_composio",

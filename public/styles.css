@@ -126,7 +126,7 @@ button:focus-visible {
   width: 100%;
 }
 
-/* Fill the workspace so #vnc-frame gets a real height. Without flex:1 the
+/* Fill the workspace so #browser-frame gets a real height. Without flex:1 the
    viewport (flex:1; min-height:0) collapses and the live view canvas is clipped. */
 .browser-column {
   flex: 1;
@@ -162,32 +162,6 @@ button:focus-visible {
   flex-shrink: 0;
 }
 
-.chrome-dots {
-  display: flex;
-  gap: 0.35rem;
-  padding-right: 0.25rem;
-}
-
-.chrome-dots span {
-  width: 0.65rem;
-  height: 0.65rem;
-  border-radius: 50%;
-  background: #d4d4d4;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-}
-
-.chrome-dots span:nth-child(1) {
-  background: #ff5f57;
-}
-
-.chrome-dots span:nth-child(2) {
-  background: #febc2e;
-}
-
-.chrome-dots span:nth-child(3) {
-  background: #28c840;
-}
-
 .chrome-url-form {
   flex: 1;
   min-width: 0;
@@ -207,13 +181,6 @@ button:focus-visible {
 
 .chrome-url-input.navigating {
   opacity: 0.65;
-}
-
-.chrome-url-go {
-  flex-shrink: 0;
-  font-size: 0.72rem;
-  padding: 0.28rem 0.65rem;
-  border-radius: 999px;
 }
 
 .chrome-tools {
@@ -260,7 +227,104 @@ button:focus-visible {
   color: var(--color-text-on-paper);
 }
 
-.vnc-indicator {
+/* The browser list (change worker-browsers): one row for the shared browser and one row for
+   each worker browser. It is hidden when no worker browser runs. Rows change with no
+   transition (docs/design/ux-principles.md). */
+.browser-list {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.browser-list[hidden] {
+  display: none;
+}
+
+.browser-rows {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.browser-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex: 0 0 auto;
+  max-width: 17rem;
+  padding: 0.25rem 0.55rem;
+  border: var(--border-default);
+  border-radius: var(--radius-field);
+  background: var(--color-surface-panel);
+  font: inherit;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  color: var(--color-ink-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-row:hover {
+  background: var(--color-peach);
+  color: var(--color-text-on-paper);
+}
+
+.browser-row[aria-pressed="true"] {
+  background: var(--color-paper);
+  color: var(--color-text-on-paper);
+  border-color: var(--color-text-on-paper);
+  font-weight: 600;
+}
+
+.browser-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.browser-row-site {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.browser-row-mark {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--color-action);
+}
+
+/* A narrow pane: the buttons show their icons only, so the address bar keeps its room. The
+   browser list gets its own line under the buttons, and a row shows no site. */
+@media (max-width: 560px) {
+  .chrome-tool-btn .chrome-tool-label {
+    display: none;
+  }
+
+  .chrome-tool-btn {
+    padding: 0.3rem 0.4rem;
+  }
+
+  .browser-chrome {
+    flex-wrap: wrap;
+  }
+
+  .browser-list {
+    order: 2;
+    flex-basis: 100%;
+  }
+
+  .browser-row-site {
+    display: none;
+  }
+}
+
+.browser-indicator {
   width: 0.55rem;
   height: 0.55rem;
   border-radius: 50%;
@@ -269,25 +333,18 @@ button:focus-visible {
   flex-shrink: 0;
 }
 
-.vnc-indicator.ok {
+.browser-indicator.ok {
   background: var(--color-ok);
 }
 
-.vnc-indicator.running {
+.browser-indicator.warn {
   background: var(--color-action);
-  animation: pulse-vnc 1.2s ease infinite;
 }
 
-.vnc-indicator.failed,
-.vnc-indicator.warn {
+.browser-indicator.failed {
   background: var(--color-err);
 }
 
-@keyframes pulse-vnc {
-  50% {
-    opacity: 0.45;
-  }
-}
 
 .browser-viewport {
   flex: 1;
@@ -301,69 +358,84 @@ button:focus-visible {
   position: relative;
 }
 
-.vnc-clipboard-bar {
+/* The one-line box that takes the paste keys (or shows the text to copy) when the
+   browser of the owner refuses clipboard access. It hides again after the paste. */
+.clipboard-box {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 0.35rem;
+  align-items: center;
+  gap: 0.45rem;
   padding: 0.35rem 0.5rem;
   background: var(--color-surface-panel);
   border-bottom: var(--border-default);
   flex-shrink: 0;
-  position: relative;
 }
 
-.vnc-clipboard-btn {
-  font: inherit;
+.clipboard-box[hidden] {
+  display: none;
+}
+
+.clipboard-box-label {
   font-size: 0.72rem;
-  padding: 0.28rem 0.55rem;
-  border: var(--border-default);
-  border-radius: var(--radius-field);
-  background: var(--color-surface-panel);
   color: var(--color-ink-muted);
-  cursor: pointer;
   white-space: nowrap;
-  align-self: center;
 }
 
-.vnc-clipboard-btn:hover:not(:disabled) {
-  background: var(--color-peach);
-  color: var(--color-text-on-paper);
+.clipboard-box-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.78rem;
+  padding: 0.28rem 0.5rem;
 }
 
-.vnc-clipboard-btn:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-.vnc-clipboard-btn-primary {
-  font-weight: 600;
-  color: var(--color-ink);
-}
-
-.vnc-clipboard-text {
-  flex: 1 1 12rem;
-  min-width: 8rem;
-  box-sizing: border-box;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+/* What the pane waits for, while the shared browser starts or is not available. */
+.browser-wait {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  max-width: min(28rem, calc(100% - 2rem));
+  margin: 0;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.85rem;
   line-height: 1.4;
-  padding: 0.4rem 0.5rem;
+  text-align: center;
+  color: var(--color-text-on-paper);
+  background: var(--color-paper);
   border: var(--border-default);
   border-radius: var(--radius-field);
-  resize: vertical;
-  min-height: 2.4rem;
+  pointer-events: none;
 }
 
-.vnc-clipboard-hint {
-  flex: 1 1 100%;
+.browser-wait[hidden] {
+  display: none;
+}
+
+/* One short line over the live view: the result of a paste or a copy, or a page that did not load. */
+.browser-note {
+  position: absolute;
+  left: 50%;
+  bottom: 0.9rem;
+  transform: translateX(-50%);
+  z-index: 2;
+  max-width: min(32rem, calc(100% - 2rem));
   margin: 0;
-  font-size: 0.68rem;
+  padding: 0.4rem 0.7rem;
+  font-size: 0.78rem;
   line-height: 1.35;
-  color: var(--color-ink-muted);
+  color: var(--color-text-on-paper);
+  background: var(--color-paper);
+  border: var(--border-default);
+  border-radius: var(--radius-field);
+  box-shadow: 0 4px 16px rgba(13, 13, 13, 0.25);
+  pointer-events: none;
 }
 
-.vnc-screen {
+.browser-note[hidden] {
+  display: none;
+}
+
+.browser-screen {
   flex: 1 1 auto;
   width: 100%;
   height: 100%;
@@ -375,7 +447,7 @@ button:focus-visible {
   touch-action: none;
 }
 
-.vnc-screen > div {
+.browser-screen > div {
   width: 100% !important;
   height: 100% !important;
   min-width: 0 !important;
@@ -388,7 +460,7 @@ button:focus-visible {
   overflow: hidden !important;
 }
 
-.vnc-screen canvas {
+.browser-screen canvas {
   position: absolute;
   inset: 0;
   display: block !important;
@@ -497,16 +569,20 @@ body.modal-open {
   line-height: 1.5;
 }
 
-.vnc-status-line,
-.session-line {
+.browser-status-line {
   margin: 0.35rem 0 0;
-  font-size: 0.75rem;
-  font-family: var(--font-mono);
+  font-size: 0.82rem;
   color: var(--color-text-muted);
+  line-height: 1.4;
 }
 
-.session-line.has-session {
-  color: var(--color-ok);
+.restart-confirm[hidden],
+.settings-actions[hidden] {
+  display: none;
+}
+
+.restart-confirm .settings-hint {
+  margin-top: 0.45rem;
 }
 
 .settings-hint {
@@ -516,20 +592,161 @@ body.modal-open {
   line-height: 1.4;
 }
 
-.field {
+/* —— Logins screen (change saved-logins) —— */
+.logins-panel {
+  width: min(34rem, 100%);
+}
+
+.logins-message {
+  margin: 0 0 0.65rem;
+  padding: 0.5rem 0.6rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  background: var(--color-peach);
+  border: var(--border-default);
+  border-radius: var(--radius-field);
+}
+
+.logins-intro {
+  margin-top: 0;
+}
+
+.logins-empty,
+.logins-summary {
+  margin: 0.65rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.logins-rows {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+}
+
+.logins-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  padding: 0.4rem 0;
+  border-top: var(--border-default);
+  font-size: 0.82rem;
+}
+
+.logins-row:last-child {
+  border-bottom: var(--border-default);
+}
+
+.logins-row-text {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.6rem;
+  min-width: 0;
+}
+
+.logins-row-site {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.logins-row-user {
+  flex: 1 1 8rem;
+  min-width: 0;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.logins-row-remove {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.logins-row.confirming {
+  flex-wrap: wrap;
+  background: var(--color-peach);
+  padding: 0.5rem 0.6rem;
+}
+
+.logins-row-question {
+  flex: 1 1 100%;
+  margin: 0 0 0.3rem;
+  line-height: 1.4;
+}
+
+.logins-row-mark {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--color-action);
+  white-space: nowrap;
+}
+
+.logins-import-rows {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.logins-import-row {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.logins-import-row input[type="checkbox"] {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+#logins-import-filter {
+  margin-top: 0.55rem;
+}
+
+#logins-import-filter[hidden] {
+  display: none;
+}
+
+.logins-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.logins-form[hidden] {
+  display: none;
+}
+
+.logins-field {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
-}
-
-.field .label {
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   color: var(--color-text-muted);
 }
 
+.logins-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--color-err);
+}
+
+.btn-primary {
+  background: var(--color-action);
+  border-color: var(--color-action);
+  color: var(--color-text-on-action);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--color-action-hover);
+  border-color: var(--color-action-hover);
+}
+
 /* Browser Use Cloud: the live view shows its own tab strip and address bar
-   (ui=true), so jWeb hides its address bar. The clipboard bar stays. */
-body.live-browser-chrome .chrome-dots,
+   (ui=true), so jWeb hides its address bar. The buttons stay. */
 body.live-browser-chrome .chrome-url-form {
   display: none;
 }

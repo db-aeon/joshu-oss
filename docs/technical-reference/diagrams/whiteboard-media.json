@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How a media file gets to a whiteboard",
+    "output": ".archify/technical-reference/whiteboard-media.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "6bb6c850d220e63348ade7827bb876ebcfb34d43"
+    }
+  },
+  "components": [
+    {
+      "id": "owner",
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "text, email, chat",
+      "pos": [40, 60],
+      "size": [140, 64]
+    },
+    {
+      "id": "companion",
+      "type": "backend",
+      "label": "Companion",
+      "sublabel": "tool media_make",
+      "tag": "Hermes",
+      "pos": [310, 60],
+      "size": [190, 64],
+      "sources": [
+        {"path": ".hermes/plugins/joshu-media/tools.py", "line": 112, "end_line": 133, "label": "tool media_make"},
+        {"path": "integrations/hermes/skills/media/joshu-media-requests/SKILL.md", "line": 22, "end_line": 33, "label": "when to use a whiteboard"}
+      ]
+    },
+    {
+      "id": "mediaroute",
+      "type": "backend",
+      "label": "Media route",
+      "sublabel": "POST /api/router/media",
+      "tag": "Joshu API",
+      "pos": [600, 60],
+      "size": [200, 64],
+      "sources": [
+        {"path": "src/contentRouter/media.ts", "line": 505, "end_line": 586, "label": "checks, then buys"},
+        {"path": "src/contentRouter/media.ts", "line": 637, "end_line": 662, "label": "file into media folder"},
+        {"path": "src/contentRouter/media.ts", "line": 714, "end_line": 745, "label": "route registration"}
+      ]
+    },
+    {
+      "id": "bodega",
+      "type": "cloud",
+      "label": "Data Bodega",
+      "sublabel": "router call, usage wallet",
+      "pos": [940, 60],
+      "size": [200, 64],
+      "sources": [
+        {"path": "src/contentRouter/client.ts", "line": 195, "end_line": 212, "label": "POST /api/router/call"}
+      ]
+    },
+    {
+      "id": "actions",
+      "type": "backend",
+      "label": "Server actions",
+      "sublabel": "no window open",
+      "tag": "Joshu API",
+      "pos": [310, 240],
+      "size": [190, 64],
+      "sources": [
+        {"path": "src/appInvokeApi.ts", "line": 155, "end_line": 200, "label": "POST /api/apps/:appId/invoke"},
+        {"path": "arozos/subservice/excalidraw/joshu.app.json", "line": 22, "end_line": 130, "label": "six jWhiteboard actions"}
+      ]
+    },
+    {
+      "id": "mediaservice",
+      "type": "backend",
+      "label": "Media service",
+      "sublabel": "check, rename, thumbnail",
+      "tag": "Joshu API",
+      "pos": [600, 240],
+      "size": [200, 64],
+      "sources": [
+        {"path": "src/excalidraw/media.ts", "line": 216, "end_line": 316, "label": "addMediaCard"},
+        {"path": "src/excalidraw/mediaTools.ts", "line": 106, "end_line": 173, "label": "ffprobe and ffmpeg"}
+      ]
+    },
+    {
+      "id": "mediafolder",
+      "type": "database",
+      "label": "Media folder",
+      "sublabel": "<name>.media/ and .thumbs",
+      "pos": [940, 240],
+      "size": [200, 64],
+      "sources": [
+        {"path": "src/excalidraw/paths.ts", "line": 18, "end_line": 60, "label": "media folder path"}
+      ]
+    },
+    {
+      "id": "items",
+      "type": "database",
+      "label": "Items and history",
+      "sublabel": "kinds media and scene",
+      "pos": [940, 400],
+      "size": [200, 64],
+      "sources": [
+        {"path": "packages/whiteboard-cwm/src/types.ts", "line": 1, "end_line": 52, "label": "item kinds"},
+        {"path": "src/excalidraw/media.ts", "line": 260, "end_line": 293, "label": "media card event"}
+      ]
+    },
+    {
+      "id": "routes",
+      "type": "backend",
+      "label": "Whiteboard routes",
+      "sublabel": "/joshu/api/excalidraw/",
+      "tag": "desktop session",
+      "pos": [1260, 320],
+      "size": [220, 64],
+      "sources": [
+        {"path": "src/excalidrawApi.ts", "line": 149, "end_line": 164, "label": "GET /cwm/events"},
+        {"path": "src/excalidrawMediaApi.ts", "line": 225, "end_line": 232, "label": "GET /view"},
+        {"path": "src/excalidrawMediaApi.ts", "line": 303, "end_line": 399, "label": "GET /media/file and /media/thumb"}
+      ]
+    },
+    {
+      "id": "window",
+      "type": "frontend",
+      "label": "jWhiteboard window",
+      "sublabel": "controller and sync",
+      "pos": [1260, 560],
+      "size": [220, 64],
+      "sources": [
+        {"path": "apps/excalidraw/src/cwm/useCwmWorkspace.ts", "line": 389, "end_line": 404, "label": "check every 5 s"},
+        {"path": "apps/excalidraw/src/cwm/mediaSync.ts", "line": 17, "end_line": 135, "label": "events check, thumbnails"},
+        {"path": "apps/excalidraw/src/main.tsx", "line": 787, "end_line": 801, "label": "double-click opens the viewer"}
+      ]
+    },
+    {
+      "id": "drawing",
+      "type": "frontend",
+      "label": "Drawing",
+      "sublabel": "adds missing elements",
+      "pos": [940, 560],
+      "size": [200, 64],
+      "sources": [
+        {"path": "apps/excalidraw/src/cwm/mediaMaterializer.ts", "line": 465, "end_line": 480, "label": "materializeMediaItems"}
+      ]
+    },
+    {
+      "id": "phone",
+      "type": "external",
+      "label": "Owner on a phone",
+      "sublabel": "whiteboard link",
+      "pos": [310, 720],
+      "size": [190, 64]
+    },
+    {
+      "id": "signin",
+      "type": "security",
+      "label": "Desktop sign-in",
+      "sublabel": "GET /joshu/whiteboard",
+      "pos": [600, 720],
+      "size": [200, 64],
+      "sources": [
+        {"path": "src/whiteboardViewPage.ts", "line": 112, "end_line": 126, "label": "page route, sign-in redirect"},
+        {"path": "src/httpLocalhost.ts", "line": 78, "end_line": 86, "label": "ArozOS session check"}
+      ]
+    },
+    {
+      "id": "viewpage",
+      "type": "frontend",
+      "label": "Whiteboard view",
+      "sublabel": "GET /view, view mode",
+      "pos": [940, 720],
+      "size": [200, 64],
+      "sources": [
+        {"path": "apps/excalidraw/src/view.tsx", "line": 46, "end_line": 67, "label": "load and draw in memory"}
+      ]
+    },
+    {
+      "id": "viewer",
+      "type": "frontend",
+      "label": "Media viewer",
+      "sublabel": "plays the media file",
+      "pos": [1260, 720],
+      "size": [220, 64],
+      "sources": [
+        {"path": "apps/excalidraw/src/media/MediaViewer.tsx", "line": 37, "end_line": 55, "label": "file check, missing file"},
+        {"path": "apps/excalidraw/src/media/MediaViewer.tsx", "line": 153, "end_line": 181, "label": "viewer component"}
+      ]
+    }
+  ],
+  "boundaries": [
+    {"kind": "security-group", "label": "Control plane", "wraps": ["bodega"]},
+    {"kind": "region", "label": "Files of the owner", "wraps": ["mediafolder", "items"]},
+    {"kind": "region", "label": "jWhiteboard in a browser", "wraps": ["drawing", "window", "viewpage", "viewer"]}
+  ],
+  "connections": [
+    {"id": "owner-asks", "from": "owner", "to": "companion", "label": "asks for a file", "variant": "emphasis"},
+    {"id": "companion-calls-route", "from": "companion", "to": "mediaroute", "label": "media_make", "variant": "emphasis"},
+    {"id": "route-buys", "from": "mediaroute", "to": "bodega", "label": "buys the file", "variant": "emphasis"},
+    {"id": "route-adds-card", "from": "mediaroute", "to": "mediaservice", "label": "file in folder, addMediaCard", "variant": "emphasis", "fromSide": "bottom", "toSide": "top"},
+    {"id": "companion-actions", "from": "companion", "to": "actions", "label": "invoke", "fromSide": "bottom", "toSide": "top"},
+    {"id": "actions-to-service", "from": "actions", "to": "mediaservice", "label": "addMedia"},
+    {"id": "service-writes-file", "from": "mediaservice", "to": "mediafolder", "label": "rename, thumbnail", "variant": "emphasis"},
+    {"id": "service-writes-item", "from": "mediaservice", "to": "items", "label": "media card event", "variant": "emphasis", "fromSide": "bottom", "toSide": "left"},
+    {"id": "routes-read-folder", "from": "routes", "to": "mediafolder", "label": "file, thumbnail", "variant": "dashed", "fromSide": "left", "toSide": "right"},
+    {"id": "routes-read-items", "from": "routes", "to": "items", "label": "events, items", "variant": "dashed", "fromSide": "left", "toSide": "right"},
+    {"id": "window-polls", "from": "window", "to": "routes", "label": "GET /events every 5 s", "variant": "emphasis", "fromSide": "top", "toSide": "bottom"},
+    {"id": "window-draws", "from": "window", "to": "drawing", "label": "new items", "variant": "emphasis"},
+    {"id": "window-opens-viewer", "from": "window", "to": "viewer", "label": "double-click", "fromSide": "bottom", "toSide": "top"},
+    {"id": "viewer-reads-file", "from": "viewer", "to": "routes", "label": "GET /media/file", "fromSide": "right", "toSide": "right"},
+    {"id": "phone-opens-link", "from": "phone", "to": "signin", "label": "opens link", "variant": "security"},
+    {"id": "signin-to-view", "from": "signin", "to": "viewpage", "label": "session ok", "variant": "security"},
+    {"id": "view-draws", "from": "viewpage", "to": "drawing", "label": "same code, in memory", "fromSide": "top", "toSide": "bottom"},
+    {"id": "view-opens-viewer", "from": "viewpage", "to": "viewer", "label": "tap opens"}
+  ],
+  "cards": [
+    {"dot": "emerald", "title": "Checks before each write", "items": ["The media route checks the whiteboard, the row, and the references before it pays", "The media service takes only a file inside the media folder that ffprobe reads", "Only the box writes an item of kind media"]},
+    {"dot": "cyan", "title": "Where the files are", "items": ["The media file stays in Planning/<name>.media/", "The whiteboard file holds thumbnails, never a media file", "With no whiteboard, the file goes to the Desktop"]},
+    {"dot": "rose", "title": "Who can read a file", "items": ["Each media route needs a desktop session that ArozOS confirms, or localhost", "The owner signs in one time on a phone", "A request names a media card id, never a file path"]}
+  ]
+}

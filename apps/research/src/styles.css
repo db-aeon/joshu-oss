@@ -6,10 +6,6 @@
   --serif: "Newsreader", "Iowan Old Style", Georgia, serif;
 }
 
-body {
-  min-width: 720px;
-}
-
 .shell {
   max-width: 1040px;
   margin: 0 auto;
@@ -441,4 +437,69 @@ select:focus {
 .update-theme p {
   margin: 0 0 8px;
   line-height: 1.5;
+}
+
+/* A phone and a narrow window: one column, tap targets of 44 pixels, no sideways scroll
+   (change mobile-view, design D8). */
+@media (max-width: 719px) {
+  .shell {
+    padding: 20px 16px 48px;
+  }
+  h1 {
+    font-size: 32px;
+  }
+  .top,
+  .detail-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+  }
+  .panel {
+    padding: 16px;
+  }
+  .panel-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .row-button {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .card-side {
+    align-items: flex-start;
+    text-align: left;
+  }
+  .lanes li {
+    grid-template-columns: 1fr;
+  }
+  .lanes .reason {
+    grid-column: 1;
+  }
+  .columns {
+    grid-template-columns: 1fr;
+  }
+  .actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .form .field.row {
+    flex-direction: column;
+    gap: 18px;
+  }
+  .digest {
+    overflow-wrap: anywhere;
+  }
+  button,
+  .chip,
+  .segmented button,
+  textarea,
+  input[type="time"],
+  select {
+    min-height: 44px;
+  }
+  .ghost,
+  .back {
+    min-width: 44px;
+  }
 }

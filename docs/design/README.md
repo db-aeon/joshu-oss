@@ -2,6 +2,10 @@
 
 Joshu OSS ships a **Vanilla** ArozOS desktop theme and a shared CSS package for subservices. Branded fleet assets (JDL paper shell, custom icons) are **not** in this repository.
 
+## UX principles
+
+The rules for what the owner sees, hears, or has to do, on the desktop and in messages, are in [`ux-principles.md`](ux-principles.md).
+
 ## Shared CSS (`@joshu/design-system`)
 
 Tokens and base styles live under [`packages/design-system/`](../../packages/design-system/):
@@ -13,6 +17,8 @@ Tokens and base styles live under [`packages/design-system/`](../../packages/des
 | `base.css` | Resets and defaults |
 
 Vite subservices import typography → tokens → base, then local `styles.css`.
+
+jChat (`apps/hermes-chat`) is the exception: it uses the newer tokens in `packages/design-system/box-ui/` with Tailwind 4, and it serves Inter and JetBrains Mono itself. See [`../technical-reference/jchat.md`](../technical-reference/jchat.md).
 
 After changing the package, run:
 

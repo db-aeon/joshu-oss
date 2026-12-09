@@ -13,6 +13,8 @@ const LEGACY_KIND_MAP: Readonly<Record<string, CwmObjectKind>> = {
   note: "note",
   open_question: "open_question",
   decision: "decision",
+  media: "media",
+  scene: "scene",
   Source: "note",
   Extract: "note",
   Claim: "note",
@@ -27,8 +29,9 @@ const LEGACY_KIND_MAP: Readonly<Record<string, CwmObjectKind>> = {
 };
 
 /**
- * Map any stored/agent kind string (including the old 11-kind vocabulary) onto the three
- * simplified kinds.
+ * Map any stored/agent kind string (including the old 11-kind vocabulary) onto the item
+ * kinds. Only the exact strings `media` and `scene` give those two kinds; each other unknown
+ * string still gives `note`.
  */
 export function normalizeCwmObjectKind(raw: unknown): CwmObjectKind {
   if (typeof raw !== "string") return "note";
@@ -105,6 +108,13 @@ export function normalizeCwmObjectRecord(object: CwmObject | Record<string, unkn
   if (record.metadata && typeof record.metadata === "object") {
     (result as { metadata?: CwmObject["metadata"] }).metadata =
       record.metadata as CwmObject["metadata"];
+  }
+  // The typed fields pass through unchanged. Validation checks them against the kind.
+  if (record.media !== undefined) {
+    (result as { media?: CwmObject["media"] }).media = record.media as CwmObject["media"];
+  }
+  if (record.scene !== undefined) {
+    (result as { scene?: CwmObject["scene"] }).scene = record.scene as CwmObject["scene"];
   }
   return result;
 }

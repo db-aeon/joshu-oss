@@ -34,6 +34,7 @@ import {
   queueOwnerReplyTask,
 } from "./ownerReplyCron.js";
 import { isOwnerReplyEligible } from "./ownerReplyEligibility.js";
+import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import {
   listActiveCoordinationForScope,
   resolveCoordinationScope,
@@ -457,6 +458,15 @@ export function registerEaTriageRoutes(router: Router, opts: { projectRoot: stri
 
   /** Create ready owner_reply task (ingress — do not use Hermes kanban_create). */
   router.post("/api/ea/owner-reply/tasks", async (req: Request, res: Response) => {
+    // With switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new owner-reply task (change
+    // owner-email-companion-turn); the handoff route stays for tasks that were open at the release.
+    if (isOwnerProjectsEnabled()) {
+      res.status(410).json({
+        error: "owner_reply_retired",
+        detail: "An email of the owner to the companion alone is a companion turn; mail ingress makes no owner-reply task.",
+      });
+      return;
+    }
     const filesRoot = filesRootFromProject(opts.projectRoot);
     if (!filesRoot) {
       res.status(503).json({ error: "JOSHU_FILES_ROOT unavailable" });

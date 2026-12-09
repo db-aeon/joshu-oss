@@ -1,2 +1,2 @@
-# Host overlay for boot scripts. Empty means “use the image” (.image/scripts).
-# Patch on demand: bash scripts/hotpatch-boot.sh root@box scripts/lib/arozos-desktop-shortcuts.sh
+# Host overlay for boot scripts on a Compose host (deprecated runtime). Empty means "use the image" (.image/scripts).
+# Patch on demand: copy the script to /opt/joshu/hotfix/scripts/<path> on the host. Single-container mode has no overlay.

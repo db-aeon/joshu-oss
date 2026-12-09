@@ -42,11 +42,13 @@ The skill works alone. It uses these skills when you install them too:
 - A tool that starts a subagent, for the cold read. Without one, the skill runs the cold read in the same session and says so in its process log.
 - Web access, to read the newest version of the humanizer guide. Without it, the skill uses its local copy in `references/humanizer.md`.
 
+The block `metadata.joshu` in the front matter of `SKILL.md` and the file `harness-checks.json` are for Joshu boxes only, where the skill runs in the skill harness pi with step checks. Other agent harnesses ignore them.
+
 ## Licenses
 
 | File | License |
 |------|---------|
-| `SKILL.md`, `README.md` | AGPL-3.0, like the rest of `joshu-oss` |
+| `SKILL.md`, `README.md`, `harness-checks.json` | AGPL-3.0, like the rest of `joshu-oss` |
 | `references/technical-writing-guide.md`, Part I | A summary of *The Pyramid Principle*, published here with permission |
 | `references/technical-writing-guide.md`, Parts II and III | From Google Technical Writing One and Two, under the Creative Commons Attribution 4.0 License. Code samples are under the Apache 2.0 License. |
 | `references/humanizer.md` | A copy of `blader/humanizer`, under the MIT License. The license text is at the end of the file. |

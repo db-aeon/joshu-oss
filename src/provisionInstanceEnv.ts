@@ -14,6 +14,22 @@ function instanceEnvPath(): string | null {
   return fs.existsSync(path) ? path : null;
 }
 
+/**
+ * The value of one KEY=VALUE line, as `source` in bash reads it. scripts/patch-instance-env.mjs
+ * writes a value in double quotes with `\` and `"` escaped, so a double-quoted value loses the
+ * backslash before `\`, `"`, `$`, and a backquote. A single-quoted value has no escapes.
+ */
+export function parseInstanceEnvValue(raw: string): string {
+  const value = raw.trim();
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1);
+  }
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\([\\"$`])/g, "$1");
+  }
+  return value;
+}
+
 /** Parse KEY=VALUE lines (no export, no quotes required). */
 export function readProvisionInstanceEnv(): Record<string, string> {
   const path = instanceEnvPath();
@@ -33,14 +49,7 @@ export function readProvisionInstanceEnv(): Record<string, string> {
       const eq = trimmed.indexOf("=");
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
-      let value = trimmed.slice(eq + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      vars[key] = value;
+      vars[key] = parseInstanceEnvValue(trimmed.slice(eq + 1));
     }
 
     cached = { path, mtimeMs: stat.mtimeMs, vars };

@@ -175,7 +175,11 @@ def _realign_timezone() -> Dict[str, Any]:
             continue
         if stored.tzinfo is None or stored.utcoffset() == stored.astimezone(tz).utcoffset():
             continue
-        next_run = compute_next_run(schedule)
+        # A job with its own zone does not follow the owner timezone. Hermes v0.23 wants the zone
+        # of the job on every next-run computation (change hermes-v0234-upgrade).
+        if job.get("timezone"):
+            continue
+        next_run = compute_next_run(schedule, timezone=job.get("timezone"))
         if not next_run or next_run == stored_raw:
             continue
         update_job(job["id"], {"next_run_at": next_run})

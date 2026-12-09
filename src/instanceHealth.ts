@@ -19,7 +19,10 @@ import { edgeCheckPlan, probeEdge } from "./edgeHealth.js";
 import { isDirectLocalhostRequest } from "./httpLocalhost.js";
 import type { CapabilitiesComponent } from "./featureChecks.js";
 import { getFailureReport, type FailureReport } from "./instanceFailures.js";
+import { officeEditorHealth, type OfficeEditorState } from "./office/officeEditor.js";
+import type { WhiteboardMediaUsage } from "./excalidraw/mediaUsage.js";
 import { resolveJoshuIdentity } from "./joshuIdentity.js";
+import { hermesUpgradeBackupFailure } from "./joshuStateDir.js";
 import { socialSourcesHealth, type SocialSourcesHealth } from "./research/social/health.js";
 import {
   syncCompanionIdentityFromEnv,
@@ -134,6 +137,11 @@ export interface InstanceHealthReport {
     failures: FailureReport | { ok: false; scanError: string };
     // Feature checks (change box-capability-checks). Informational: never gates health.
     capabilities?: CapabilitiesComponent;
+    // The office editor (change office-editor). Informational: never gates health.
+    office: { state: OfficeEditorState };
+    // Space that the media folders of the whiteboards take (change media-studio-board).
+    // Informational: never gates health.
+    whiteboardMedia?: WhiteboardMediaUsage;
   };
   uptimeSec: number;
 }
@@ -157,6 +165,8 @@ export function registerInstanceHealthRoutes(
     connectorsMcpRequired?: boolean;
     /** Component `capabilities`: answers from config and stored results, never calls a service. */
     capabilities?: () => CapabilitiesComponent;
+    /** Component `whiteboardMedia`: the space of the media folders, from a cached walk. */
+    whiteboardMedia?: () => Promise<WhiteboardMediaUsage>;
   },
 ): void {
   router.get("/api/instance/version", (_req: Request, res: Response) => {
@@ -189,9 +199,16 @@ export function registerInstanceHealthRoutes(
     // Caddy on :443, or Caddy on :8080 and the Cloudflare Tunnel in single-container mode.
     const edgePlan = edgeCheckPlan((name) => instanceEnvTrim(name, ""));
     const edgeExpected = edgePlan.expected;
-    const [arozosOk, edgeOk] = await Promise.all([
+    const [arozosOk, edgeOk, office] = await Promise.all([
       arozosExpected ? probeHttpLocal(arozPort) : Promise.resolve(true),
       probeEdge(edgePlan, { tcp: probeTcpLocal, http200: probeHttp200 }),
+      officeEditorHealth(
+        (name) => instanceEnvTrim(name, ""),
+        // The healthcheck answers before the editor script exists, so check api.js as well.
+        async () =>
+          (await probeHttp200("http://127.0.0.1:8793/healthcheck")) &&
+          (await probeHttp200("http://127.0.0.1:8793/web-apps/apps/api/documents/api.js")),
+      ),
     ]);
 
     // Prefer instance.env (agent patches it pre-recreate) then process env, matching
@@ -227,12 +244,20 @@ export function registerInstanceHealthRoutes(
       ok: false as const,
       scanError: (err as Error).message,
     }));
+    // A walk that fails leaves the component out. It must not fail the health check.
+    const whiteboardMedia = deps.whiteboardMedia
+      ? await deps.whiteboardMedia().catch(() => undefined)
+      : undefined;
 
+    const hermesBackupFailure = hermesUpgradeBackupFailure();
     const components = {
       joshu: { ok: true },
       // Cloud boxes have no local Chromium on :9377. The shared browser is Browser Use.
       camofox: { ok: cloudBrowserEnabled() || camofox.reachable },
-      hermes: { ok: hermes.available },
+      hermes: {
+        ok: hermes.available && !hermesBackupFailure,
+        ...(hermesBackupFailure ? { upgradeBackupFailed: hermesBackupFailure } : {}),
+      },
       hindsight,
       gbrain: {
         ok: gbrain.ok,
@@ -256,6 +281,8 @@ export function registerInstanceHealthRoutes(
       last30days: socialSourcesHealth(),
       failures,
       ...(deps.capabilities ? { capabilities: deps.capabilities() } : {}),
+      office,
+      ...(whiteboardMedia ? { whiteboardMedia } : {}),
     };
 
     const connectorsMcpRequired = deps.connectorsMcpRequired !== false;

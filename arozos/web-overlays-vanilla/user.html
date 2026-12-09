@@ -5,8 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
     <title>Joshu — Create account</title>
     <!-- Joshu first account page. Built from the ArozOS e3819d1 user.html. Joshu changes:
-         title, icon, auth CSS, Joshu colors, the three texts below without a locale
-         attribute (so the locale file does not replace them), and the version bar. -->
+         title, icon, auth CSS, Joshu colors, the texts below without a locale
+         attribute (so the locale file does not replace them), the version bar, the
+         username hint, and clear messages when the box refuses or cannot answer a
+         register request (change desktop-owner-account). -->
     <link rel="icon" href="img/public/joshu-icon.svg?v={{joshu_overlay_version}}" type="image/svg+xml">
     <link rel="stylesheet" href="script/joshu-auth-pages.css?v={{joshu_overlay_version}}">
     <script src="script/jquery.min.js"></script>
@@ -128,6 +130,24 @@
     }
 
     .uu-req { color: var(--uu-danger); margin-left: 2px; }
+
+    .uu-hint {
+        font-size: 12px;
+        color: var(--uu-dim);
+        margin-top: 6px;
+        line-height: 1.5;
+    }
+
+    #uu-info {
+        display: none;
+        background: rgba(26,115,232,0.06);
+        border: 1px solid rgba(26,115,232,0.20);
+        border-radius: 4px;
+        padding: 10px 12px;
+        margin-bottom: 16px;
+        font-size: 13px;
+        color: var(--uu-text);
+    }
 
     .uu-input {
         width: 100%;
@@ -266,7 +286,9 @@
             <label class="uu-label" for="username">
                 <span locale="user/username">Username</span><span class="uu-req">*</span>
             </label>
-            <input id="username" class="uu-input" type="text" autocomplete="username">
+            <input id="username" class="uu-input" type="text" autocomplete="username" inputmode="email"
+                   autocapitalize="none" autocorrect="off" spellcheck="false">
+            <div class="uu-hint">Use the email address that you used to sign up for Joshu.</div>
         </div>
 
         <div class="uu-field">
@@ -295,6 +317,7 @@
         <div id="uu-note"><span class="uu-req">*</span> <span locale="user/required-note">This field is required</span></div>
 
         <div id="uu-err"></div>
+        <div id="uu-info"></div>
 
         <div class="uu-divider"></div>
 
@@ -369,6 +392,7 @@ function createUser() {
     /* Clear previous errors */
     $(".uu-input").removeClass("error");
     $("#uu-err").hide();
+    $("#uu-info").hide();
 
     if (username === "") {
         $("#username").addClass("error");
@@ -386,26 +410,74 @@ function createUser() {
     if (!valid) return;
 
     $.post("system/auth/register", { username: username, password: password, group: usergroup })
-        .done(function(data) {
-            if (!data.includes("Error")) {
-                $.get("system/auth/checkLogin", function(loggedIn) {
-                    if (loggedIn == true) {
-                        try {
-                            if (!(!parent.isDesktopMode)) {
-                                ao_module_parentCallback(true);
-                                parent.closeFwProcess($(window.frameElement).parent().parent().attr("windowId"));
-                                return;
-                            }
-                        } catch(e) {}
-                        window.location.href = "SystemAO/closeTabInsturction.html";
-                    } else {
-                        window.location.href = "/login.html";
-                    }
-                });
-            } else {
-                $("#uu-err").text(data).slideDown('fast');
-            }
-        });
+        .done(function(data) { handleRegisterOutcome(joshuRegisterOutcome(200, data)); })
+        .fail(function(xhr) { handleRegisterOutcome(joshuRegisterOutcome(xhr.status, xhr.responseJSON)); });
+}
+
+/* joshu-register-outcome-start */
+/* Sorts the answer to POST system/auth/register. The box answers HTTP 200 with
+   "OK" or with {"error": "..."}. While the desktop starts, the proxy answers 502 or
+   the request fails (status 0). */
+function joshuRegisterOutcome(status, data) {
+    if (status === 0 || status >= 500) {
+        return { kind: "starting" };
+    }
+    if (data === "OK") {
+        return { kind: "ok" };
+    }
+    var error = (data && typeof data === "object" && data.error) ? String(data.error)
+        : (typeof data === "string" ? data : "");
+    if (error === "joshu-owner-user-mismatch") {
+        return { kind: "wrong-user" };
+    }
+    if (error.indexOf("Login is needed") !== -1) {
+        return { kind: "account-exists" };
+    }
+    if (status === 200 && error.indexOf("Error") === -1 && !(data && data.error)) {
+        return { kind: "ok" };
+    }
+    return { kind: "error", text: error || "The box could not create the account. Try again." };
+}
+/* joshu-register-outcome-end */
+
+function showRegisterError(text) {
+    $("#uu-err").text(text).slideDown('fast');
+}
+
+function handleRegisterOutcome(outcome) {
+    if (outcome.kind === "wrong-user") {
+        $("#username").addClass("error");
+        showRegisterError("This box is set up for a different email address. Use the email address that you used to sign up for Joshu.");
+        return;
+    }
+    if (outcome.kind === "starting") {
+        $("#uu-info").text("Your desktop is still starting. Wait one minute, then click Create account again.").slideDown('fast');
+        return;
+    }
+    if (outcome.kind === "account-exists") {
+        $("#uu-info").text("Your account is ready. Opening the sign-in page...").slideDown('fast');
+        setTimeout(function() { window.location.href = "/login.html"; }, 2500);
+        return;
+    }
+    if (outcome.kind === "error") {
+        showRegisterError(outcome.text);
+        return;
+    }
+    /* The account exists now. */
+    $.get("system/auth/checkLogin", function(loggedIn) {
+        if (loggedIn == true) {
+            try {
+                if (!(!parent.isDesktopMode)) {
+                    ao_module_parentCallback(true);
+                    parent.closeFwProcess($(window.frameElement).parent().parent().attr("windowId"));
+                    return;
+                }
+            } catch(e) {}
+            window.location.href = "SystemAO/closeTabInsturction.html";
+        } else {
+            window.location.href = "/login.html";
+        }
+    });
 }
 
 function cancel() {

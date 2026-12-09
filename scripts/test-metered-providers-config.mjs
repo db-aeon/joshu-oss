@@ -15,7 +15,7 @@ process.env.JOSHU_COMPOSE_ENV_FILE = path.join(stateDir, "no-instance.env");
 process.env.JOSHU_STATE_DIR = stateDir;
 
 const config = await import("../src/meteredProviders/config.ts");
-const { MEDIA_PLUGIN, routerToolsetActive, syncMediaBackend, syncMeteredProviderMcpServers, toolsetsWithMeteredProviders } = await import(
+const { MEDIA_PLUGIN, MEDIA_TOOLSET, routerToolsetActive, syncMediaBackend, syncMeteredProviderMcpServers, toolsetsWithMeteredProviders } = await import(
   "../src/meteredProviders/hermesConfig.ts"
 );
 const {
@@ -184,8 +184,41 @@ cases.push(
     const result = syncMediaBackend(config, toolsets, routerToolsetActive(activeToolsets));
     assert.deepEqual(result, { changed: true, pluginsChanged: true });
     assert.deepEqual(mediaState(config), { plugin: true, image: "joshu", video: "joshu" });
-    assert.deepEqual(toolsets, ["web", "image_gen", "video_gen"]);
+    assert.deepEqual(toolsets, ["web", "image_gen", "video_gen", "joshu-media"]);
     assert.deepEqual(syncMediaBackend(config, toolsets, true), { changed: false, pluginsChanged: false }, "a second sync changes nothing");
+  }],
+  // Tool media_make of plugin joshu-media (change media-studio-board, task 6.5). Hermes has the tool
+  // when the plugin is enabled and its toolset is in the list of the platform.
+  ["media: tool media_make is on with a balance above zero", async () => {
+    useRelay(router);
+    await loadBalance(4.2);
+    const { activeToolsets } = syncMeteredProviderMcpServers({}, stateDir);
+    assert.equal(MEDIA_TOOLSET, "joshu-media");
+    // A box with a platform list, and a box that has none yet.
+    const config = { platform_toolsets: { api_server: ["hermes-api-server", "kanban"], telegram: ["hermes-telegram"] } };
+    const toolsets = ["web"];
+    syncMediaBackend(config, toolsets, routerToolsetActive(activeToolsets));
+    assert.ok(config.plugins.enabled.includes(MEDIA_PLUGIN), "the plugin that registers the tool is enabled");
+    assert.ok(toolsets.includes(MEDIA_TOOLSET), "Kanban workers have the tool");
+    assert.deepEqual(config.platform_toolsets.api_server, ["hermes-api-server", "kanban", "joshu-media"]);
+    assert.deepEqual(config.platform_toolsets.telegram, ["hermes-telegram"], "other platform lists stay");
+    assert.deepEqual(syncMediaBackend(config, toolsets, true), { changed: false, pluginsChanged: false });
+    const fresh = {};
+    syncMediaBackend(fresh, [], true);
+    assert.deepEqual(fresh.platform_toolsets.api_server, ["hermes-api-server", "joshu-media"]);
+  }],
+  ["media: no tool media_make with a balance of $0", async () => {
+    useRelay(router);
+    await loadBalance(0);
+    const { activeToolsets } = syncMeteredProviderMcpServers({}, stateDir);
+    const config = { plugins: { enabled: ["joshu-research", MEDIA_PLUGIN] }, platform_toolsets: { api_server: ["hermes-api-server", "kanban", "joshu-media"] } };
+    const toolsets = ["web", "image_gen", "video_gen", "joshu-media"];
+    const result = syncMediaBackend(config, toolsets, routerToolsetActive(activeToolsets));
+    assert.deepEqual(result, { changed: true, pluginsChanged: true });
+    assert.ok(!config.plugins.enabled.includes(MEDIA_PLUGIN), "the plugin is off, so Hermes registers no tool media_make");
+    assert.ok(!toolsets.includes(MEDIA_TOOLSET));
+    assert.deepEqual(config.platform_toolsets.api_server, ["hermes-api-server", "kanban"]);
+    assert.deepEqual(syncMediaBackend(config, toolsets, false), { changed: false, pluginsChanged: false });
   }],
   ["media: router direct with a router API key turns the joshu media backend on", async () => {
     process.env[router.modeEnv] = "direct";

@@ -106,3 +106,39 @@ test("handoff rendering stays bounded for large accepted workspaces", () => {
   assert.ok(renderedEvidence > 0 && renderedEvidence <= 12);
   assert.match(markdown, /## Dismissed decisions/);
 });
+
+test("media cards and storyboard rows are in no group of the handoff", () => {
+  const media = {
+    ...object("obj-0001", "media", "accepted", "Blue bottle on a rock"),
+    media: { mediaKind: "picture", file: "obj-0001-blue-bottle.png", source: "companion" },
+  };
+  const scene = {
+    ...object("scene-1", "scene", "accepted", ""),
+    scene: { number: 1, sees: "A hiker", hears: "Water", seconds: 5, status: "approved" },
+  };
+  const workspace = {
+    ...createEmptyWorkspace({ id: "board" }),
+    mediaCounter: 1,
+    objects: {
+      "obj-0001": media,
+      "scene-1": scene,
+      evidence: object("evidence", "note", "accepted"),
+    },
+  };
+  const classified = classifyCwmHandoff(workspace);
+  assert.deepEqual(
+    classified.evidence.map((entry) => entry.id),
+    ["evidence"],
+  );
+  assert.equal(classified.decisionsAndCommitments.length, 0);
+  assert.equal(classified.unresolvedQuestions.length, 0);
+
+  const markdown = renderCwmSessionMarkdown({
+    workspace,
+    boardPath: "Planning/board.excalidraw",
+    consolidatedAt: timestamp,
+  });
+  assert.ok(markdown.includes("evidence"));
+  assert.ok(!markdown.includes("obj-0001"));
+  assert.ok(!markdown.includes("A hiker"));
+});

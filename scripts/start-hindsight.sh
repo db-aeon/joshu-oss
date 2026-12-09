@@ -93,6 +93,13 @@ fi
 
 mkdir -p "$(dirname "${log_file}")"
 
+# Hindsight reranks through OpenRouter when HINDSIGHT_API_RERANKER_PROVIDER=openrouter (its
+# provider openrouter: cohere/rerank-v3.5 at openrouter.ai/api/v1/rerank, key
+# HINDSIGHT_API_RERANKER_OPENROUTER_API_KEY). A rerank request carries no provider preferences,
+# so the guardrail of the OpenRouter workspace keeps it off providers that train on prompts
+# (spec model-provider-privacy, requirement "Hindsight reranks through OpenRouter under the
+# workspace guardrail").
+
 # Give Hindsight a private copy of the Google reranker key.
 # On a box, the key is on the host in /etc/joshu/secrets, and the stack mounts /etc/joshu read-only.
 # The host owner and mode of the key cannot follow the uid and gid of user hindsight, which can

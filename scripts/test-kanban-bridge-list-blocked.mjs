@@ -22,11 +22,11 @@ const bridgePath = path.join(__dirname, "hermes-kanban-bridge.py");
 // Source checks.
 {
   const source = readFileSync(bridgePath, "utf8");
-  const action = source.slice(source.indexOf('if action == "list_blocked":'), source.indexOf("conn = kanban_db.connect(board=board)"));
+  const action = source.slice(source.indexOf('if action == "list_blocked":'), source.indexOf("conn = _connect_board(board)"));
   assert.match(action, /list_boards\(include_archived=False\)/, "list_blocked reads every board that is not archived");
   assert.match(action, /slug\.startswith\(exclude_prefix\) and slug not in include/, "list_blocked skips excluded boards");
   assert.ok(
-    source.indexOf('if action == "list_blocked":') < source.indexOf("conn = kanban_db.connect(board=board)"),
+    source.indexOf('if action == "list_blocked":') < source.indexOf("conn = _connect_board(board)"),
     "list_blocked runs before the bridge opens the one board of the payload",
   );
 }

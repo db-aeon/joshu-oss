@@ -1,0 +1,20 @@
+{
+  "name": "@joshu/hermes-gateway-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Client of the Hermes gateway socket, copied from Hermes apps/shared (MIT)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./node": "./dist/node/gateway-client.js",
+    "./types": "./dist/gateway-types.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}

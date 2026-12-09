@@ -59,6 +59,11 @@ export class CamofoxSessionCoordinator {
     });
   }
 
+  /** Drop the connection to the browser. The browser keeps running (the end of a browser handoff). */
+  disconnect(): void {
+    this.cdp?.disconnect();
+  }
+
   private session(): ChromiumCdpSession {
     if (!this.cdp) throw new Error("shared browser not started");
     return this.cdp;
@@ -88,6 +93,20 @@ export class CamofoxSessionCoordinator {
 
   async currentTab(): Promise<CamofoxTab | undefined> {
     return this.session().currentTab();
+  }
+
+  /** The page that the agent staged for a browser handoff (the visible page). */
+  async stagedTab(): Promise<CamofoxTab | undefined> {
+    return this.session().stagedTab();
+  }
+
+  /** Keep the page of a pending browser handoff as the primary page while `active()` is true. */
+  async pinTab(tabId: string, active: () => boolean): Promise<void> {
+    return this.session().pinTab(tabId, active);
+  }
+
+  unpin(): void {
+    this.cdp?.unpin();
   }
 
   async ensureTab(url?: string, opts?: { navigateExisting?: boolean }): Promise<CamofoxTab> {

@@ -1,0 +1,449 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How an owner request becomes a task and comes back to the owner",
+    "output": ".archify/technical-reference/owner-projects.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "5732f6523cad537443da91699965d78d3bf55722"
+    }
+  },
+  "components": [
+    {
+      "id": "owner",
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "text, Slack, Telegram, jChat",
+      "pos": [
+        40,
+        320
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "webhook",
+      "type": "backend",
+      "label": "Twilio webhook",
+      "sublabel": "STOP, HELP, approval replies",
+      "pos": [
+        300,
+        140
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/twilioSmsGateway.ts",
+          "line": 184,
+          "end_line": 220,
+          "label": "handleOwnerProjectsSms"
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "backend",
+      "label": "Hermes gateway",
+      "sublabel": "one turn for each message",
+      "pos": [
+        580,
+        320
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-owner-projects/platforms.py",
+          "line": 273,
+          "end_line": 304,
+          "label": "platform joshu_sms"
+        },
+        {
+          "path": "src/hermesApi.ts",
+          "line": 599,
+          "end_line": 660,
+          "label": "syncOwnerProjectsGatewaySettings"
+        }
+      ]
+    },
+    {
+      "id": "plugin",
+      "type": "backend",
+      "label": "Plugin hooks",
+      "sublabel": "project block, Slack window",
+      "pos": [
+        880,
+        140
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-owner-projects/hooks.py",
+          "line": 89,
+          "end_line": 104,
+          "label": "pre_llm_call"
+        },
+        {
+          "path": ".hermes/plugins/joshu-owner-projects/hooks.py",
+          "line": 259,
+          "end_line": 283,
+          "label": "pre_gateway_dispatch"
+        }
+      ]
+    },
+    {
+      "id": "mcp",
+      "type": "backend",
+      "label": "Connectors MCP",
+      "sublabel": "task and project tools",
+      "pos": [
+        880,
+        320
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "scripts/lib/owner-projects-mcp.mjs",
+          "line": 17,
+          "end_line": 46,
+          "label": "task_start"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Joshu task API",
+      "sublabel": "tasks, projects, block",
+      "pos": [
+        1180,
+        320
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerTasks/service.ts",
+          "line": 375,
+          "end_line": 440,
+          "label": "startTask"
+        },
+        {
+          "path": "src/ownerTasks/routes.ts",
+          "line": 164,
+          "end_line": 168,
+          "label": "GET /api/owner-projects/block"
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "type": "database",
+      "label": "Task files",
+      "sublabel": "waits on, held, origin",
+      "pos": [
+        1180,
+        500
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerTasks/taskFile.ts",
+          "line": 5,
+          "end_line": 20,
+          "label": "TaskFileStore"
+        }
+      ]
+    },
+    {
+      "id": "kanban",
+      "type": "database",
+      "label": "Project board",
+      "sublabel": "goal-mode, tenant owner",
+      "pos": [
+        1480,
+        320
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerTasks/service.ts",
+          "line": 422,
+          "end_line": 436,
+          "label": "kanban create --goal"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Kanban worker",
+      "sublabel": "until done or blocked",
+      "pos": [
+        1480,
+        140
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "inbox",
+      "type": "backend",
+      "label": "Owner inbox",
+      "sublabel": "joshu_inbox wake turn",
+      "pos": [
+        1480,
+        680
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerTasks/service.ts",
+          "line": 360,
+          "end_line": 373,
+          "label": "subscribeInbox, mode wake"
+        },
+        {
+          "path": ".hermes/plugins/joshu-owner-projects/platforms.py",
+          "line": 305,
+          "end_line": 336,
+          "label": "platform joshu_inbox"
+        }
+      ]
+    },
+    {
+      "id": "outbox",
+      "type": "backend",
+      "label": "Owner outbox",
+      "sublabel": "route, receipt, second channel",
+      "pos": [
+        1180,
+        680
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerChannel/outbox/index.ts",
+          "line": 131,
+          "end_line": 166,
+          "label": "enqueueOwnerMessage"
+        },
+        {
+          "path": "src/ownerChannel/outbox/taskPolicy.ts",
+          "line": 158,
+          "end_line": 213,
+          "label": "taskRouteCandidates"
+        }
+      ]
+    },
+    {
+      "id": "senders",
+      "type": "backend",
+      "label": "Senders",
+      "sublabel": "SMS, email, hermes send",
+      "pos": [
+        880,
+        680
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerChannel/outbox/hermesSend.ts",
+          "line": 62,
+          "end_line": 64,
+          "label": "hermes send --to"
+        }
+      ]
+    },
+    {
+      "id": "record",
+      "type": "database",
+      "label": "Owner message record",
+      "sublabel": "each message, every channel",
+      "pos": [
+        1180,
+        860
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerChannel/messageRecord.ts",
+          "line": 43,
+          "end_line": 60,
+          "label": "OwnerMessageRecord"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "owner-texts",
+      "from": "owner",
+      "to": "webhook",
+      "label": "text message",
+      "variant": "emphasis"
+    },
+    {
+      "id": "webhook-forwards",
+      "from": "webhook",
+      "to": "gateway",
+      "label": "POST /in",
+      "variant": "emphasis"
+    },
+    {
+      "id": "owner-chats",
+      "from": "owner",
+      "to": "gateway",
+      "label": "Slack, Telegram, jChat",
+      "variant": "emphasis"
+    },
+    {
+      "id": "gateway-hooks",
+      "from": "gateway",
+      "to": "plugin",
+      "label": "each turn"
+    },
+    {
+      "id": "plugin-block",
+      "from": "plugin",
+      "to": "api",
+      "label": "GET block"
+    },
+    {
+      "id": "gateway-tools",
+      "from": "gateway",
+      "to": "mcp",
+      "label": "task_start",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mcp-api",
+      "from": "mcp",
+      "to": "api",
+      "label": "POST tasks",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-files",
+      "from": "api",
+      "to": "files",
+      "label": "write"
+    },
+    {
+      "id": "api-kanban",
+      "from": "api",
+      "to": "kanban",
+      "label": "create --goal",
+      "variant": "emphasis"
+    },
+    {
+      "id": "kanban-worker",
+      "from": "kanban",
+      "to": "worker",
+      "label": "dispatch"
+    },
+    {
+      "id": "kanban-inbox",
+      "from": "kanban",
+      "to": "inbox",
+      "label": "done or blocked",
+      "variant": "dashed"
+    },
+    {
+      "id": "inbox-outbox",
+      "from": "inbox",
+      "to": "outbox",
+      "label": "send",
+      "variant": "emphasis"
+    },
+    {
+      "id": "outbox-senders",
+      "from": "outbox",
+      "to": "senders",
+      "label": "route",
+      "variant": "emphasis"
+    },
+    {
+      "id": "outbox-record",
+      "from": "outbox",
+      "to": "record",
+      "label": "each item"
+    },
+    {
+      "id": "senders-owner",
+      "from": "senders",
+      "to": "owner",
+      "label": "result or question",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Other ways in",
+      "items": [
+        "An email of the owner reaches the mail ingress worker, which gets the block and the task tools",
+        "The voice service calls the task API with start_task and reads the block for each think call",
+        "A Slack mention at the top level of a channel gets the last 20 messages of 24 hours"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Kanban is the record",
+      "items": [
+        "A task is a goal-mode Kanban task with tenant owner",
+        "The task file adds only waits on, held, origin, named channel, and a link",
+        "A detail reclaims a running worker, so the next run reads it"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Switch JOSHU_OWNER_PROJECTS",
+      "items": [
+        "Off by default, and every path here runs only while it is on",
+        "With it off, the realtime-goal broker runs as before",
+        "Rollback: turn it off and restart the gateway"
+      ]
+    }
+  ]
+}

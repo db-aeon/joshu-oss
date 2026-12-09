@@ -2,7 +2,7 @@
  * Cheap OpenRouter chat for Day 0 inference (separate from Hermes main model).
  */
 
-import { JOSHU_OPENROUTER_CLASSIFIER_MODEL, withOpenRouterDataPolicy } from "../joshuOpenRouterDefaults.js";
+import { JOSHU_OPENROUTER_CLASSIFIER_MODEL, withOpenRouterDataPolicy, joshuOpenRouterHeaders } from "../joshuOpenRouterDefaults.js";
 import {
   type JoshuLangfuseGenerationDetails,
   type JoshuLlmTraceOpts,
@@ -172,8 +172,7 @@ async function day0ChatCompletionCore(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": "https://joshu.local",
-      "X-Title": "Joshu Day 0",
+      ...joshuOpenRouterHeaders("day0"),
     },
     body: JSON.stringify(withOpenRouterDataPolicy(body)),
   });

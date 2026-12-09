@@ -7,12 +7,12 @@ When they ask about finding notes, use this pattern.
 ## Pattern: gbrain-first, Gmail-second
 
 ```
-1. mcp_gbrain_query(query="<topic>", recency="on", limit=20)
+1. mcp__gbrain__query(query="<topic>", recency="on", limit=20)
    → Already has mirrored email content. Catches body text via semantic search
    → Source slugs like: joshus-files/connectors/mail/gmail/{account_key}/threads/<thread_id>
 
 2. For anything gbrain missed, run a live Gmail search (each owner Gmail account):
-   mcp_joshu_connectors_gmail_search_live(q="from:<owner work email> after:YYYY/MM/DD")
+   mcp__joshu_connectors__gmail_search_live(q="from:<owner work email> after:YYYY/MM/DD")
    → Owner's "notes to self" come FROM owner work email
 ```
 

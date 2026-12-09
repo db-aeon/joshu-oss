@@ -7,7 +7,17 @@ export interface CwmBoardPaths {
   readonly boardPath: string;
   readonly workspacePath: string;
   readonly eventsPath: string;
+  /** The media folder of the whiteboard: `<name>.media` next to `<name>.excalidraw`. */
+  readonly mediaFolderPath: string;
+  /** The media folder, relative to the files root, with `/` as the separator. */
+  readonly mediaFolderRelativePath: string;
+  /** The hidden folder in the media folder that holds the thumbnails. */
+  readonly thumbnailsFolderPath: string;
 }
+
+export const CWM_BOARD_SUFFIX = ".excalidraw";
+export const CWM_MEDIA_FOLDER_SUFFIX = ".media";
+export const CWM_THUMBNAILS_FOLDER = ".thumbs";
 
 function isInsideRoot(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -33,7 +43,7 @@ export function resolveCwmBoardPaths(filesRoot: string, requestedPath: string): 
   ) {
     throw new CwmInputError("path must stay within joshu's files");
   }
-  if (!portablePath.endsWith(".excalidraw")) {
+  if (!portablePath.endsWith(CWM_BOARD_SUFFIX)) {
     throw new CwmInputError("path must reference a .excalidraw board");
   }
 
@@ -43,13 +53,44 @@ export function resolveCwmBoardPaths(filesRoot: string, requestedPath: string): 
     throw new CwmInputError("path must stay within joshu's files");
   }
 
+  const mediaFolderPath = `${boardPath.slice(0, -CWM_BOARD_SUFFIX.length)}${CWM_MEDIA_FOLDER_SUFFIX}`;
   return {
     filesRoot: root,
     relativePath: portablePath,
     boardPath,
     workspacePath: `${boardPath}.cwm.json`,
     eventsPath: `${boardPath}.cwm.events.jsonl`,
+    mediaFolderPath,
+    mediaFolderRelativePath: `${portablePath.slice(0, -CWM_BOARD_SUFFIX.length)}${CWM_MEDIA_FOLDER_SUFFIX}`,
+    thumbnailsFolderPath: path.join(mediaFolderPath, CWM_THUMBNAILS_FOLDER),
   };
+}
+
+/**
+ * Resolve a path inside the media folder of a whiteboard. The path is relative to the media
+ * folder. A path that steps out of the media folder, or into the thumbnails folder, is refused,
+ * so a media card can only name a file that was put into its own media folder.
+ */
+export function resolveCwmMediaFilePath(paths: CwmBoardPaths, file: string): string {
+  if (typeof file !== "string" || file.length === 0) {
+    throw new CwmInputError("file is required");
+  }
+  if (file !== file.trim() || file.includes("\0") || file.includes("\\")) {
+    throw new CwmInputError("file must be a clean relative path inside the media folder");
+  }
+  const parts = file.split("/");
+  if (
+    file.startsWith("/") ||
+    parts.some((part) => part === "" || part === "." || part === "..") ||
+    parts[0] === CWM_THUMBNAILS_FOLDER
+  ) {
+    throw new CwmInputError("file must be a clean relative path inside the media folder");
+  }
+  const absolutePath = path.resolve(paths.mediaFolderPath, ...parts);
+  if (!isInsideRoot(paths.mediaFolderPath, absolutePath) || absolutePath === paths.mediaFolderPath) {
+    throw new CwmInputError("file must stay inside the media folder");
+  }
+  return absolutePath;
 }
 
 export interface CwmHandoffPath {

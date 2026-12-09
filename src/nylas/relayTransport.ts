@@ -49,6 +49,20 @@ export function nylasProxyBearerToken(env: NodeJS.ProcessEnv = process.env): str
 }
 
 /**
+ * The reason of a failed relay call. The relay answers `{ error: "text" }`, but Vercel answers
+ * `{ error: { code, message } }` before the relay runs, for example HTTP 413 for a body that is
+ * too large.
+ */
+export function relayErrorText(json: { error?: unknown; message?: unknown } | null, status: number): string {
+  const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+  const nested = json?.error && typeof json.error === "object" ? (json.error as { message?: unknown; code?: unknown }) : null;
+  const own = text(json?.message) || text(json?.error);
+  if (own) return own;
+  const reason = text(nested?.message) || text(nested?.code);
+  return reason ? `Nylas relay failed (${status}): ${reason}` : `Nylas relay failed (${status})`;
+}
+
+/**
  * POST one whitelisted Nylas op to the control plane.
  * Returns the JSON `result` field from a successful response.
  */
@@ -74,17 +88,11 @@ export async function nylasProxyCall<T = unknown>(
 
   const json = (await res.json().catch(() => null)) as {
     result?: T;
-    error?: string;
-    message?: string;
+    error?: unknown;
+    message?: unknown;
   } | null;
 
-  if (!res.ok) {
-    const msg =
-      json?.message ||
-      json?.error ||
-      `Nylas relay failed (${res.status})`;
-    throw new Error(msg);
-  }
+  if (!res.ok) throw new Error(relayErrorText(json, res.status));
 
   return json?.result as T;
 }

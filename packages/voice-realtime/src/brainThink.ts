@@ -1,6 +1,8 @@
 import { HERMES_API_BASE_URL, HERMES_API_KEY, HERMES_MODEL } from "./config.js";
 import { buildThinkSystemPrompt, resolveJoshuIdentity } from "./joshuIdentity.js";
+import { fetchProjectBlock, projectBlockContext } from "./ownerProjects.js";
 import type { DesktopSurfaceAction } from "./voiceSurfaceSync.js";
+import { ownerTextVerb } from "./gate/settings.js";
 import {
   buildAppAgentSessionKey,
   buildEmbeddedAppThinkMessages,
@@ -28,6 +30,11 @@ export type ThinkParams = {
   appContext?: EmbeddedAppSurfaceContext;
   /** screen = rich markdown for UI; phone = plain speakable text. */
   presentation?: "screen" | "phone";
+  /**
+   * Switch `JOSHU_OWNER_PROJECTS` is on (change owner-projects): no realtime-goal broker; the
+   * think call gets the project block and the think rules of capability voice-scribe.
+   */
+  ownerProjects?: boolean;
 };
 
 const identity = resolveJoshuIdentity();
@@ -212,6 +219,17 @@ function parseSseEvent(raw: string): { name: string; data: string } {
 /** Where a think answer came from: the goal broker's quick routed reply, or Hermes. */
 export type ThinkResult = { text: string; source: "broker" | "hermes" };
 
+/**
+ * Hermes session of one think call on a call (change hermes-v0234-upgrade). Since v0.23 the
+ * api_server of Hermes runs the calls of one session one after another, and an aborted request
+ * does not stop its run. A call cancels a think and starts the next one, so with one session per
+ * call the next answer would wait for the old run. Each think call gets its own session; the
+ * summary in the think message carries what was said on the call.
+ */
+export function phoneThinkSessionId(params: Pick<ThinkParams, "callSid" | "jobId">): string {
+  return `${params.callSid}:${params.jobId}`;
+}
+
 export async function runJoshuThink(params: ThinkParams): Promise<string> {
   return (await runJoshuThinkDetailed(params)).text;
 }
@@ -219,7 +237,7 @@ export async function runJoshuThink(params: ThinkParams): Promise<string> {
 export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkResult> {
   const base = HERMES_API_BASE_URL.replace(/\/+$/, "");
   const appCtx = params.appContext;
-  const hermesSessionId = appCtx?.threadId ?? params.callSid;
+  const hermesSessionId = appCtx?.threadId ?? phoneThinkSessionId(params);
   const sessionKey = appCtx
     ? buildAppAgentSessionKey(appCtx.appId, appCtx.threadId)
     : `joshu-hermes-chat:${params.callSid}`;
@@ -237,7 +255,7 @@ export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkR
     userQuote: params.userQuote,
   });
 
-  if (brokerText.trim()) {
+  if (brokerText.trim() && !params.ownerProjects) {
     try {
       const admission = await postRealtimeGoals(
         "route",
@@ -261,11 +279,16 @@ export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkR
     }
   }
 
-  const brokerContext = await fetchBrokerContext(voiceOrigin);
+  // Switch on: the project block replaces the broker snapshot (capability voice-scribe).
+  const brokerContext = params.ownerProjects
+    ? projectBlockContext(await fetchProjectBlock())
+    : await fetchBrokerContext(voiceOrigin);
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildThinkSystemPrompt(identity, forScreen ? "screen" : "phone"),
+      content: buildThinkSystemPrompt(identity, forScreen ? "screen" : "phone", {
+        ownerProjects: params.ownerProjects === true,
+      }),
     },
     ...(brokerContext ? [{ role: "system" as const, content: brokerContext }] : []),
     ...(appCtx ? buildEmbeddedAppThinkMessages(appCtx) : []),
@@ -392,7 +415,8 @@ export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkR
 
   const name = identity.name;
   const spoken = finalText.trim() || `(No response from ${name}.)`;
-  await recordVoiceThreadBox(voiceOrigin, spoken);
+  // Switch on: the pass over the transcript writes the talk to the owner message record instead.
+  if (!params.ownerProjects) await recordVoiceThreadBox(voiceOrigin, spoken);
   return { text: spoken, source: "hermes" };
 }
 
@@ -419,7 +443,7 @@ export async function speakableWithLinksTexted(text: string): Promise<string> {
   const result = await postOwnerText({ text, mode: "links" });
   if (result?.spoken?.trim()) return result.spoken;
   // Joshu unreachable: still never read a URL aloud or claim it was sent.
-  return `${text.replace(/https?:\/\/\S+/gi, "").trim()}\n\nI couldn't text you the link just now.`;
+  return `${text.replace(/https?:\/\/\S+/gi, "").trim()}\n\nI couldn't ${ownerTextVerb()} you the link just now.`;
 }
 
 /** Text a finished answer to the owner after they hung up mid-think. */
@@ -434,7 +458,7 @@ export async function textAnswerToOwner(text: string): Promise<boolean> {
 /** Something Joshu actually sent for the owner (see Joshu realtimeGoals/inlineJobs.ts). */
 export type DeliveredFact = {
   what: "link" | "answer";
-  via: "sms";
+  via: "sms" | "email";
   ok: boolean;
   at: string;
   count?: number;
@@ -484,7 +508,7 @@ export async function startPhoneThinkJob(params: ThinkParams, budgetMs: number):
       text: buildThinkUserMessage({ intent: params.intent, summary: params.summary, userQuote: params.userQuote }),
       title: resolveThinkUserQuote(params.userQuote)?.slice(0, 100) || params.intent,
       systemPrompt: buildThinkSystemPrompt(identity, "phone"),
-      hermesSessionId: params.callSid,
+      hermesSessionId: phoneThinkSessionId(params),
       hermesSessionKey: `joshu-hermes-chat:${params.callSid}`,
       presentation: "phone",
       budgetMs,

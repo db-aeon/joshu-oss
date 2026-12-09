@@ -161,6 +161,15 @@ assert.equal(cloudBrowserActivePageRunning(), false);
   assert.match(notice.message, /The website did not cause this/);
   assert.equal(takeCloudBrowserRestartNotice(), null, "the restart notice is read once");
 
+  // After the idle stop, a reconnect to the CDP relay starts no browser (issue #383).
+  const postsBeforeRelay = fetchCalls.length;
+  assert.throws(() => mod.cloudBrowserRelayUpstream(), /shared_browser_stopped/);
+  await settle(10);
+  assert.equal(cloudBrowserSessionActive(), false, "a relay reconnect does not wake the browser");
+  assert.equal(fetchCalls.length, postsBeforeRelay, "a relay reconnect asks the control plane for nothing");
+  await runCloudBrowserTickForTests();
+  assert.equal(cloudBrowserSessionActive(), false);
+
   // A restart notice older than 6 hours is dropped.
   await mod.ensureCloudBrowser();
   await settle(10);
@@ -172,6 +181,95 @@ assert.equal(cloudBrowserActivePageRunning(), false);
   await stopCloudBrowser("shutdown");
   assert.deepEqual(stops, ["idle", "idle", "shutdown"]);
   assert.equal(takeCloudBrowserRestartNotice(), null);
+
+  // The owner restarts the browser in jWeb: one stop, one new browser, and a notice that names the owner.
+  await mod.ensureCloudBrowser();
+  const posts = (action) =>
+    fetchCalls.filter((c) => c.init.method === "POST" && JSON.parse(c.init.body).action === action).length;
+  const stopsBefore = posts("stop");
+  const ensuresBefore = posts("ensure");
+  const restartedSession = await mod.restartCloudBrowserForOwner();
+  assert.ok(restartedSession.cdpUrl, "the restart returns the new browser");
+  assert.equal(posts("stop"), stopsBefore + 1);
+  assert.equal(posts("ensure"), ensuresBefore + 1);
+  assert.equal(cloudBrowserSessionActive(), true, "a new shared browser runs after the restart");
+  assert.deepEqual(stops, ["idle", "idle", "shutdown", "owner"]);
+  const ownerNotice = takeCloudBrowserRestartNotice();
+  assert.ok(ownerNotice, "a restart by the owner leaves a restart notice");
+  assert.match(ownerNotice.message, /The owner restarted the shared browser at /);
+  assert.match(ownerNotice.message, /The website did not cause this/);
+
+  // A lifecycle tick during the restart, after the stop and before the new browser answers: the
+  // reconcile waits for the restart and does not stop the new browser as an orphan. The control
+  // plane lists the new browser before its answer to the ensure call reaches the box.
+  const tickFetch = global.fetch;
+  let releaseEnsure;
+  const ensureHeld = new Promise((resolve) => {
+    releaseEnsure = resolve;
+  });
+  let ensureStarted;
+  const ensureSeen = new Promise((resolve) => {
+    ensureStarted = resolve;
+  });
+  global.fetch = async (url, init = {}) => {
+    if (String(url).endsWith("/api/instances/browser-use/browsers") && init.method === "POST") {
+      const body = JSON.parse(String(init.body || "{}"));
+      if (body.action === "ensure") {
+        const answer = await tickFetch(url, init);
+        ensureStarted();
+        await ensureHeld;
+        return answer;
+      }
+    }
+    return tickFetch(url, init);
+  };
+  const stopsBeforeRace = posts("stop");
+  const restartRun = mod.restartCloudBrowserForOwner();
+  await ensureSeen;
+  assert.equal(cloudBrowserSessionActive(), false, "the session is empty between the stop and the new browser");
+  const tickRun = runCloudBrowserTickForTests();
+  await settle(10);
+  releaseEnsure();
+  await restartRun;
+  await tickRun;
+  global.fetch = tickFetch;
+  assert.equal(posts("stop"), stopsBeforeRace + 1, "the tick stops no browser during the restart");
+  assert.equal(cloudBrowserSessionActive(), true, "the new shared browser still runs after the tick");
+  assert.deepEqual(stops, ["idle", "idle", "shutdown", "owner", "owner"]);
+  takeCloudBrowserRestartNotice();
+  await stopCloudBrowser("shutdown");
+}
+
+// --- One restart notice for each browser (change worker-browsers) ---
+{
+  const { setWorkerBrowserRestartNotice, takeCloudBrowserRestartNotice } = mod;
+  resetCloudBrowserStateForTests();
+  // Scenario "Two workers use the browser after an idle stop": Joshu stopped the worker browsers
+  // of two workers after 5 minutes without a call.
+  setWorkerBrowserRestartNotice("k-t_1", "idle", 5 * 60_000);
+  setWorkerBrowserRestartNotice("k-t_2", "idle", 6 * 60_000);
+  // The shared browser did not stop: a call of the companion gets no notice.
+  assert.equal(takeCloudBrowserRestartNotice(), null);
+  const first = takeCloudBrowserRestartNotice(Date.now(), "k-t_1");
+  assert.match(first.message, /^Joshu stopped the browser of this task at .* after 5 minutes with no browser call/);
+  assert.match(first.message, /The website did not cause this/);
+  assert.equal(takeCloudBrowserRestartNotice(Date.now(), "k-t_1"), null, "one notice for each browser");
+  const second = takeCloudBrowserRestartNotice(Date.now(), "k-t_2");
+  assert.equal(second.idleMinutes, 6);
+  // The Kanban task ended, and a later call of the same task gets the reason.
+  setWorkerBrowserRestartNotice("k-t_3", "task_ended", 60_000);
+  assert.match(takeCloudBrowserRestartNotice(Date.now(), "k-t_3").message, /because its Kanban task was done, blocked, or archived/);
+  // A restart notice older than 6 hours is dropped, at the read and at the next stop.
+  setWorkerBrowserRestartNotice("k-t_4", "idle", 5 * 60_000);
+  assert.equal(takeCloudBrowserRestartNotice(Date.now() + 7 * 3600_000, "k-t_4"), null);
+  setWorkerBrowserRestartNotice("k-t_5", "idle", 5 * 60_000, Date.now() - 7 * 3600_000);
+  setWorkerBrowserRestartNotice("k-t_6", "idle", 5 * 60_000);
+  assert.equal(takeCloudBrowserRestartNotice(Date.now() - 7 * 3600_000 + 1000, "k-t_5"), null, "the next stop dropped the old notice");
+  assert.ok(takeCloudBrowserRestartNotice(Date.now(), "k-t_6"));
+  // The shared browser has no worker notice.
+  setWorkerBrowserRestartNotice("", "idle", 5 * 60_000);
+  assert.equal(takeCloudBrowserRestartNotice(), null);
+  resetCloudBrowserStateForTests();
 }
 
 // --- ensureLiveCloudBrowser (Hermes browser_* wake / self-heal) ---
@@ -205,6 +303,10 @@ fetchCalls = [];
 const [a, b] = await Promise.all([ensureLiveCloudBrowser(), ensureLiveCloudBrowser()]);
 assert.equal(a.cdpUrl, remoteSession.cdpUrl);
 assert.equal(b.cdpUrl, remoteSession.cdpUrl);
+assert.equal(fetchCalls.length, 0);
+
+// While the browser runs, the relay gets its endpoint with no probe and no control plane call.
+assert.equal(mod.cloudBrowserRelayUpstream(), remoteSession.cdpUrl);
 assert.equal(fetchCalls.length, 0);
 
 // Probe TTL elapsed, browser still up: one probe, no CP ensure.

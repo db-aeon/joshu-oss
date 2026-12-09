@@ -78,7 +78,14 @@ export class BrowserScreencastHub {
 
   private sendCdp(method: string, params: Record<string, unknown> = {}): number {
     const id = this.nextId++;
-    this.cdp?.send(JSON.stringify({ id, method, params }));
+    // A send on a socket that is not open throws and stopped the Joshu API (seen on a test box when
+    // a frame arrived from a socket that a reconnect had replaced). Drop the message instead.
+    if (this.cdp?.readyState !== WebSocket.OPEN) return id;
+    try {
+      this.cdp.send(JSON.stringify({ id, method, params }));
+    } catch (error) {
+      console.warn(`[screencast] CDP send failed: ${(error as Error).message}`);
+    }
     return id;
   }
 

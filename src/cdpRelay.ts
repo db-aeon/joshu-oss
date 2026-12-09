@@ -7,7 +7,7 @@
  * now points at this relay for good; the relay forwards to whichever session is
  * current and bumps `generation` when the browser behind it changes (Hermes
  * then drops sessions bound to the old browser — see
- * scripts/patch-hermes-browser-cdp-guards.mjs).
+ * .hermes/plugins/joshu-runtime-guard/browser_guard.py).
  *
  * Localhost only. The relay adds no capability: any local process that could
  * read the cloud CDP URL could already drive the browser.
@@ -25,8 +25,11 @@ export function cdpRelayPort(): number {
 }
 
 export type CdpRelayOptions = {
+  /** Port to listen on. 0 lets the system choose a free port (the relay of a worker browser). */
   port: number;
   host?: string;
+  /** Name for the log lines. Default: the shared browser. */
+  label?: string;
   /** Current upstream CDP URL (http(s) or ws(s)); wakes the browser when needed. */
   resolveUpstream: () => Promise<string>;
 };
@@ -48,14 +51,19 @@ export class CdpRelay {
   private readonly clients = new Set<WebSocket>();
   private generationValue = 0;
   private readonly host: string;
+  /** The port that the relay listens on. With option port 0, the system sets it at start. */
+  private port: number;
+  private readonly label: string;
 
   constructor(private readonly options: CdpRelayOptions) {
     this.host = options.host ?? "127.0.0.1";
+    this.port = options.port;
+    this.label = options.label ? `cdp-relay ${options.label}` : "cdp-relay";
   }
 
-  /** What Hermes is configured with (never changes). */
+  /** The address that Hermes gets. It does not change after start. */
   get url(): string {
-    return `http://${this.host}:${this.options.port}`;
+    return `http://${this.host}:${this.port}`;
   }
 
   get generation(): number {
@@ -74,11 +82,13 @@ export class CdpRelay {
       server.once("error", reject);
       server.listen(this.options.port, this.host, () => {
         server.off("error", reject);
+        const address = server.address();
+        if (address && typeof address === "object") this.port = address.port;
         resolve();
       });
     });
     this.server = server;
-    console.log(`[cdp-relay] listening ${this.url}`);
+    console.log(`[${this.label}] listening ${this.url}`);
   }
 
   async stop(): Promise<void> {
@@ -103,13 +113,13 @@ export class CdpRelay {
       }
     }
     this.clients.clear();
-    console.log(`[cdp-relay] upstream browser changed — generation ${this.generationValue}`);
+    console.log(`[${this.label}] upstream browser changed — generation ${this.generationValue}`);
     return this.generationValue;
   }
 
   /** Rewrite upstream WebSocket URLs in /json responses to point at the relay. */
   private rewrite(body: string, upstreamHost: string): string {
-    const relayHost = `${this.host}:${this.options.port}`;
+    const relayHost = `${this.host}:${this.port}`;
     return body
       .split(`wss://${upstreamHost}`)
       .join(`ws://${relayHost}`)

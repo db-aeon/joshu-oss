@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Office</title>
+    <style>
+      html, body { margin: 0; height: 100%; font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
+      #editor { height: 100%; }
+      #message { padding: 24px; color: #333; }
+      #picker { display: none; height: 100%; overflow-y: auto; box-sizing: border-box; padding: 24px; color: #333; }
+      #picker h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+      #picker .intro, #picker .note { margin: 0 0 16px; color: #666; }
+      #picker .note:empty { display: none; }
+      #picker .files { display: flex; flex-direction: column; border-top: 1px solid #e5e5e5; }
+      #picker .file {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
+        padding: 10px 8px; border: 0; border-bottom: 1px solid #e5e5e5; background: none;
+        font: inherit; color: inherit; text-align: left; cursor: pointer;
+      }
+      #picker .file:hover, #picker .file:focus-visible { background: #f3f3f3; outline: none; }
+      #picker .name { font-weight: 600; word-break: break-word; }
+      #picker .details { color: #666; font-size: 12px; word-break: break-word; }
+    </style>
+  </head>
+  <body>
+    <div id="message">Opening the file...</div>
+    <div id="picker">
+      <h1>Open a file</h1>
+      <p class="intro">Word, Excel, PowerPoint, CSV, and Markdown files on your Desktop, newest first.</p>
+      <p class="note"></p>
+      <div class="files"></div>
+    </div>
+    <div id="editor"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

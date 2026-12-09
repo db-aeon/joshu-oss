@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { postSlackMessage, sendTelegramMessage } from "../src/realtimeGoals/delivery.ts";
+import { postSlackMessage, sendTelegramMessage } from "../src/ownerChannel/outbox/delivery.ts";
 
 const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "research-outbox-"));
 const pdf = path.join(projectRoot, "report.pdf");

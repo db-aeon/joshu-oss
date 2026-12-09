@@ -2,6 +2,8 @@ import "@joshu/design-system/typography.css";
 import "@joshu/design-system/tokens.css";
 import "@joshu/design-system/base.css";
 import "./styles.css";
+import "@joshu/design-system/box-ui/tokens.css";
+import "./media/mediaViewer.css";
 
 import { Excalidraw, restoreAppState, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import type { BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -29,6 +31,14 @@ import {
 } from "./markdown/file";
 import { loadMarkdownDocument } from "./markdown/loadMarkdownDocument";
 import { CwmPanels } from "./cwm/CwmPanels";
+import { mediaCardAtPoint, mediaCardIdOfLink } from "./cwm/mediaMaterializer";
+import {
+  clientToScenePoint,
+  isExcalidrawFileName,
+  mediaFileUrl,
+  uploadMediaFile,
+} from "./cwm/mediaSync";
+import { MediaViewer, type MediaViewerCard } from "./media/MediaViewer";
 import { JoshuPointerOverlay } from "./cwm/JoshuPointerOverlay";
 import { newBoardPathFromName } from "./cwm/newBoard";
 import {
@@ -403,6 +413,8 @@ function App() {
   const [voiceTranscript, setVoiceTranscript] = useState("");
   const [voiceAssistant, setVoiceAssistant] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  /** The media card that the media viewer shows, or null while the media viewer is closed. */
+  const [openMediaId, setOpenMediaId] = useState<string | null>(null);
 
   // Always mount an empty canvas; load files via updateScene once the API is ready.
   const initialData = null;
@@ -452,6 +464,10 @@ function App() {
   }, [fileOpenIntent, pendingArozFile, pendingFile]);
 
   const applyScene = useCallback((apiInstance: ExcalidrawImperativeAPI, scene: SceneUpdate) => {
+    // updateScene takes no pictures. Without this call, each image element of a loaded
+    // whiteboard, also the thumbnail of a media card, shows as an empty frame.
+    const files = Object.values((scene as { files?: BinaryFiles }).files ?? {});
+    if (files.length > 0) apiInstance.addFiles(files);
     apiInstance.updateScene(scene);
     if (scene.elements?.length) {
       apiInstance.scrollToContent(scene.elements, { fitToContent: true });
@@ -717,6 +733,73 @@ function App() {
     [api],
   );
 
+  /**
+   * A file that the owner drops on the canvas becomes a media card: the box takes the file, and
+   * the window draws the new media card at the place of the drop. A whiteboard file and a
+   * library stay with Excalidraw. The box says why when it refuses a file.
+   */
+  const handleMediaDropCapture = useCallback(
+    (event: React.DragEvent<HTMLElement>) => {
+      const dropped = Array.from(event.dataTransfer.files).filter(
+        (file) => !isMarkdownFile(file) && !isExcalidrawFileName(file.name),
+      );
+      const controller = cwmRef.current;
+      // A canvas that is not a whiteboard in the files of the owner has no media folder. There
+      // the drop stays with Excalidraw, as before.
+      const boardPath = controller?.eligiblePath;
+      if (dropped.length === 0 || !api || !controller || !boardPath) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      const point = clientToScenePoint(event, api.getAppState());
+      void (async () => {
+        const refused: string[] = [];
+        for (const [index, file] of dropped.entries()) {
+          // Files of one drop go next to each other, not on top of each other.
+          const place = { x: point.x + index * 280, y: point.y };
+          const result = await uploadMediaFile(controller.mediaApiBase, boardPath, file, place);
+          if (!result.ok) refused.push(`${file.name}: ${result.reason}`);
+        }
+        if (refused.length < dropped.length) await controller.refresh().catch(() => undefined);
+        if (refused.length > 0) {
+          api.setToast({ message: refused.join("\n"), closable: true, duration: 10000 });
+        }
+      })();
+    },
+    [api],
+  );
+
+  const handleCanvasDropCapture = useCallback(
+    (event: React.DragEvent<HTMLElement>) => {
+      if (Array.from(event.dataTransfer.files).some(isMarkdownFile)) {
+        void handleMarkdownDropCapture(event);
+        return;
+      }
+      handleMediaDropCapture(event);
+    },
+    [handleMarkdownDropCapture, handleMediaDropCapture],
+  );
+
+  /**
+   * A double-click on a media card opens the media viewer. The wrapper takes the double-click
+   * before Excalidraw, which would start its crop tool on an image. One click stays a selection.
+   */
+  const handleCanvasDoubleClickCapture = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      if (!api) return;
+      if ((event.target as HTMLElement).closest?.("[data-media-viewer]")) return;
+      const mediaId = mediaCardAtPoint(
+        api.getSceneElements(),
+        clientToScenePoint(event, api.getAppState()),
+      );
+      if (!mediaId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenMediaId(mediaId);
+    },
+    [api],
+  );
+
   const handleMarkdownDragOverCapture = useCallback((event: React.DragEvent<HTMLElement>) => {
     if (Array.from(event.dataTransfer.items).some((item) => item.kind === "file")) {
       event.preventDefault();
@@ -943,6 +1026,25 @@ function App() {
     });
   }, [cwm.eligiblePath, cwm.status.kind]);
 
+  const openMedia = useMemo(() => {
+    if (!openMediaId || !cwm.eligiblePath) return null;
+    const item = cwm.workspace?.objects[openMediaId];
+    // An element can outlive its item, for example after an undo. The media viewer then says
+    // that the media card is no longer on the whiteboard.
+    const card: MediaViewerCard = {
+      id: openMediaId,
+      mediaKind: item?.media?.mediaKind ?? "picture",
+      description: item?.body || item?.title || "",
+      fileName: item?.media?.file ?? openMediaId,
+      ...(item?.media?.durationSeconds === undefined ? {} : { durationSeconds: item.media.durationSeconds }),
+    };
+    return {
+      card,
+      fileUrl: mediaFileUrl(cwm.mediaApiBase, cwm.eligiblePath, openMediaId),
+      downloadUrl: mediaFileUrl(cwm.mediaApiBase, cwm.eligiblePath, openMediaId, true),
+    };
+  }, [cwm.eligiblePath, cwm.mediaApiBase, cwm.workspace, openMediaId]);
+
   const onLinkOpen = useCallback(
     (
       element: { link?: string | null },
@@ -956,6 +1058,11 @@ function App() {
       }
 
       event.preventDefault?.();
+      const mediaId = mediaCardIdOfLink(link);
+      if (mediaId) {
+        setOpenMediaId(mediaId);
+        return;
+      }
       const rel = joshuLinkToRelative(link);
       if (rel) {
         openJoshuTarget(rel, filesCtx);
@@ -1046,7 +1153,8 @@ function App() {
           ref={canvasWrapperRef}
           className="excalidraw-canvas"
           aria-label="Excalidraw canvas"
-          onDropCapture={handleMarkdownDropCapture}
+          onDropCapture={handleCanvasDropCapture}
+          onDoubleClickCapture={handleCanvasDoubleClickCapture}
           onDragOverCapture={handleMarkdownDragOverCapture}
           onPointerDownCapture={pointer.handlePointerDownCapture}
           onPointerMoveCapture={pointer.handlePointerMoveCapture}
@@ -1069,12 +1177,20 @@ function App() {
         </section>
         <CwmPanels cwm={cwm} />
       </div>
+      {openMedia && (
+        <MediaViewer
+          card={openMedia.card}
+          fileUrl={openMedia.fileUrl}
+          downloadUrl={openMedia.downloadUrl}
+          onClose={() => setOpenMediaId(null)}
+        />
+      )}
       <JoshuEmbeddedAppAgent
         manifest={WHITEBOARD_MANIFEST}
         threadId={chatSession.threadId}
         apiBase={JOSHU_API}
         guiRef={whiteboardGuiRef}
-        guiReadableDescription="Bounded Curatorial Whiteboard snapshot: current viewport, selection, semantic focus, pending proposal, opening brief, and a capped scene preview."
+        guiReadableDescription="Bounded Curatorial Whiteboard snapshot: current viewport, selection (a selected media card has its id, its kind, and its description), semantic focus, pending proposal, opening brief, and a capped scene preview."
         guiActions={whiteboardGuiActions}
         chatTitle="Whiteboard curator"
         chatEmptyText="Start a grounded curatorial session for this board."

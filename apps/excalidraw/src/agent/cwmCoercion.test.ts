@@ -33,7 +33,10 @@ test("stageOpening creates accepted notes with source provenance", () => {
     assert.equal(operations[0].object.kind, "note");
     assert.equal(operations[0].object.phase, "accepted");
     assert.equal(operations[0].object.createdBy, "AI");
-    assert.equal(operations[0].object.provenance[0]?.sourceUri, "joshu://Planning/launch.md");
+    assert.equal(
+      operations[0].object.provenance[0]?.sourceUri,
+      "joshu://Planning/launch.md",
+    );
   }
   assert.equal(operations[1]?.type, "SET_OPENING_BRIEF");
 });
@@ -256,4 +259,69 @@ test("stageOpening accepts string brief and path/label sources", () => {
     assert.match(operations[1].openingBrief.summary, /Fresh board/);
     assert.match(operations[1].openingBrief.summary, /Backlog growing/);
   }
+});
+
+test("an agent transaction cannot add a media card or a storyboard row", () => {
+  const mediaCard = {
+    transaction: {
+      rationale: "Add the picture",
+      operations: [
+        {
+          type: "UPSERT_OBJECT",
+          object: {
+            id: "obj-0001",
+            kind: "media",
+            title: "Blue bottle",
+            body: "Blue bottle on a rock",
+            media: {
+              mediaKind: "picture",
+              file: "../../secret.png",
+              source: "companion",
+            },
+          },
+        },
+      ],
+    },
+  };
+  assert.throws(() => coerceAgentTransaction(mediaCard, now), /media card/);
+
+  // A flat payload with the kind at the root is refused the same way.
+  const flat = {
+    transaction: {
+      operations: [{ kind: "media", body: "Blue bottle on a rock" }],
+    },
+  };
+  assert.throws(() => coerceAgentTransaction(flat, now), /media card/);
+
+  const row = {
+    transaction: {
+      operations: [
+        { type: "UPSERT_OBJECT", object: { kind: "scene", body: "Scene 1" } },
+      ],
+    },
+  };
+  assert.throws(() => coerceAgentTransaction(row, now), /storyboard row/);
+});
+
+test("an unknown kind from the agent still becomes a note", () => {
+  const result = coerceAgentTransaction(
+    {
+      transaction: {
+        rationale: "Idea from the chat",
+        operations: [
+          {
+            type: "UPSERT_OBJECT",
+            object: { kind: "picture", body: "A sketch idea" },
+          },
+        ],
+      },
+    },
+    now,
+  );
+  const operation = result.operations[0];
+  assert.equal(operation.type, "UPSERT_OBJECT");
+  assert.equal(
+    operation.type === "UPSERT_OBJECT" && operation.object.kind,
+    "note",
+  );
 });

@@ -29,8 +29,8 @@ export const DIAGNOSTIC_QUERIES = [
 export type DiagnosticQueryName = (typeof DIAGNOSTIC_QUERIES)[number];
 
 /** Docker services of deploy/docker-compose.yml, and Hermes log files in the stack container. */
-// `cloudflared` runs only in single-container mode. On a Compose host that source has no container, and the query answers with an error.
-const CONTAINER_LOG_SOURCES = ["joshu-stack", "voice-realtime", "instance-agent", "caddy", "cloudflared"] as const;
+// `cloudflared` and `office` (the office editor) run only in single-container mode. On a Compose host these sources have no container, and the query answers with an error.
+const CONTAINER_LOG_SOURCES = ["joshu-stack", "voice-realtime", "instance-agent", "caddy", "cloudflared", "office"] as const;
 const HERMES_LOG_SOURCES = ["hermes-agent", "hermes-errors", "gateway-starts"] as const;
 
 /** GET paths of the Joshu API that the joshu_api query may read. Each path is read-only. */
@@ -45,6 +45,7 @@ export const JOSHU_API_PATHS = [
   "/joshu/api/ea/owner-reply/tasks",
   "/joshu/api/ea/mail/tracks",
   "/joshu/api/hermes-dashboard/status",
+  "/joshu/api/action-guard/status",
 ];
 
 /** Keys of /etc/joshu/instance.env whose values the env_keys query may show. Other keys: names only. */
@@ -192,6 +193,8 @@ export function serviceOfProcess(pid: number, cmdline: string, cwd: string | nul
   if (pid === 1) return "joshu-stack";
   if (cmdline.startsWith("caddy run")) return "caddy";
   if (cmdline.startsWith("cloudflared tunnel")) return "cloudflared";
+  // The office editor: docservice, the converter, and the nginx of ONLYOFFICE (scripts/lib/office-editor.sh).
+  if (/^(\S*\/)?(docservice|converter)$/.test(cmdline) || cmdline.startsWith("nginx: master process")) return "office";
   if (cmdline === "node dist/index.js" && cwd?.endsWith("/packages/voice-realtime")) return "voice-realtime";
   if (cmdline === "node dist/index.js" && cwd?.endsWith("/packages/instance-agent")) return "instance-agent";
   return null;

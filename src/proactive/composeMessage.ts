@@ -24,9 +24,30 @@ export type ProactiveComposeInput = {
   /**
    * The owner text channel that the message goes out on (ownerTextChannelFor).
    * Default "sms": the acknowledgements answer an SMS from the owner.
+   * "chat" is a Slack, Telegram, or jChat message of the owner outbox (switch JOSHU_OWNER_PROJECTS).
    */
-  channel?: "sms" | "email";
+  channel?: "sms" | "email" | "chat";
+  /**
+   * Switch JOSHU_OWNER_PROJECTS is on (change owner-projects, spec owner-nudge): the nudge goes
+   * through the owner outbox, has no reference line, and names no reply word.
+   */
+  ownerProjects?: boolean;
 };
+
+/** Words of the compose for each channel. */
+function mediumOf(channel: ProactiveComposeInput["channel"]): string {
+  if (channel === "email") return "email";
+  if (channel === "chat") return "chat message";
+  return "SMS";
+}
+
+/** A reference line `Ref: pj/<task id>` of the old nudge reply path. */
+const REF_LINE_RE = /^[ \t]*Ref:[ \t]*pj\/\S*[ \t]*$/gim;
+
+/** Remove each reference line that the model wrote anyway (switch JOSHU_OWNER_PROJECTS on). */
+export function stripRefLines(text: string): string {
+  return text.replace(REF_LINE_RE, "").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 let hermesRunner: HermesApiRunner | null = null;
 
@@ -65,7 +86,11 @@ export function buildComposeUserPrompt(input: ProactiveComposeInput): string {
   const owner = profile?.ownerName?.trim() || identity.owner.displayName || "the owner";
   const c = input.candidate;
   const channel = input.channel ?? "sms";
-  const medium = channel === "email" ? "email" : "SMS";
+  const medium = mediumOf(channel);
+
+  if (input.ownerProjects && (input.kind === "nudge" || input.kind === "stale_review")) {
+    return buildOwnerTaskNudgePrompt(input, owner, medium);
+  }
 
   const lines = [
     `Compose an outbound ${medium} to the box owner for proactive Joshu.`,
@@ -133,6 +158,33 @@ export function buildComposeUserPrompt(input: ProactiveComposeInput): string {
   return lines.join("\n");
 }
 
+/**
+ * Compose prompt of a nudge while switch JOSHU_OWNER_PROJECTS is on (spec owner-nudge): one open
+ * question of one task, on the channel that the owner outbox uses, with no reference line and no
+ * reply word. The owner answers in their own words on any channel.
+ */
+function buildOwnerTaskNudgePrompt(input: ProactiveComposeInput, owner: string, medium: string): string {
+  const c = input.candidate;
+  const lines = [
+    `Compose an outbound ${medium} to the box owner: a short reminder about one open question.`,
+    "Compose kind: nudge",
+    `Owner first name or display: ${owner}`,
+    "Rules: first person as the companion (SOUL.md voice), warm and natural, plain text only, no markdown, no Kanban board slugs, no task ids.",
+    "Ask the one open question in plain words, so the owner can answer it in a few words.",
+    "Do not add a reference line. Do not ask the owner to reply with a fixed word (such as MORE, LESS, USEFUL, DONE, CLOSE, or KEEP): the owner answers in their own words, on any channel.",
+    `Keep the ${medium} to about 2 to 3 sentences.`,
+  ];
+  if (input.channel === "email") lines.push("This goes by email: write the email body text only, without a subject line.");
+  if (c) {
+    lines.push(`Task title: ${c.title}`);
+    if (c.projectName || c.projectSlug) lines.push(`Project: ${c.projectName || c.projectSlug}`);
+    lines.push(`Open question: ${c.blockReason ?? "the task waits on the owner"}`);
+    if (c.body?.trim()) lines.push(`Task context (trimmed): ${c.body.trim().slice(0, 400)}`);
+  }
+  lines.push(`Output ONLY the ${medium} body text.`);
+  return lines.join("\n");
+}
+
 function ensureRefLine(text: string, taskId: string | undefined): string {
   if (!taskId) return text.trim();
   const ref = `Ref: pj/${taskId}`;
@@ -147,10 +199,10 @@ export const PROACTIVE_CADENCE_HINT =
 export function ensureCadenceHintLine(
   text: string,
   kind: ProactiveComposeKind,
-  channel: "sms" | "email" = "sms",
+  channel: "sms" | "email" | "chat" = "sms",
 ): string {
   if (kind !== "nudge" && kind !== "stale_review") return text.trim();
-  if (channel === "email") return text.trim();
+  if (channel !== "sms") return text.trim();
   const trimmed = text.trim();
   if (/\bMORE\b/i.test(trimmed) && /\bLESS\b/i.test(trimmed)) return trimmed;
 
@@ -188,6 +240,14 @@ function fallbackCompose(input: ProactiveComposeInput): string {
     return `On it, ${owner} — I'll update that task now.`;
   }
 
+  if (c && input.ownerProjects && (input.kind === "nudge" || input.kind === "stale_review")) {
+    const title = c.title.length > 80 ? `${c.title.slice(0, 77)}…` : c.title;
+    const question = c.blockReason?.trim();
+    return question
+      ? `Hi ${owner}, a quick one about "${title}": ${question}`
+      : `Hi ${owner}, "${title}" waits on you. What would you like me to do?`;
+  }
+
   if (c) {
     const title = c.title.length > 80 ? `${c.title.slice(0, 77)}…` : c.title;
     const base =
@@ -218,7 +278,7 @@ async function composeViaHermes(runner: HermesApiRunner, input: ProactiveCompose
 
   const soul = readSoulSnippet();
   const highLevel = readHighLevelSnippet(projectRoot);
-  const medium = input.channel === "email" ? "email" : "SMS";
+  const medium = mediumOf(input.channel);
   const systemParts = [
     `You compose outbound owner ${medium} for proactive Joshu. Use your SOUL.md personality — not a system alert.`,
     "Plain text only. No markdown. No board slugs.",
@@ -246,6 +306,7 @@ async function composeViaHermes(runner: HermesApiRunner, input: ProactiveCompose
   const plain = smsModelReplyPlaintext(finalText);
   if (!plain) throw new Error("empty_compose_response");
   let out = plain;
+  if (input.ownerProjects) return stripRefLines(out);
   if (
     input.candidate?.taskId &&
     (input.kind === "nudge" || input.kind === "stale_review")

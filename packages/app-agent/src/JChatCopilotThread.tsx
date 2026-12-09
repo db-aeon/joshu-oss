@@ -105,52 +105,64 @@ export function JChatCopilotThread({
       /* ignore corrupt browser cache */
     }
 
+    // Realtime-goal results of this session, and owner outbox items that no route delivered
+    // (change owner-projects: they show in jChat on the next open; 404 while the switch is off).
+    const sources = [
+      {
+        list: `${apiBase}/realtime-goals/surface-events?sessionKey=${encodeURIComponent(realtimeGoalSessionKey)}`,
+        consume: (id: string) => `${apiBase}/realtime-goals/surface-events/${encodeURIComponent(id)}/consume`,
+      },
+      {
+        list: `${apiBase}/owner-projects/outbox/jchat`,
+        consume: (id: string) => `${apiBase}/owner-projects/outbox/jchat/${encodeURIComponent(id)}/seen`,
+      },
+    ];
+
+    const pollSource = async (source: (typeof sources)[number]) => {
+      const response = await fetch(source.list, { cache: "no-store" });
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        events?: Array<{ id?: string; text?: string }>;
+      };
+      for (const event of payload.events ?? []) {
+        if (!event.id || !event.text || stopped) continue;
+        let browserPersisted = false;
+        try {
+          const cached = JSON.parse(localStorage.getItem(storageKey) ?? "[]") as Array<{
+            id?: string;
+            text?: string;
+          }>;
+          const next = [
+            ...cached.filter((item) => item.id !== event.id),
+            { id: event.id, text: event.text },
+          ].slice(-50);
+          localStorage.setItem(storageKey, JSON.stringify(next));
+          browserPersisted = true;
+        } catch {
+          /* leave server event unconsumed for retry */
+        }
+        if (!seenEventIds.has(event.id)) {
+          agent.addMessage({ id: event.id, role: "assistant", content: event.text });
+          seenEventIds.add(event.id);
+        }
+        if (browserPersisted) {
+          await fetch(source.consume(event.id), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionKey: realtimeGoalSessionKey }),
+          });
+        }
+      }
+    };
+
     const poll = async () => {
       if (stopped || polling || agent.isRunning) return;
       polling = true;
       try {
-        const response = await fetch(
-          `${apiBase}/realtime-goals/surface-events?sessionKey=${encodeURIComponent(realtimeGoalSessionKey)}`,
-          { cache: "no-store" },
-        );
-        if (!response.ok) return;
-        const payload = (await response.json()) as {
-          events?: Array<{ id?: string; text?: string }>;
-        };
-        for (const event of payload.events ?? []) {
-          if (!event.id || !event.text || stopped) continue;
-          let browserPersisted = false;
-          try {
-            const cached = JSON.parse(localStorage.getItem(storageKey) ?? "[]") as Array<{
-              id?: string;
-              text?: string;
-            }>;
-            const next = [
-              ...cached.filter((item) => item.id !== event.id),
-              { id: event.id, text: event.text },
-            ].slice(-50);
-            localStorage.setItem(storageKey, JSON.stringify(next));
-            browserPersisted = true;
-          } catch {
-            /* leave server event unconsumed for retry */
-          }
-          if (!seenEventIds.has(event.id)) {
-            agent.addMessage({ id: event.id, role: "assistant", content: event.text });
-            seenEventIds.add(event.id);
-          }
-          if (browserPersisted) {
-            await fetch(
-              `${apiBase}/realtime-goals/surface-events/${encodeURIComponent(event.id)}/consume`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ sessionKey: realtimeGoalSessionKey }),
-              },
-            );
-          }
+        for (const source of sources) {
+          // Box may be warming, or the source is off. The next poll retries without disturbing chat.
+          await pollSource(source).catch(() => undefined);
         }
-      } catch {
-        // Box may be warming. The next poll retries without disturbing chat.
       } finally {
         polling = false;
       }

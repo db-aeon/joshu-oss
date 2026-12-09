@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { watch } from "node:fs";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { filterReadOnlyToolList, isReadOnlyGbrainTool } from "./gbrain-mcp-readonly.mjs";
 import { stageDesktopForGbrainSync } from "./gbrain-desktop-git.mjs";
@@ -69,6 +69,40 @@ export function shouldWatchFsEvent(eventType, filename) {
   // Directory / non-markdown rename or delete (folder trash, move, remove).
   if (eventType === "rename") return true;
   return false;
+}
+
+/**
+ * Reads one line that `gbrain serve` wrote to stdout. Stdout carries the MCP replies (one
+ * JSON object per line), but gbrain 0.40 also prints progress text there, for example
+ * `<slug>: embedded 3 chunks` after a sync. A line that does not start with `{` is that
+ * text, not a broken reply.
+ *
+ * @param {string} line one line of stdout, without the line break
+ * @returns {{ kind: "message", message: Record<string, unknown> } | { kind: "text" } | { kind: "invalid", error: string }}
+ */
+export function parseGbrainStdoutLine(line) {
+  if (!line.startsWith("{")) return { kind: "text" };
+  try {
+    return { kind: "message", message: JSON.parse(line) };
+  } catch (err) {
+    return { kind: "invalid", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * True when stderr of this process already writes to `file`. The start script sends stderr
+ * to the log file, so the bridge must not append the same line to the file a second time.
+ *
+ * @param {string} file
+ */
+export function stderrWritesTo(file) {
+  try {
+    const out = fstatSync(2);
+    const target = statSync(file);
+    return out.dev === target.dev && out.ino === target.ino;
+  } catch {
+    return false;
+  }
 }
 
 export function createGbrainMcpBridge(log) {
@@ -144,10 +178,12 @@ export function createGbrainMcpBridge(log) {
   /** @type {Set<number>} */
   const internalRequestIds = new Set();
 
+  const APPEND_TO_LOG_FILE = Boolean(LOG_FILE) && !stderrWritesTo(LOG_FILE);
+
   function logLine(msg) {
     const line = `[gbrain-mcp-bridge] ${msg}`;
     log(line);
-    if (LOG_FILE) {
+    if (APPEND_TO_LOG_FILE) {
       try {
         appendFileSync(LOG_FILE, `${line}\n`);
       } catch {
@@ -176,11 +212,10 @@ export function createGbrainMcpBridge(log) {
         const line = buffer.slice(0, newline).replace(/\r$/, "").trim();
         buffer = buffer.slice(newline + 1);
         if (!line) continue;
-        try {
-          onMessage(JSON.parse(line));
-        } catch (err) {
-          logLine(`invalid JSON from gbrain: ${err instanceof Error ? err.message : err}`);
-        }
+        const parsed = parseGbrainStdoutLine(line);
+        if (parsed.kind === "message") onMessage(parsed.message);
+        else if (parsed.kind === "invalid") logLine(`invalid JSON from gbrain: ${parsed.error}`);
+        else if (VERBOSE) logLine(`gbrain stdout: ${line.slice(0, 200)}`);
       }
     });
   }
@@ -586,7 +621,33 @@ export function createGbrainMcpBridge(log) {
     pendingReindex = false;
   }
 
+  let stopping = false;
+
+  /** Ends the gbrain serve child and turns respawn off, so no serve outlives the bridge. */
+  function stopServe() {
+    stopping = true;
+    const c = child;
+    if (!c) return;
+    try {
+      c.kill("SIGTERM");
+    } catch {
+      /* already gone */
+    }
+    setTimeout(() => {
+      try {
+        if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }, 3000).unref();
+  }
+
   function scheduleServeRespawn(code, signal) {
+    if (stopping) {
+      logLine(`gbrain serve exited code=${code ?? "?"} signal=${signal ?? ""}; bridge stopping, no respawn`);
+      child = null;
+      return;
+    }
     logLine(`gbrain serve exited code=${code ?? "?"} signal=${signal ?? ""}; respawn in ${serveRespawnDelayMs}ms`);
     ready = false;
     initResult = null;
@@ -653,6 +714,7 @@ export function createGbrainMcpBridge(log) {
 
   return {
     spawnGbrainServe,
+    stopServe,
     startFilesystemWatch,
     startPeriodicReindex,
     startEmptyIndexWatchdog,

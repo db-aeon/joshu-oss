@@ -27,6 +27,8 @@ import { syncTeamMcpServers } from "../src/teams/hermesConfig.js";
 import { MembershipStore, parseInviteLink } from "../src/teams/membership.js";
 import { registerTeamRoutes } from "../src/teams/routes.js";
 import { TeamService, teamNotesTemplate } from "../src/teams/service.js";
+import { OwnerTasksService } from "../src/ownerTasks/service.js";
+import { buildBlockFor } from "../src/ownerTasks/routes.js";
 import { findWakeTriggers, inWakeWindow, MAX_EARLY_STANDUPS_PER_DAY } from "../src/teams/wake.js";
 import {
   INVITE_DAYS,
@@ -253,12 +255,12 @@ test("leave: the member token stops working", async () => {
 
 // —— Two boxes with real HTTP between them ——
 const servers = [];
-async function box(label, profile) {
+async function box(label, profile, opts = {}) {
   const dir = path.join(root, `box-${label}-${n++}`);
   const filesRoot = path.join(dir, "files");
   const store = new TeamRoomStore(path.join(dir, "teams"), now);
   const memberships = new MembershipStore(path.join(dir, "teams"));
-  const b = { label, dir, filesRoot, store, memberships, sent: [], cron: [], kanban: [], tasks: [], resolved: [], questions: [], teamsChanged: 0, base: "" };
+  const b = { label, dir, filesRoot, store, memberships, sent: [], outbox: [], teamProjects: [], cron: [], kanban: [], tasks: [], resolved: [], questions: [], teamsChanged: 0, base: "" };
   b.service = new TeamService({
     projectRoot: dir,
     store,
@@ -282,13 +284,26 @@ async function box(label, profile) {
       b.kanban.push(payload);
       if (payload.action === "create") {
         const task_id = `t_${(0xa0000000 + b.kanban.length).toString(16)}`;
-        b.tasks.push({ task_id, board: payload.board, title: payload.title, body: payload.body, status: "ready", block_kind: null });
+        b.tasks.push({
+          task_id,
+          board: payload.board,
+          title: payload.title,
+          body: payload.body,
+          status: "ready",
+          block_kind: null,
+          ...(payload.tenant ? { tenant: payload.tenant } : {}),
+          ...(payload.created_by ? { created_by: payload.created_by } : {}),
+        });
         return { success: true, task_id };
       }
       const task = b.tasks.find((t) => t.task_id === payload.task_id && t.board === payload.board);
       if (payload.action === "block" && task) Object.assign(task, { status: "blocked", block_kind: payload.kind ?? null, block_reason: payload.reason });
+      if (payload.action === "unblock" && task) Object.assign(task, { status: "ready", block_kind: null, block_reason: null });
+      if (payload.action === "cancel" && task) Object.assign(task, { status: "archived" });
       if (payload.action === "show") return task ? { success: true, task } : { success: false, error: "not found" };
-      if (payload.action === "list") return { success: true, tasks: b.tasks.filter((t) => t.board === payload.board) };
+      if (payload.action === "list") {
+        return { success: true, tasks: b.tasks.filter((t) => t.board === payload.board && (!payload.tenant || t.tenant === payload.tenant)) };
+      }
       if (payload.action === "list_blocked") {
         const skip = (board) => board.startsWith(payload.exclude_prefix) && !(payload.include_boards ?? []).includes(board);
         return { success: true, truncated: false, tasks: b.tasks.filter((t) => t.status === "blocked" && !skip(t.board)) };
@@ -314,6 +329,18 @@ async function box(label, profile) {
     },
     recordOwnerQuestion: (nudge) => b.questions.push(nudge),
     now,
+    ...(opts.ownerProjects
+      ? {
+          ownerProjects: () => true,
+          enqueueOwnerMessage: async (input) => {
+            b.outbox.push(input);
+            return { ok: true, itemId: `o_${b.outbox.length}` };
+          },
+          ensureTeamProject: async (slug) => {
+            b.teamProjects.push(slug);
+          },
+        }
+      : {}),
   });
   const app = express();
   const router = express.Router();
@@ -334,9 +361,9 @@ async function box(label, profile) {
   return b;
 }
 
-async function twoBoxes() {
-  const boss = await box("maya", maya);
-  const member = await box("sam", sam);
+async function twoBoxes(opts = {}) {
+  const boss = await box("maya", maya, opts);
+  const member = await box("sam", sam, opts);
   const created = await boss.service.create({ slug: "studio", charter: "Client work. Weekdays at 08:45." });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const inv = await boss.service.invite("studio");
@@ -530,7 +557,7 @@ test("4.1 team MCP at /team/acme/mcp works only on team acme; 4.5 chat tools on 
     const team = await mcpClient(`http://127.0.0.1:${port}/team/acme/mcp`);
     const tools = (await team.listTools()).tools.map((t) => t.name).sort();
     assert.deepEqual(tools, ["team_blockers", "team_card", "team_commit", "team_post", "team_read", "team_tell_owner"]);
-    const posted = await team.callTool({ name: "mcp_joshu_team_acme_team_post", arguments: { text: "Hello acme" } });
+    const posted = await team.callTool({ name: "mcp__joshu_team_acme__team_post", arguments: { text: "Hello acme" } });
     assert.ok(!posted.isError, JSON.stringify(posted));
     await team.callTool({ name: "team_card", arguments: { op: "project_add", code: "OPS", name: "Ops" } });
     await team.callTool({ name: "team_card", arguments: { op: "create", title: "Fix the router", project: "OPS" } });
@@ -1069,6 +1096,166 @@ test("waiting texts: no text when the owner already answered", async () => {
     await boss.service.wakeCheck();
     assert.equal(boss.sent.length, sentBefore);
     assert.deepEqual((await boss.memberships.find("studio")).pendingTexts, []);
+  });
+});
+
+
+// —— Change owner-projects (switch JOSHU_OWNER_PROJECTS on): team work as tasks, messages through the owner outbox ——
+
+/** The task service of a box over the fake Kanban of that box, with its own state folder. */
+function ownerTasksOf(b, extra = {}) {
+  process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(b.dir, "owner-projects");
+  return new OwnerTasksService({
+    projectRoot: b.dir,
+    filesRoot: () => b.filesRoot,
+    bridge: b.service.deps.kanban,
+    boards: () => [...new Set(b.tasks.map((t) => t.board))],
+    ...extra,
+  });
+}
+
+test("owner projects: the team project is registered when the box joins a team", async () => {
+  const { boss, member } = await twoBoxes({ ownerProjects: true });
+  assert.deepEqual(boss.teamProjects, ["studio"]);
+  assert.deepEqual(member.teamProjects, ["studio"]);
+  // The join notice of the team boss goes through the owner outbox, not the owner text channel.
+  assert.equal(boss.sent.length, 0);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(boss.outbox.length, 1);
+  assert.equal(boss.outbox[0].kind, "team");
+  assert.equal(boss.outbox[0].teamSlug, "studio");
+  assert.match(boss.outbox[0].text, /joined the studio team\. If you do not know this person/);
+});
+
+test("owner projects: Text for information only has no reference line and no Kanban task", async () => {
+  const { boss } = await twoBoxes({ ownerProjects: true });
+  boss.kanban.length = 0;
+  boss.outbox.length = 0;
+  const out = await boss.service.tellOwner("studio", { text: "Sam's answer unblocked track t_123." });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(out.body.channel, "outbox");
+  assert.equal(boss.kanban.filter((k) => k.action === "create").length, 0);
+  assert.equal(boss.sent.length, 0, "no sendOwnerText while the switch is on");
+  assert.equal(boss.outbox.length, 1);
+  const item = boss.outbox[0];
+  assert.equal(item.kind, "team");
+  assert.equal(item.teamSlug, "studio");
+  assert.equal(item.project, "team-studio");
+  assert.equal(item.taskId, undefined);
+  assert.match(item.text, /^\[Team studio\] Sam's answer unblocked/);
+  assert.doesNotMatch(item.text, /Ref:/);
+});
+
+test("owner projects: a team question is a task of the owner on the team board, sent through the owner outbox without a reference line", async () => {
+  const { boss } = await twoBoxes({ ownerProjects: true });
+  boss.kanban.length = 0;
+  boss.outbox.length = 0;
+  const out = await boss.service.tellOwner("studio", { text: "I'd like to tell the studio team about the logo deadline. OK?", ask: true, draft: "@Otto, files by Wed 12:00?" });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  const create = boss.kanban.find((k) => k.action === "create");
+  assert.equal(create.board, "team-studio");
+  assert.equal(create.tenant, "owner");
+  assert.equal(create.created_by, "team:studio");
+  assert.match(create.body, /^kind: team_question\nteam: studio\nquestion: draft\n/);
+  assert.equal(boss.kanban.find((k) => k.action === "block").kind, "needs_input");
+  const item = boss.outbox.at(-1);
+  assert.equal(item.taskId, out.body.taskId);
+  assert.equal(item.project, "team-studio");
+  assert.doesNotMatch(item.text, /Ref:/);
+  assert.ok(!/\b(MORE|LESS|USEFUL|DONE|CLOSE|KEEP)\b/.test(item.text));
+  // The hourly nudge does not ask the same task again today.
+  assert.equal(boss.questions.at(-1).taskId, out.body.taskId);
+});
+
+test("owner projects: Owner answers by SMS and on another channel: the answer is a comment, and the Kanban task continues", async () => {
+  const { boss } = await twoBoxes({ ownerProjects: true });
+  const asked = await boss.service.tellOwner("studio", { text: "Sam needs your OK on the price list. Approve or hold?", ask: true });
+  const service = ownerTasksOf(boss);
+  for (const [channel, words] of [["sms", "yes"], ["email", "yes, go ahead with the price list"]]) {
+    const task = boss.tasks.find((t) => t.task_id === asked.body.taskId);
+    Object.assign(task, { status: "blocked", block_kind: "needs_input", block_reason: "Approve or hold?" });
+    const answered = await service.answer(asked.body.taskId, words, channel);
+    assert.equal(answered.ok, true, JSON.stringify(answered));
+    const comment = boss.kanban.filter((k) => k.action === "comment").at(-1);
+    assert.equal(comment.task_id, asked.body.taskId);
+    assert.equal(comment.board, "team-studio");
+    assert.equal(comment.body, `Owner answer: ${words}`);
+    assert.equal(task.status, "ready", "the team worker continues with the answer");
+  }
+});
+
+test("owner projects: Commitment that waits for the owner: What's open? names it under the team project", async () => {
+  const { boss, member } = await twoBoxes({ ownerProjects: true });
+  await boss.service.card("studio", { op: "project_add", code: "HAR", name: "Harbor rebrand" });
+  const memberId = (await member.memberships.find("studio")).memberId;
+  await boss.service.card("studio", { op: "create", title: "Review the contract", project: "HAR", doer: memberId });
+  const needs = await member.service.commit("studio", { card: "HAR-1", title: "Review the contract", details: "Sam reviews by Friday.", needsOwner: true, waitingOn: "the owner's OK" });
+  assert.equal(needs.status, 201, JSON.stringify(needs.body));
+  const create = member.kanban.find((k) => k.action === "create");
+  assert.equal(create.tenant, "owner");
+  assert.equal(create.created_by, "team:studio");
+  const service = ownerTasksOf(member);
+  const listed = await service.listTasks();
+  assert.equal(listed.ok, true);
+  const task = listed.value.find((t) => t.taskId === needs.body.taskId);
+  assert.equal(task.project, "team-studio");
+  assert.equal(task.projectName, "Team studio");
+  assert.equal(task.nextStep, "owner");
+  assert.equal(task.createdBy, "team:studio");
+  const block = await buildBlockFor(service);
+  assert.match(block, /Team studio \(slug team-studio\): 1 wait on the owner\. Tasks: HAR-1: Review the contract/);
+});
+
+test("owner projects: a deleted team task is said in the team room", async () => {
+  const { boss, member } = await twoBoxes({ ownerProjects: true });
+  const asked = await member.service.tellOwner("studio", { text: "Otto asks for the logo files. OK?", ask: true });
+  const service = ownerTasksOf(member, {
+    teamNotice: async ({ teamSlug, text }) => {
+      const out = await member.service.post(teamSlug, { text });
+      if (!out.body.ok) throw new Error(out.body.error);
+    },
+  });
+  const removed = await service.remove(asked.body.taskId, "not now", "sms");
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  const room = (await boss.service.read("studio")).body.room;
+  assert.ok(room.entries.some((e) => /The owner said no to "Question for the owner: Otto asks for the logo files\. OK\?"\. not now/.test(e.text)), JSON.stringify(room.entries.map((e) => e.text)));
+});
+
+test("owner projects: Fourth text in one day is rejected; a fourth draft waits and goes out through the owner outbox on the next workday", async () => {
+  await withClock("2026-10-08T12:00:00.000Z", async () => {
+    const { boss } = await twoBoxes({ ownerProjects: true });
+    boss.outbox.length = 0;
+    for (const text of ["one", "two", "three"]) assert.equal((await boss.service.tellOwner("studio", { text })).status, 200);
+    assert.equal((await boss.service.tellOwner("studio", { text: "fourth" })).status, 429);
+    assert.equal(boss.outbox.length, 3);
+    const draft = await boss.service.tellOwner("studio", { text: "For the studio team I'd like to say: files by Wed?", ask: true, draft: "@Otto, files by Wed?" });
+    assert.equal(draft.body.queued, true);
+    assert.equal(boss.outbox.length, 3);
+    clock = at("2026-10-09T08:10:00.000Z");
+    await boss.service.wakeCheck();
+    assert.equal(boss.outbox.length, 4);
+    assert.equal(boss.outbox.at(-1).taskId, draft.body.taskId);
+    assert.doesNotMatch(boss.outbox.at(-1).text, /Ref:/);
+    assert.equal(boss.sent.length, 0);
+  });
+});
+
+test("owner projects: a waiting text made while the switch was off loses its reference line", async () => {
+  await withClock("2026-10-08T12:00:00.000Z", async () => {
+    const { boss } = await twoBoxes({ ownerProjects: true });
+    const draft = await boss.service.tellOwner("studio", { text: "OK?", ask: true });
+    await boss.memberships.transaction((state) => {
+      const team = state.teams.find((t) => t.slug === "studio");
+      team.tellOwnerDay = "2026-10-08";
+      team.tellOwnerCount = 3;
+      team.pendingTexts = [{ taskId: draft.body.taskId, sms: `[Team studio] OK?\nRef: pj/${draft.body.taskId}`, emailSubject: "s", emailBody: "b", title: "OK?", queuedAt: clock.toISOString() }];
+      return { result: undefined, changed: true };
+    });
+    boss.outbox.length = 0;
+    clock = at("2026-10-09T08:10:00.000Z");
+    await boss.service.wakeCheck();
+    assert.equal(boss.outbox.length, 1);
+    assert.equal(boss.outbox[0].text, "[Team studio] OK?");
   });
 });
 

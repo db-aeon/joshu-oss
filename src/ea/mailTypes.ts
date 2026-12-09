@@ -10,6 +10,10 @@ export const EA_MAIL_TRACK_SKILL = "ea-mail-track";
 export const MAIL_INGRESS_TASK_SKILLS = [EA_MAIL_INGRESS_SKILL, EA_MAIL_TRACK_SKILL];
 /** Skills that Hermes preloads for the worker of a mail track task. */
 export const MAIL_TRACK_TASK_SKILLS = [EA_MAIL_TRACK_SKILL];
+/** Skill that the worker of a split task preloads (spec project-files). */
+export const EA_PROJECT_SPLIT_SKILL = "ea-project-split";
+/** Task kind of a split task (openspec/glossary.md, "Task kind"). */
+export const PROJECT_SPLIT_TASK_KIND = "project_split";
 
 export type MailDisposition = "noise" | "info" | "scheduling" | "track";
 

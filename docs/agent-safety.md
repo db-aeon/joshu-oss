@@ -17,7 +17,7 @@ Joshu owns **agent write safety** end-to-end. Composio is OAuth and transport; H
 
 1. **Joshu decides** what is blocked, gated, or allowed — deterministically where possible.
 2. **Owner channel** is notification + approve/deny ingress only; it does not replace policy.
-3. **One HITL gate** — every gated path (`awaitOwnerApproval` in [`gate.ts`](../src/actionGuard/gate.ts)) shares one pending store and one resolve path. Inbound SMS Y/N replies via [`smsIngress.ts`](../src/actionGuard/smsIngress.ts) call `resolvePending` — not separate safety systems.
+3. **One HITL gate** — every gated path (`awaitOwnerApproval` in [`gate.ts`](../src/actionGuard/gate.ts)) opens an owner prompt in the one owner prompt store, which Hermes approval prompts share. Inbound SMS replies via [`smsIngress.ts`](../src/actionGuard/smsIngress.ts) resolve an owner prompt by its number — not separate safety systems.
 4. **Same gate for every agent path** — Hermes MCP, `execute_code`, `curl`, browser writes, and Composio SDK calls that hit Joshu should converge on the same rules.
 5. **Owner human UI bypasses** — jMail compose and owner browser sessions (jWeb and the browser handoff page) are not agent paths.
 
@@ -97,11 +97,12 @@ The Composio session of a box preloads no app tools, so Hermes gets only the Com
 | Composio SDK modifier (direct execute paths) | [`src/composio/modifiers/ownerChannelBeforeExecute.ts`](../src/composio/modifiers/ownerChannelBeforeExecute.ts) |
 | Composio MCP guard proxy | [`scripts/composio-mcp-guard-proxy.mjs`](../scripts/composio-mcp-guard-proxy.mjs) |
 | Connectors MCP | [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/joshu-connectors-mcp-http-server.mjs) |
-| Terminal mail bypass block | [`scripts/patch-hermes-terminal-mail-guard.mjs`](../scripts/patch-hermes-terminal-mail-guard.mjs) |
-| Terminal secrets guard (secret reads, runtime files, `execute_code` scripts) | [`scripts/patch-hermes-terminal-secrets-guard.mjs`](../scripts/patch-hermes-terminal-secrets-guard.mjs) |
+| Terminal mail bypass block | [`.hermes/plugins/joshu-runtime-guard/terminal_guard.py`](../.hermes/plugins/joshu-runtime-guard/terminal_guard.py) |
+| Terminal secrets guard (secret reads, runtime files, the vault of saved logins, `execute_code` scripts) | [`.hermes/plugins/joshu-runtime-guard/terminal_guard.py`](../.hermes/plugins/joshu-runtime-guard/terminal_guard.py) |
 | No permanent approvals in Hermes approval prompts | [`scripts/patch-hermes-approval-no-permanent.py`](../scripts/patch-hermes-approval-no-permanent.py) |
+| Every Hermes approval prompt through the selected approval transport | [`scripts/patch-hermes-approval-transport-all-gates.py`](../scripts/patch-hermes-approval-transport-all-gates.py) |
 | HERMES.md section "Box problems" | [`src/hermesContextFile.ts`](../src/hermesContextFile.ts) |
-| Browser write gate (Hermes) | [`scripts/patch-hermes-browser-cdp-guards.mjs`](../scripts/patch-hermes-browser-cdp-guards.mjs) → `POST …/api/action-guard/browser` |
+| Browser write gate (Hermes) | [`.hermes/plugins/joshu-runtime-guard/browser_guard.py`](../.hermes/plugins/joshu-runtime-guard/browser_guard.py) → `POST …/api/action-guard/browser` |
 | Browser gate logic | [`src/actionGuard/browserGate.ts`](../src/actionGuard/browserGate.ts) |
 | SMS approval ingress | [`src/actionGuard/smsIngress.ts`](../src/actionGuard/smsIngress.ts) (via [`twilioSmsGateway.ts`](../src/twilioSmsGateway.ts)) |
 | Approval reply parse | [`src/actionGuard/approvalReply.ts`](../src/actionGuard/approvalReply.ts) — short Y/N/`ok` only |
@@ -116,9 +117,9 @@ Default **on** when unset. Enforced in the Composio MCP guard (also when the act
 
 | Rule | Blocked | Use instead |
 |------|---------|-------------|
-| Outbound mail via Composio Gmail | `GMAIL_SEND_*`, `GMAIL_REPLY_*`, send heuristics | `mcp_joshu_connectors_nylas_send_message` |
+| Outbound mail via Composio Gmail | `GMAIL_SEND_*`, `GMAIL_REPLY_*`, send heuristics | `mcp__joshu_connectors__nylas_send_message` |
 | Gmail draft changes via Composio | `GMAIL_UPDATE_DRAFT`, `GMAIL_SEND_DRAFT`, `GMAIL_DELETE_DRAFT` | A new draft with `GMAIL_CREATE_EMAIL_DRAFT` (allowed, a write for the action guard). `GMAIL_LIST_DRAFTS` and `GMAIL_GET_DRAFT` are allowed. |
-| Nylas calendar writes | `nylas_create_event`, `nylas_update_event`, `nylas_delete_event` | `mcp_joshu_connectors_google_calendar_create_event` / `…_update_event` (owner Google calendar) |
+| Nylas calendar writes | `nylas_create_event`, `nylas_update_event`, `nylas_delete_event` | `mcp__joshu_connectors__google_calendar_create_event` / `…_update_event` (owner Google calendar) |
 | Deletes | Composio tools matching `DELETE` / `TRASH` | — (not available to agents) |
 
 Blocked tools are removed from `listTools` where the proxy supports it. Owner **jMail** Gmail send still works (`X-Joshu-Mail-Client: jmail` + same-origin browser).
@@ -131,7 +132,7 @@ API: `GET /joshu/api/mcp-tool-policy`
 
 ## Tier 2 — Action guard (HITL)
 
-Before an **agent write** that affects third parties, Joshu texts the owner on **SMS** (Telephone owner mobile, or `TWILIO_OWNER_CALLER`) with a Y/N approval prompt. Deny and timeout return **success-shaped stubs** so the agent does not retry blindly; no write occurs.
+Before an **agent write** that affects third parties, Joshu texts the owner on **SMS** (Telephone owner mobile, or `TWILIO_OWNER_CALLER`) with an owner prompt that has a number ("Reply YES 5 or NO 5"; [Owner prompts](technical-reference/owner-prompts.md)). Deny, timeout, and cancel return **success-shaped stubs** so the agent does not retry blindly; no write occurs.
 
 ### Gate modes
 
@@ -144,31 +145,33 @@ Before an **agent write** that affects third parties, Joshu texts the owner on *
 
 | Path | Gated? |
 |------|--------|
-| `mcp_joshu_connectors_nylas_send_message` → REST | **Yes** |
+| `mcp__joshu_connectors__nylas_send_message` → REST | **Yes** |
 | `execute_code` / `curl` → `POST …/nylas/messages/send` | **Yes** (same REST gate) |
 | Composio proxy → `GOOGLECALENDAR_CREATE_EVENT`, `SLACK_SEND_MESSAGE`, etc. | **Yes** (`external_writes`) |
-| `mcp_joshu_connectors_google_calendar_create_event` / `…_update_event` → REST → Composio | **Yes** (`external_writes`; Joshu runs the Composio write through the same before-execute gate) |
+| `mcp__joshu_connectors__google_calendar_create_event` / `…_update_event` → REST → Composio | **Yes** (`external_writes`; Joshu runs the Composio write through the same before-execute gate) |
 | Composio `GMAIL_SEND_EMAIL` | **Hard-blocked** (tier 1) |
 | Composio read/meta tools (`COMPOSIO_SEARCH_TOOLS`, list/read) | **No** |
 | Composio `COMPOSIO_MULTI_EXECUTE_TOOL` | Each inner tool call is gated as a direct call (for example `GOOGLECALENDAR_CREATE_EVENT` inside it is gated) |
 | jMail owner compose | **No** |
 | Mail to owner `primaryWorkEmail` only | **No** when `bypassOwnerOnlyRecipients: true` (default) |
 | External mail (counterparty recipients) | **Auto-CC** owner primary work email (API-enforced); approval SMS warns when owner was not on prior thread messages |
-| Browser click/type/press | **Yes** when `browserGateWrites: true` (default **off**) |
-| Browser navigate/scroll/snapshot | **No** |
-| Browser evaluate/submit | Classified as writes; Hermes patch does not hook them yet |
+| Hermes browser tool call (`browser_exec`, `browser_cdp`, `browser_dialog`) | **Yes** when `browserGateWrites: true` (default **off**). Each call counts as a write, also a call that only reads a page |
+| Fill of a saved login (`browser_vault`, action `fill`) | **No**. The fill only puts the username and the password into the fields. The `browser_exec` call that sends the form is gated as above. See [Saved logins](technical-reference/saved-logins.md) |
 
 ### Browser write gate
 
-When **`browserGateWrites: true`** (Safety app → **Gate browser writes**, or `JOSHU_ACTION_GUARD_BROWSER_GATE=true`), the Hermes browser tools **click**, **type**, and **press** call Joshu before they run:
+When **`browserGateWrites: true`** (Safety app → **Gate browser writes**, or `JOSHU_ACTION_GUARD_BROWSER_GATE=true`), each call of a Hermes browser tool (`browser_exec`, `browser_cdp`, `browser_dialog`) calls Joshu before it runs:
 
 ```text
-browser_click / browser_type / browser_press
+browser_exec / browser_cdp / browser_dialog
+  → pre_tool_call hook of plugin joshu-runtime-guard
   → POST /joshu/api/action-guard/browser
   → gateBrowserWriteRequest → awaitOwnerApproval (same HITL as mail)
 ```
 
-**Requirements (all):** action guard enabled, owner channel linked, browser gate on, Hermes `tools/browser_tool.py` patched with the CDP browser guards (`scripts/patch-hermes-browser-cdp-guards.mjs`; `deploy/scripts/vps-start.sh` applies it on the box, `scripts/apply-hermes-hitl-patch.sh` in local development), gateway restarted so `JOSHU_ACTION_GUARD_BROWSER_GATE=true` is in `~/.hermes/.env` (synced from policy on gateway boot).
+A `browser_exec` call runs a Python script against the browser, so the gate cannot tell a script that only reads a page from a script that clicks or types. Each call therefore counts as a write and needs an approval when the browser gate is on. This is stricter than the gate of the older `browser_*` tools, which let navigate and snapshot through, and it errs on the safe side.
+
+**Requirements (all):** action guard enabled, owner channel linked, browser gate on, the Hermes plugin `joshu-runtime-guard` enabled (`ensureJoshuHermesConfig` in `src/hermesApi.ts` turns it on), gateway restarted so `JOSHU_ACTION_GUARD_BROWSER_GATE=true` is in `~/.hermes/.env` (synced from policy on gateway boot).
 
 **Scheduling links:** confirming a Calendly/Google booking is a **`browser:click`** — gated when browser gate is on.
 
@@ -176,19 +179,19 @@ browser_click / browser_type / browser_press
 
 ### Browser handoff lock (owner mobile checkout)
 
-Separate from the optional browser **action guard**. When `browser_handoff_request` creates a **pending** handoff, Joshu pauses the browser-use sidecar and **refuses `browser_task`** until the owner completes via the signed handoff URL or the handoff is cancelled. On an SMS-originated realtime goal the owner does not get that URL from the worker’s chat reply. They get the Kanban completion, after [`formatOwnerCompletion`](../src/realtimeGoals/ownerDelivery.ts) appends the pending handoff link if the summary never pasted it. See [channel delivery](realtime-goals.md#channel-delivery). **I'm done** completes the handoff and starts an SMS continuation. If the worker minted the record without `hermesSessionKey`, that continuation uses the owner phone from Telephone settings. The form overlay includes shadow-DOM fields whose host is visible, including Alaska's 1×0 inputs, and writes the custom element's `value`. The lock for the Hermes browser tools is in `tools/browser_tool.py` if that toolset is loaded. Form fill and screencast clicks stay available to the owner while the agent is paused. Skill `joshu-browser-handoff` tells the companion to never ask the owner to send a password, passcode, PIN, recovery code, or one-time code by SMS, chat, email, or voice. The owner types a secret on the browser handoff page, so the secret is not in the SMS log, the Hermes session, or the traces.
+Separate from the optional browser **action guard**. When `browser_handoff_request` creates a **pending** handoff, Joshu pauses the browser-use sidecar and **refuses `browser_task`** until the owner completes via the signed handoff URL or the handoff is cancelled. On an SMS-originated realtime goal the owner does not get that URL from the worker’s chat reply. They get the Kanban completion, after [`formatOwnerCompletion`](../src/realtimeGoals/ownerDelivery.ts) appends the pending handoff link if the summary never pasted it. See [channel delivery](realtime-goals.md#channel-delivery). **I'm done** completes the handoff and starts an SMS continuation. The companion can mark a handoff done with `browser_handoff_complete` only in a turn that a message of the owner started after the handoff was made, and it withdraws a wrong handoff with `browser_handoff_cancel`. If the worker minted the record without `hermesSessionKey`, that continuation uses the owner phone from Telephone settings. The form overlay includes shadow-DOM fields whose host is visible, including Alaska's 1×0 inputs, and writes the custom element's `value`. The lock for the Hermes browser tools is the `pre_tool_call` hook of the Hermes plugin `joshu-runtime-guard`. Form fill and screencast clicks stay available to the owner while the agent is paused. Skill `joshu-browser-handoff` tells the companion to never ask the owner to send a password, passcode, PIN, recovery code, or one-time code by SMS, chat, email, or voice. The owner types a secret on the browser handoff page, so the secret is not in the SMS log, the Hermes session, or the traces.
 
 | Path | Role |
 |------|------|
 | [`src/browserHandoff/`](../src/browserHandoff/) | Pending record, HMAC URL tokens, lock API |
-| Hermes `patch-hermes-browser-cdp-guards.mjs` | Pre-flight `GET /api/browser-handoff/lock`, plus the browser write gate, in `tools/browser_tool.py` (`browser_navigate`, `browser_click`, `browser_type`, `browser_back`, `browser_press`). `browser_snapshot` is left unlocked. |
+| Hermes plugin `joshu-runtime-guard` (`browser_guard.py`) | A `pre_tool_call` hook on `browser_exec`, `browser_cdp`, and `browser_dialog`: `POST /api/browser/ensure`, then `GET /api/browser-handoff/lock` for the browser of the caller, then the browser write gate. The lock refuses every call of these tools for the browser of a pending browser handoff, also a call that only reads a page. On Browser Use Cloud, the hook also sets the session name of `browser_exec`, so a worker cannot use the shared browser or the worker browser of another worker. |
 | [`src/actionGuard/browserGate.ts`](../src/actionGuard/browserGate.ts) | Also returns `browser_handoff_locked` stub before action-guard HITL |
 
-**Allowed during lock:** `browser_handoff_status`, the owner's screencast clicks, and the form overlay (`fill-form`, paste). `browser_task` is refused. `browser_snapshot` still works if the built-in browser toolset is loaded.
+**Allowed during lock:** `browser_handoff_status`, the owner's screencast clicks, and the form overlay (`fill-form`, paste). `browser_task` and the Hermes browser tools are refused, also a fill of a saved login with `browser_vault`.
 
-**Fail-open:** if Hermes cannot reach the lock endpoint, the handoff patch logs and allows the write (same as action guard).
+**Fail-open:** if Hermes cannot reach the lock endpoint, the hook logs and allows the call (same as action guard).
 
-**Fail-open:** if Hermes cannot reach Joshu (`POST …/browser` errors), the patch logs a warning and allows the write (same pattern as other Hermes guards).
+**Fail-open:** if Hermes cannot reach Joshu (`POST …/browser` errors), the hook logs a warning and allows the call (same pattern as other Hermes guards).
 
 **Deny/timeout:** Hermes receives a success-shaped browser stub; no click/type/press occurs.
 
@@ -212,13 +215,23 @@ An outsider is a person who is not the owner and not the companion. An email fro
 
 Otherwise the reason is `outsider_needs_owner_ok`, and the companion may only file the email.
 
-**Owner-OK question.** When the outsider asks for a meeting, the ingress card says `allowed_actions: file,ask_owner`. The worker files the email and sends one reply on the same thread to the owner only, which says who wrote and what they asked. When the owner replies on the thread, rule 2 authorizes the thread. Triage classifies that reply as scheduling mail, and its ingress card opens the scheduling path with `owner_ok_answer: true` instead of an owner-reply task, because the owner-reply worker may not schedule: a yes starts a meeting task, and a no files the reply.
+**Owner-OK question.** When the outsider asks for a meeting, the ingress card says `allowed_actions: file,ask_owner`. The worker files the email and sends one reply on the same thread to the owner only, which says who wrote and what they asked. The worker marks the email with `ownerOkQuestion: true`. When the owner replies on the thread, rule 2 authorizes the thread. Triage classifies that reply as scheduling mail, and its ingress card opens the scheduling path with `owner_ok_answer: true` instead of an owner-reply task, because the owner-reply worker may not schedule: a yes starts a meeting task, and a no files the reply.
 
-**Send route.** `authorizeCompanionSend` in `src/nylas/sendAuthorization.ts` always allows mail whose recipients are all addresses of the owner. A reply to an outsider (a send with `replyToMessageId` or `sourcePath`) on a thread that is not authorized gets `403 mail_send_not_authorized`. After each send, `recordCompanionSend` writes the outsider send record.
+**Send route.** `authorizeCompanionSend` in `src/nylas/sendAuthorization.ts` always allows mail whose recipients are all addresses of the owner. A reply to an outsider (a send with `replyToMessageId` or `sourcePath`) on a thread that is not authorized gets `403 mail_send_not_authorized`. An owner-OK question gets `409 owner_ok_not_needed` when the thread is authorized at send time or the outsider send record already holds an owner-OK question for the thread, and the worker then files the email only. After each send, `recordCompanionSend` writes the outsider send record. On a reply of the companion (a send with `replyToMessageId`), the send route also checks the recipients against the parent message: each To, CC, and BCC address must be in the From, To, or CC of the parent message, be an address of the owner, or be in field `addRecipients` (a person whom the owner asked to add). Any other address gets `400 reply_recipient_not_on_thread`, which names the address. The send route then adds the parent message as a quote under the signature. Mail that the owner writes in jMail skips both steps.
 
 **Outsider send record.** `<files>/connectors/_state/outsider-sends.jsonl` (`src/ea/outsiderSendRecord.ts`) has one line for each send to an outsider (the message id, the thread id of the source mirror, the reply id, the subject, and the outsider recipients) and one line for each owner-OK question. The first line holds the start time. A thread counts as "the companion already wrote to an outsider" when a recorded message id or thread id is in the mail mirror, or when the subject matches and the sender of the email was a recipient of the recorded send. The owner Gmail copy of a thread has other message ids than the companion mailbox, which is why the subject match exists. A message of the companion that is older than the start time also counts, so threads from before the record keep working.
 
 **Limit.** A new email of the companion that names no thread (no `replyToMessageId` and no `sourcePath`) is not checked here, because the send route cannot tell who asked for it. The skills of the mail boards forbid such sends.
+
+### Mail from the owner that the companion only files
+
+When the owner asks the companion for something by email, the ingress card can still allow only filing. For example, the mail classifier can fail on the email and fall back to category `unknown`, so the scheduling path stays closed. Without a notice, the owner would never learn that the request stopped. So when the sender is an address of the owner, the companion is authorized on the thread, and no other action is allowed, `buildMailIngressTaskBody` in `src/ea/mailCron.ts` writes `allowed_actions: file,tell_owner`.
+
+**File-only notice.** With `tell_owner`, the ingress worker files the email and then judges whether the email asks the companion to do something. When it does, the worker sends one reply on the thread to the owner only, which says what it filed, that it did not act on the request from this email, and how the owner can get it done: write to the companion alone, forward the email to the companion, or text or chat the companion. When Joshu refuses a step that the owner asked for (for example 403 `scheduling_not_eligible`), the worker does not retry the step and sends the same notice. An update, a "done", or an FYI gets no notice. The send route needs no change, because it always allows mail to the owner only.
+
+An outsider in To, CC, or BCC puts the email of the owner on this path (`isOwnerDirectAgentAsk` in `src/ea/ownerReplyEligibility.ts` counts all three), so the companion files it, can open a meeting through the meeting steps, and sends the file-only notice, but acts on no other request of it and writes nothing to the outsider. With switch `JOSHU_OWNER_PROJECTS` on, an email of the owner to the companion alone does not reach mail ingress: it is a companion turn (see [Owner projects](technical-reference/owner-projects.md)).
+
+The reasons are in [2026-12-01: The owner hears when the companion only files a request](#2026-12-01-the-owner-hears-when-the-companion-only-files-a-request).
 
 ### Mail during a text conversation
 
@@ -237,12 +250,21 @@ To find a box where the companion answers a text by mail, compare the times of t
 
 ### Enable conditions
 
-Action guard is active when **all** of:
+`loadActionGuardPolicy` reads `enabled` from `JOSHU_ACTION_GUARD_ENABLED`, then from `policy.json`. Without either, the action guard is on for a self-hosted box and off for a managed box, which gets the setting from provisioning. A box is self-hosted when `isStandaloneSelfHost()` is true: `JOSHU_STANDALONE` is `1` or `true`, or the box has no `INSTANCE_AGENT_TOKEN`.
 
-1. `enabled: true` (`JOSHU_ACTION_GUARD_ENABLED` or `policy.json`)
-2. Owner SMS configured (owner mobile in **Telephone** / Welcome, or `TWILIO_OWNER_CALLER`, plus Twilio account/number/webhook — `twilioSmsGatewayEnabled()`)
+`isActionGuardEnabled` decides whether the gates ask the owner. It returns `enabled`, on every box. It does not check the owner channel.
 
-If guard is enabled but SMS is not configured, agent sends return **503** `owner_channel_sms_not_configured` (Joshu stays up).
+The owner channel is linked when `twilioSmsGatewayEnabled()` is true. That check reads settings only, and it sends nothing. It is true when all of these hold:
+
+1. `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` are set in the environment of the Joshu API.
+2. `TWILIO_SMS_WEBHOOK_URL` is set, or `TWILIO_VOICE_WEBHOOK_URL` is set (the box derives the SMS webhook from it).
+3. The box has an owner mobile: `ownerCaller` in the Telephone settings, else `TWILIO_OWNER_CALLER`. A number with fewer than 10 digits counts as no owner mobile.
+
+When the action guard is on and the owner channel is not linked, a guarded write does not run, on a self-hosted box and on a managed box: `notifyOwnerForApproval` throws, `awaitOwnerApproval` returns `unavailable`, and the send route answers **503** `owner_channel_sms_not_configured` (or `owner_channel_not_linked`) with the reason in `hint`. The reason tells the companion to tell the owner to set up the owner mobile and Twilio texting in the Telephone app, or to turn approvals off in the Safety app. Mail only to the owner's work email still goes out, because the owner-only bypass runs before the notification.
+
+The settings check does not read the A2P registration, an opt-out (STOP) of the owner, or the balance of the Twilio account. Those problems show up when the approval text goes out: when Twilio refuses the text, or reports it undelivered within 45 seconds, the write does not run and the error is `owner_channel_sms_delivery_failed`, with the delivery receipt and the same advice in the reason. A text with no final status after 45 seconds counts as delivered.
+
+The channel choice of the owner (`ownerChannelChoice` in the Telephone settings) does not change approval requests. When the owner chose email, the box sends reminders, nudges, and results by email, and still texts each approval request to the owner mobile, because the YES or NO reply binds to the request by SMS. The action guard checks `twilioSmsGatewayEnabled()`, which does not read the channel choice.
 
 ### MCP timeout vs approval wait
 
@@ -267,11 +289,12 @@ The owner mobile is captured on the box:
 
 | Step | Behavior |
 |------|----------|
-| Notify | `notifyOwnerForApproval` sends a plain-text SMS summary + “Reply Y to approve or N to deny”, then waits at most 45 s for the delivery receipt. An undelivered SMS (for example Twilio 30034 or 30007) returns `unavailable` with `owner_channel_sms_delivery_failed` at once, so the action does not wait for an answer that cannot come. |
-| Ingress | Inbound SMS on `/api/twilio/sms/inbound` → `handleSmsApprovalIngress` before Hermes chat routing |
-| Resolve | Short Y/N (also `yes`/`no`/`ok`/`approve`/`deny`) → `resolvePending` on the newest open pending. Conversational SMS starting with “Ok …” / “Yes …” is **not** an approval. If nothing is pending, the message falls through to Hermes chat. |
+| Open | `openGuardPrompt` (`src/actionGuard/pending.ts`) opens an owner prompt of kind `action_guard` in the owner prompt store, with the expiry of the policy (default 30 minutes) and the choices once and deny. A start of the Joshu API cancels each open owner prompt of the action guard, and the write does not run. |
+| Notify | `notifyOwnerForApproval` sends the owner prompt by SMS: the step, the number, the details (the full text of an email), the time left, and “Reply YES 5 to allow it or NO 5 to deny it”, then waits at most 45 s for the delivery receipt. An undelivered SMS (for example Twilio 30034 or 30007) returns `unavailable` with `owner_channel_sms_delivery_failed` at once, so the action does not wait for an answer that cannot come. |
+| Ingress | Inbound SMS on `/api/twilio/sms/inbound` → after STOP, START, and HELP, `handleSmsApprovalIngress` before Hermes chat routing |
+| Resolve | “YES 5” or “NO 5” resolves owner prompt 5 when it went by SMS. A bare short Y/N (also `yes`/`no`/`ok`/`approve`/`deny`) resolves the only open owner prompt that went by SMS; with more than one open, the owner gets the list with the numbers, and nothing changes. A reply to an owner prompt that ended in the last 30 minutes gets the answer that the request already ended. Conversational SMS starting with “Ok …” / “Yes …” is **not** an approval. With no owner prompt, the message falls through to Hermes chat. |
 
-**Configure:** Twilio subaccount vars on the box — see [`vps-sandbox/twilio-self-host.md`](vps-sandbox/twilio-self-host.md). Enable action guard in **Safety** or `JOSHU_ACTION_GUARD_ENABLED=1`. Test: **Safety → Test approval** — reply Y or N by SMS. Parser tests: `npm run test:sms-send`.
+**Configure:** Twilio subaccount vars on the box — see [`vps-sandbox/twilio-self-host.md`](vps-sandbox/twilio-self-host.md). Enable action guard in **Safety** or `JOSHU_ACTION_GUARD_ENABLED=1`. Test: **Safety → Test approval** — reply YES or NO with the number by SMS. Tests: `npm run test:sms-send`, `npm run test:owner-prompts-sms`.
 
 Approval and chat SMS share [`sendSms`](../src/twilioSmsSend.ts): Unicode is folded to GSM-7 and bodies are capped at **640 characters** so US carriers do not drop the message (Twilio **30019**).
 
@@ -294,7 +317,7 @@ Approval and chat SMS share [`sendSms`](../src/twilioSmsSend.ts): Unicode is fol
 
 Hermes `terminal` could bypass REST by calling `nylas email send` or `curl …/api/nylas/messages/send` directly.
 
-**Fix:** `scripts/patch-hermes-terminal-mail-guard.mjs` patches Hermes `terminal_tool.py` to hard-block known mail-send shell patterns. Default **on** (`JOSHU_TERMINAL_MAIL_GUARD=1`).
+**Fix:** the terminal mail guard, a `pre_tool_call` hook on `terminal` and `execute_code` in the Hermes plugin `joshu-runtime-guard` (`terminal_guard.py`), hard-blocks known mail-send shell patterns before Hermes runs the command or the script. Default **on** (`JOSHU_TERMINAL_MAIL_GUARD=1`).
 
 **Configure:** **Safety** app → Terminal mail guard, or env / `.joshu/safety-settings/local-env.json`. Hermes reads the value on gateway dotenv sync (restart gateway after change).
 
@@ -302,29 +325,35 @@ Hermes `terminal` could bypass REST by calling `nylas email send` or `curl …/a
 
 ## Runtime files and Hermes approval prompts
 
-The companion must not change the software of its own box, also when the owner asks it to fix the box. The runtime files are the Hermes checkout and venv (`/opt/hermes-agent`), the code of Joshu (`/opt/joshu/dist`, `/opt/joshu/scripts`, `/opt/joshu/packages`), the Hermes configuration (`~/.hermes/config.yaml` and `config.user.yaml`), and the Telephone settings file (`telephone/settings.json`). Three parts keep the companion away from them.
+The companion must not change the software of its own box, also when the owner asks it to fix the box. The runtime files are the Hermes install (`/opt/hermes`, linked as `/opt/hermes-agent`, and the Hermes plugins in `/opt/hermes-plugins`), the Hindsight server (`/opt/hindsight`), the skill harness pi (`/opt/pi`), the code of Joshu (`/opt/joshu/dist`, `/opt/joshu/scripts`, `/opt/joshu/packages`), the Hermes configuration (`~/.hermes/config.yaml` and `config.user.yaml`), and the Telephone settings file (`telephone/settings.json`). Three parts keep the companion away from them.
 
-First, the terminal secrets guard (`scripts/patch-hermes-terminal-secrets-guard.mjs`) refuses a terminal command that changes a runtime file. The function `_joshu_runtime_write` in the patched `tools/terminal_tool.py` treats a command as a change when the command names a runtime file and one of these holds:
+First, the terminal secrets guard refuses a terminal command that changes a runtime file. The guard is a `pre_tool_call` hook on `terminal` and `execute_code` in the Hermes plugin `joshu-runtime-guard` (`.hermes/plugins/joshu-runtime-guard/terminal_guard.py`), so it runs before Hermes runs the command or asks the owner about it. The function `_runtime_write` treats a command as a change when the command names a runtime file and one of these holds:
 
-1. A `pip` or `uv pip` install, uninstall, or sync, when the command names `/opt/hermes-agent`.
+1. A `pip` or `uv pip` install, uninstall, or sync, when the command names `/opt/hermes` or `/opt/hindsight`.
 2. One simple command (split on `|`, `;`, `&`, and new lines) starts with a file write program (`cp`, `mv`, `rm`, `ln`, `install`, `tee`, `truncate`, `dd`, `patch`, `rsync`, `chmod`, `chown`, `touch`, or `sed -i`) and names the runtime file.
 3. A shell redirect writes to the runtime file.
 4. The text uses a Python write call (`open` with a write mode, `write_text`, `write_bytes`, `shutil.copy`, `shutil.move`, `os.replace`, `os.rename`, `os.remove`, `os.unlink`).
 
 The terminal secrets guard also refuses a request to `/api/telephone` with `PUT`, `POST`, `PATCH`, `DELETE`, or a body, because a direct localhost request to the Telephone routes needs no desktop session. It also refuses reads of the Telephone settings file, which holds the passphrase and the PIN of the call gate. Reads of the runtime files and runs of the programs in them stay allowed, for example `/opt/hermes-agent/venv/bin/hermes kanban list | tee /tmp/joshu-scratch/k.txt`. The refusal tells the companion to report the box problem. `JOSHU_TERMINAL_SECRETS_GUARD=0` turns the whole terminal secrets guard off.
 
-Second, the same patch script patches `tools/code_execution_tool.py`, so `execute_code` calls `_joshu_terminal_secrets_blocked` with the source of each script before the approval and before Hermes runs the script. The `terminal()` calls inside a script already go through `terminal_tool.py`.
+The terminal secrets guard also refuses each terminal command and each `execute_code` script that names the vault of saved logins: the folder `vault` under the Hermes home, the files `vault.json.enc` and `vault.key`, the module `vault_store`, the vault helper `hermes-vault-bridge.py`, and the command `hermes vault`. The companion signs in with the tool `browser_vault`, which returns no password, and only the owner saves or removes a login. The hook on `browser_vault` refuses the action `save_login` for the same reason. See [Saved logins](technical-reference/saved-logins.md).
+
+Second, the same hook checks the source of each `execute_code` script with the same rules, before the approval and before Hermes runs the script.
 
 Third, HERMES.md has section "Box problems". The section tells the companion and each worker to check read-only, to tell the owner what it found and that the Joshu team fixes box problems, to block a Kanban task with a `system:` block reason, and never to save a memory entry or a skill that tells how to get around a guard.
 
-A Hermes approval prompt on a box has no permanent approval. Hermes asks for an approval before a dangerous terminal command or an `execute_code` script. In smart mode, an auxiliary model approves most of them, and Hermes sends a Hermes approval prompt to the owner when the auxiliary model escalates. The patch `scripts/patch-hermes-approval-no-permanent.py` changes `tools/approval.py` in four places:
+A Hermes approval prompt on a box has no permanent approval. Hermes asks for an approval before a dangerous terminal command or an `execute_code` script. In smart mode, an auxiliary model approves most of them, and Hermes sends a Hermes approval prompt to the owner when the auxiliary model escalates. Hermes has no hook or setting for this rule, so the Hermes patch `scripts/patch-hermes-approval-no-permanent.py` changes `tools/approval.py` in four places:
 
-1. `_await_gateway_decision` sets `allow_permanent` to false, so Telegram, Slack, the text fallback, and jChat show once, session, and deny, with no Always.
-2. `approve_permanent` does nothing. Each caller calls `approve_session` first, so an answer "always" (an older client, or a typed `/approve always`) gives a session approval.
-3. `save_permanent_allowlist` does nothing, so Hermes never writes `command_allowlist`.
-4. `load_permanent` keeps no entry, so the entries that `command_allowlist` already has stop working, and the Hermes log says how many entries it ignores.
+1. The transport path of the prompt sets `allow_permanent` to false.
+2. The gateway path of the prompt sets `allow_permanent` to false. With both, each prompt offers once, session, and deny, with no Always.
+3. `_permanent_set` returns an empty set each time. Every reader and writer of the permanent allowlist goes through it, so no command is permanently approved, and the entries that `command_allowlist` already has stop working. Hermes approves the session before it saves a choice, so an answer "always" (an older client, or a typed `/approve always`) gives a session approval.
+4. `save_permanent_allowlist` does nothing, so Hermes never writes `command_allowlist`.
 
-The sandbox image applies the patch at build time, and `vps-start.sh` applies it again at each start. The build fails when one of the four places is missing, so a Hermes update that moves the code cannot ship half a patch.
+The image build applies the patch with `scripts/apply-hermes-patches.sh`, the one list of Hermes patches. The build fails when one of the four places is missing, so a Hermes update that moves the code cannot ship half a patch.
+
+Hermes has a third approval gate, for protected file writes such as `~/.bashrc`, for computer_use, and for the rules of plugins. At v0.23.5 this gate does not use the approval transport that `security.approval.transport` selects, so it shows the built-in prompts of Hermes even when an approval transport is selected. The Hermes patch `scripts/patch-hermes-approval-transport-all-gates.py` lets this gate use the selected approval transport too, with its own text for a denial. With no approval transport selected, Hermes shows the built-in prompts for all three gates, as before.
+
+On a box, Joshu selects the approval transport `joshu` of the Hermes plugin `joshu-owner-prompts` (`security.approval.transport: joshu`, `security.approval.transport_fallback: deny`, `approvals.timeout: 300`; the Hermes config sync in `src/hermesApi.ts` writes them). Each Hermes approval prompt is then an owner prompt in the owner prompt store of the Joshu API, and Hermes shows none of its own prompts, so Slack and Telegram show no approval buttons. The owner answers YES or NO with the number of the request, by SMS or in the Slack or Telegram chat, or on the card in jChat. In a turn of an email thread, Hermes denies the step at once, and the companion asks for the OK in its reply email. When the owner does not answer, the step times out and does not run. A broken transport denies. See [Owner prompts](technical-reference/owner-prompts.md).
 
 ---
 
@@ -348,7 +377,7 @@ This keeps SDK and MCP paths aligned without relying on Composio-hosted modifier
 | Hermes → Composio MCP → writes | Composio MCP guard (each inner tool call) + owner channel | — |
 | Hermes → Composio workbench code → any tool | The workbench runs only on the read session, where Composio refuses each tool without `readOnlyHint` | Tools that Composio marks read-only by mistake (seen: `SLACK_SET_USER_ACTIVE`); workbench code can send data that it read to any internet host |
 | `execute_code` / `curl` → Joshu Nylas send | REST gate | — |
-| Hermes `terminal` → `nylas email send` | Terminal mail guard patch | Custom/obfuscated shell |
+| Hermes `terminal` → `nylas email send` | Terminal mail guard | Custom/obfuscated shell |
 | Hermes `terminal` → pip install, file write, or config edit on a runtime file | Terminal secrets guard (runtime files) + HERMES.md section "Box problems" | A path built from parts at run time; a program the guard does not list |
 | `execute_code` script → write to a runtime file | Terminal secrets guard on the script source | Same as the terminal row |
 | One owner tap on Always → scripts run with no question | No permanent approvals (session scope at most) | One prompt in each new session for an escalated pattern |
@@ -371,7 +400,7 @@ This keeps SDK and MCP paths aligned without relying on Composio-hosted modifier
 | Variable | Purpose |
 |----------|---------|
 | `JOSHU_MCP_TOOL_POLICY_ENABLED` | Tier 1 hard blocks (default on) |
-| `JOSHU_ACTION_GUARD_ENABLED` | Tier 2 master switch |
+| `JOSHU_ACTION_GUARD_ENABLED` | Tier 2 master switch. Wins over `policy.json`. Without either, on for a self-hosted box and off for a managed box. When on without owner SMS, guarded writes do not run |
 | `JOSHU_ACTION_GUARD_GATE_MODE` | `external_writes` \| `allowlist` |
 | `JOSHU_ACTION_GUARD_BROWSER_GATE` | Gate browser writes (click, type, press) |
 | `JOSHU_ACTION_GUARD_LLM` | Soft classifier for ambiguous actions |
@@ -439,10 +468,10 @@ npm run dev:safety-settings # Vite only on :3010
 
 ## Operational checklist
 
-1. Enable action guard in **Safety** or env; set owner mobile in **Telephone** (or `TWILIO_OWNER_CALLER`) and Twilio SMS.
+1. Enable action guard in **Safety** or env (a self-hosted box has it on by default); set owner mobile in **Telephone** (or `TWILIO_OWNER_CALLER`) and Twilio SMS.
 2. **Test:** Safety → Test approval — reply Y or N by SMS.
 3. Confirm: `curl -fsS http://127.0.0.1:8788/joshu/api/action-guard/status | jq .` → `ownerChannelLinked: true`, `smsConfigured: true`.
-4. **Browser writes (optional):** enable **Gate browser writes** in Safety; run `scripts/apply-hermes-hitl-patch.sh`; restart Hermes gateway.
+4. **Browser writes (optional):** enable **Gate browser writes** in Safety; check that `plugins.enabled` in `~/.hermes/config.yaml` lists `joshu-runtime-guard`; restart Hermes gateway.
 5. Verify Composio guard: Hermes config `mcp_servers.composio.url` → `http://127.0.0.1:8796/mcp` (on each box with Composio, also with the action guard off).
 6. After policy/browser-gate/messaging changes affecting Hermes: **Safety → Restart gateway**, or `GET …/hermes-chat/status?after_mcp_boot=1` on VPS.
 
@@ -489,6 +518,55 @@ New boxes: CP mints **`JOSHU_HERMES_DASHBOARD_PASSWORD`** in `instance.env` (`sa
 ---
 
 ## Design decisions
+
+### 2026-12-08: A reply of the companion is a reply-all, and quotes the parent message
+
+Decision: on a reply of the companion, the send route allows only the From, To, and CC addresses of the parent message, the addresses of the owner, and the people in field `addRecipients`, and refuses the reply with `400 reply_recipient_not_on_thread` for any other address. The send route then adds the parent message as a quote under the signature, in the markup of Gmail, with the date and time in the time zone of the owner. The first case: the owner had moved two people to BCC and asked the companion to share times; the scheduling worker took their addresses from the quoted text and put them in CC, which told everybody on the thread. A person in BCC is never on the headers of a received message, so a check against the headers stops this. The rule is in code because an email cannot be taken back; the skills also tell the worker to do a reply-all from the headers.
+
+The send route refuses the reply and does not fix the recipients. The worker still chooses who goes in To and who in CC and can leave people out, so an owner-OK question or a file-only notice to the owner only still works. Field `addRecipients` is separate from To and CC so that "add Sarah to that email" works while an address from quoted text in To or CC is still refused. An added person goes in CC when the worker did not place the person, the box log names the person (`reply_recipients_added`), and the question of the action guard shows the person on a line "New on this thread (you asked to add)". The send route cannot prove that the owner asked; the field is a deliberate act of the worker that the skills allow only on a request of the owner.
+
+The quote is safe because of the recipient rule: every recipient already got the parent message, except the owner and an added person, whom the owner asked to add to the thread. Nylas sets the threading headers from `reply_to_message_id` but sends only the text it gets, so without the quote a reply did not look like a reply.
+
+Alternatives:
+
+- A rule in the skills only. Rejected: the skill already said to CC the people the owner CC'd, and the worker still took addresses from the quoted text.
+- The send route builds the recipients itself as a fixed reply-all. Rejected: replies to the owner only would go to the outsider.
+- Drop the addresses that are not allowed and send. Rejected: the worker would report recipients that never got the email.
+- No `addRecipients`; a new email for a person who is not on the thread. Rejected: the person never joins the thread, and the others do not see the addition.
+- The worker writes the quote, or the control plane relay adds it. Rejected: a model copies text badly, and the box already has the parent message and builds the HTML.
+
+### 2026-12-01: The owner hears when the companion only files a request
+
+Decision: Joshu marks the ingress card with `allowed_actions: file,tell_owner` when the owner wrote the email, the companion is authorized, and no other action is allowed. The worker judges whether the email asks for something and then sends one file-only notice on the thread to the owner only. A 403 from Joshu on a step that the owner asked for leads to the same notice. Joshu marks the card, not the classifier, because a failed classifier was the cause of the first case (an owner asked the companion to find a time, and nobody heard anything).
+
+Alternatives: a fixed notice for every email of the owner that is filed only (rejected: most of those emails are updates, and the notices would be noise); open the scheduling path for every email of the owner to the companion (rejected: an owner-reply task or a project task can already own the request); an owner outbox item (rejected: the owner outbox carries results of realtime goals, and the owner asked on the mail thread).
+
+### 2026-11-30: No box skips approvals, and a self-hosted box has them on by default
+
+Decision: on every box, an action guard that is on stays on when the box has no owner SMS. A guarded write then does not run, and the companion gets the reason. On a self-hosted box, the action guard is also on by default. The default comes from code (`isStandaloneSelfHost()` when neither `JOSHU_ACTION_GUARD_ENABLED` nor `policy.json` sets `enabled`), so the owner can still switch approvals off in the Safety app. A managed box keeps getting `enabled` from provisioning.
+
+Before, the action guard was off by default and nothing turned it on for a self-hosted box. When it was on without owner SMS, `isActionGuardEnabled` was false, so `awaitOwnerApproval` returned `skipped` and the write went ahead with no notice, on any box. The path that refuses a write already existed: `notifyOwnerForApproval` throws when SMS is not set up, and each caller fails closed on `unavailable`. The change only removes the early check that skipped that path. The first version of the change kept the skip on a managed box, so that the fleet would not change. It was rejected, because an action guard that is on and skips the owner is the same risk on a managed box. A fleet box without a working owner SMS channel stops sending guarded actions until the channel is set up.
+
+Alternatives:
+
+- Set `JOSHU_ACTION_GUARD_ENABLED=true` in the self-host env template and the bootstrap script. Rejected: a box in single-container mode does not run the bootstrap script, an existing box does not get the line, and a value in the environment locks the switch in the Safety app.
+- Ask for approval by email, in jChat, or with a card on the desktop. Rejected for now: approval requests stay on SMS because a YES or NO reply binds to the request by SMS, and each other route needs a new way to bind the reply. jChat drops approval events today, and a desktop card needs a new UI and reply route. `notifyOwnerForApproval` is the one place where a later change can add a second channel. Update 2026-12-06: a Hermes approval prompt is now an owner prompt with a card in jChat and a reply by number in Slack and Telegram ([Owner prompts](technical-reference/owner-prompts.md)). An approval request of the action guard still goes by SMS only.
+- Hold the write until the owner sets up SMS. Rejected: the tool call would block for up to 30 minutes with no way for the owner to answer, and the companion would not know why.
+- Email the owner a notice each time the action guard refuses a write. Rejected: the companion already gets the reason and tells the owner, and a notice for each refused write needs a rate limit.
+
+### 2026-11-30: The send route returns the reason of an unavailable approval as `hint`
+
+Decision: when the action guard returns `unavailable` for a send of the companion, the 503 answer has the reason in `hint` next to `error`. The connectors MCP server already joins `error` and `hint` into the error text of the tool, so the companion sees why the email did not go out and can tell the owner. Before, the tool showed only the error code. The Composio MCP guard joins `error` and `message` of the approval route in the same way, so a Composio write that does not run carries the reason too. The alternative, to make the connectors MCP server read `message` too, was rejected because `hint` already works for other mail errors.
+
+### 2026-11-30: The Composio MCP guard is required for health only with a Composio key
+
+Decision: `isComposioMcpGuardRequired` is true only when `COMPOSIO_API_KEY` is set. The Composio MCP guard is a proxy in front of Composio, so it has no work without a Composio key, and the start script starts it only with a Composio key or with `JOSHU_ACTION_GUARD_ENABLED` true. A self-hosted box without Composio now has the action guard on by default, and the old rule would have reported that box as unhealthy because of a proxy that does not run. Every managed box has a Composio key, so the rule does not change there. Starting the proxy on every self-hosted box was rejected, because the proxy would have no work.
+
+### 2026-11-23: The send route checks the owner-OK question when the companion sends it
+
+Decision: the worker marks the owner-OK question with `ownerOkQuestion: true`, and the send route reads the authorization of the thread again at send time. The send route refuses the owner-OK question when the thread is authorized by then, or when the owner was already asked on the thread. Joshu writes the ingress card when the mail sync finds the email, and a worker can run later. In one case the owner asked the companion in web chat to answer the outsider, the companion answered, and 21 seconds later the worker of the old card asked the owner for an OK that the owner had already given. The flag is needed because the send route can't tell an owner-OK question from a note to the owner, and a note to the owner on an authorized thread must still go out.
+
+Alternatives: rewrite the ingress card after a send to the outsider (rejected: a worker that already started reads the old text); a tool that the worker calls to read the authorization before it sends (rejected: one more tool call, and the worker can still send after the check); refuse each email to the owner on a thread that was not authorized at ingest and is authorized now (rejected: it also blocks notes to the owner).
 
 ### 2026-11-14: An outsider alone does not let the companion act
 
@@ -553,7 +631,7 @@ Decision: the Composio MCP guard keeps each policy for at most 30 seconds. Befor
 
 Decision: on a box, Hermes approval prompts offer once, session, and deny. An answer "always" counts as session, Hermes writes no permanent approval, and Hermes ignores the entries that `command_allowlist` already has. On one box, one tap of the owner on Always added `execute_code` and two script patterns to `command_allowlist`, and the companion then ran 42 `execute_code` calls and 54 terminal calls in 13 minutes with no question while it changed its own runtime files. The owner cannot judge a script, and Hermes asks only about dangerous patterns, so no pattern class is safe for a permanent approval by the owner.
 
-Alternatives: Always with an expiry (Hermes would need a time for each entry, and the owner would need a page to see and revoke entries, and the owner still could not judge the entry), or Always only for safe classes (no class that Hermes asks about is safe). Joshu ignores the old entries instead of deleting them, so the fix needs no write to `config.yaml` on the boxes. The patch hides the button in `_await_gateway_decision`, the one function that hands an approval to each gateway platform and to jChat, and it also turns `approve_permanent` into nothing, so an older client cannot add an entry.
+Alternatives: Always with an expiry (Hermes would need a time for each entry, and the owner would need a page to see and revoke entries, and the owner still could not judge the entry), or Always only for safe classes (no class that Hermes asks about is safe). Joshu ignores the old entries instead of deleting them, so the fix needs no write to `config.yaml` on the boxes. The patch hides the button in `_await_gateway_decision`, the one function that hands an approval to each gateway platform and to jChat, and it also turns `approve_permanent` into nothing, so an older client cannot add an entry. At Hermes v0.23.5 the patch changes other functions of `tools/approval.py` for the same rule (see section "Runtime files and Hermes approval prompts").
 
 ### 2026-10-21: The terminal secrets guard protects the runtime files
 
@@ -562,6 +640,12 @@ Decision: the terminal secrets guard refuses a write to a runtime file from the 
 The checks look at the text of the command, as the other rules of the terminal secrets guard do. The rule for file write programs looks at the start of each simple command, because workers run the Hermes program by its full path many times each day, also piped into `tee`. A script that builds a path from parts gets past the checks. The checks stop the direct attempts, and HERMES.md tells the companion not to look for a way around a refusal.
 
 Alternatives: a separate Linux user for the companion with no write access to the runtime files (the right long-term fix, but a change of the whole box), or a second Hermes patch (two lists of paths and two switches for one rule).
+
+### 2026-11-26: The terminal guards and the browser guards are Hermes hooks
+
+Decision: the terminal secrets guard, the terminal mail guard, and the browser guards are hooks of the Hermes plugin `joshu-runtime-guard`, not patches of the Hermes source. The terminal guards are a `pre_tool_call` hook on `terminal` and `execute_code`. The browser guards are a `pre_tool_call` hook on `browser_exec`, `browser_cdp`, and `browser_dialog`, and a `transform_tool_result` hook that replaces the bot check advice of Hermes. The rules of the terminal guards did not change. The permanent approval block stays a Hermes patch, because Hermes has no hook where Joshu can change the choices of an approval prompt.
+
+Hermes v0.23 moved the code that the old patches changed: `tools/browser_tool.py` is a short stub, and the `browser_*` tools are one tool, `browser_exec`. A patch must be rewritten each time Hermes moves its target. A hook is a public interface of Hermes, and Hermes changes it less often than the code inside a tool. The alternative was to rewrite the patches against v0.23. It was rejected, because each later Hermes update would need the same rewrite. The browser guards change in two ways. A `browser_exec` call is a Python script, so the browser write gate counts each call as a write (see section "Browser write gate"), and the browser handoff lock refuses every browser tool call, also a call that only reads a page.
 
 ---
 

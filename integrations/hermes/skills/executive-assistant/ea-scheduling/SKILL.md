@@ -4,7 +4,7 @@ description: Meeting-mail scheduling. Kanban ea-sched-*; Calendly fallback.
 metadata:
   hermes:
     category: executive-assistant
-    version: "4.29.1"
+    version: "4.31.0"
 ---
 
 # EA Scheduling
@@ -65,7 +65,7 @@ Call from **`ea-mail-ingress`** worker — Hermes `kanban_create` cannot cross t
 Hermes pins ingress workers to **`ea-sched-ingress`**. Worker tools (`kanban_create`, `kanban_list`, `kanban_comment` on other ids) **cannot create or list on `ea-scheduling`**.  
 CLI `--board ea-scheduling` from an ingress worker **still creates on ingress** (verified on a fleet box).
 
-Use **`mcp_joshu_connectors_scheduling_*`** tools — Joshu writes to **`ea-scheduling`** via `hermes-kanban-bridge.py`.
+Use **`mcp__joshu_connectors__scheduling_*`** tools — Joshu writes to **`ea-scheduling`** via `hermes-kanban-bridge.py`.
 
 ### Steps
 
@@ -117,7 +117,7 @@ Response includes `task_id` on board **`ea-scheduling`**.
 - Composio `GMAIL_SEND_*` / `GMAIL_REPLY_*` (use `nylas_send_message` for outbound mail)
 - `scheduling_unblock_meeting_task`
 - `mark_scheduling_ingress_processed` (legacy JSONL)
-- `todo` lists
+- `todo_list`
 
 ---
 
@@ -186,13 +186,15 @@ Responses include **`timeAnchor`** (owner-local now) and per-event **`localDate`
 
 3. **Map roles, don't guess from labels.** Recruiter ≠ scheduler ≠ hiring manager. The person who started the thread or appears most often is not automatically the right **`to`** for your reply. Example failure mode: owner replies **to the scheduler** with the recruiter only CC'd — emailing the recruiter as **`to`** misses the person actually booking the meeting.
 
-4. **When the owner delegates to you** ("copying [companion] to coordinate", "please suggest times") — your job is to continue **their** addressing: reply to whoever **they** addressed, CC who **they** CC'd (owner addresses + thread participants as appropriate), use `replyToMessageId` on the message you're continuing. **Subject must be the parent message subject exactly** (only `Re:`/`Fwd:` prefix differences allowed). Do **not** append availability, names, or task-title decorations — that forks a new Gmail/Google thread. On `reply_subject_mismatch`, retry with `expectedSubject` from the error.
+4. **When the owner delegates to you** ("copying [companion] to coordinate", "please suggest times") — your job is to continue **their** addressing as a **reply-all**: take every recipient from the **From, To, and CC headers** of the message you're continuing (`nylas_get_message`), and use `replyToMessageId` on that message. Put the people the owner addressed in **To** and the rest in **CC**. **Never take an address from quoted text or a forwarded block:** a person named only there may be someone the owner moved to **BCC**, and putting them back tells everybody on the thread. Joshu enforces this: any address that is not on the parent message (and not the owner) returns **`400 reply_recipient_not_on_thread`** naming it — drop that address and send again. Only when the owner **named a person and asked you to add them** ("loop in Sarah") pass that person in **`addRecipients`**; never put a person from quoted text there. **Subject must be the parent message subject exactly** (only `Re:`/`Fwd:` prefix differences allowed). Do **not** append availability, names, or task-title decorations — that forks a new Gmail/Google thread. On `reply_subject_mismatch`, retry with `expectedSubject` from the error.
 
 5. **Before send, state recipients explicitly** in your working summary (`to` / `cc`) and match them to what you read. Owner Telegram approval shows To/CC — if they don't match your reading of the thread, fix before the owner approves.
 
 6. **Re-check sent mail** on this thread (Nylas + owner Gmail mirrors) so you don't duplicate outreach or report "not sent" when a prior session already emailed the wrong person.
 
-7. **Owner visibility (`owner_on_thread: false` on ingress):** The owner was not CC'd on prior messages in this thread. Joshu **auto-CCs** the owner's primary work email on every external `nylas_send_message` — you do not need to add it manually, but your first external reply **must** include 1–2 sentences summarizing what the counterparty asked so the owner has context when Gmail threading breaks.
+7. **Owner visibility (`owner_on_thread: false` on ingress):** The owner was not CC'd on prior messages in this thread. Joshu **auto-CCs** the owner's primary work email on every external `nylas_send_message` — you do not need to add it manually, but your first external reply **must** include 1–2 sentences summarizing what the counterparty asked so the owner has context. This rule is only for `owner_on_thread: false`: when the owner wrote or saw the thread, do **not** summarize it.
+
+8. **No quote, no retelling.** Joshu adds the **quoted parent message** under your signature on every reply (Gmail folds it). Do not paste or summarize earlier messages yourself, and do not retell who introduced whom or why the meeting matters: the people on the thread already have it.
 
 4. **After ingress handoff**: **you** decide:
    - **Actionable** — confirmed slot → **`google_calendar_find_free_slots`** for that window → if free, book
@@ -270,6 +272,8 @@ When working a **`kind: meeting`** card, **do not** book or send if you have **a
 
 Owner clears blocked meeting tasks in jChat or morning review. **`ea-morning-review`** surfaces `owner_decisions_pending` projects and todo rows **Waiting on: owner review**.
 
+**Ask the owner with a task (owner projects).** If the tool **`mcp__joshu_connectors__task_start`** is available, ask each question for the owner with it before you block: `kind: "question"`, `question` = one plain question the owner can answer in a few words (no task ids, no reply words), `title` = a short title, `linked` = `{ "board": "ea-scheduling", "taskId": "<this meeting task id>" }`, `project` = the project slug of the thread (or leave it empty for project other), `createdBy` = `"worker:ea-scheduling"`. Then **`kanban_block(reason="owner review: <the same question>", kind="needs_input")`** as above. The owner's answer arrives on this meeting task as a comment that starts with "Owner answer:", and the task is unblocked; follow the answer. Do not text or email the owner the question yourself. If the tool is not available, block with kind `needs_input` as before. An action-guard approval that is pending is not a question: block for it as in [Action guard + `nylas_send_message`](#action-guard--nylas_send_message) without `task_start`.
+
 **Never** `nylas_create_event` — Joshu MCP policy blocks Nylas calendar writes.
 
 Example (`google_calendar_create_event`):
@@ -331,7 +335,7 @@ The **owner** sometimes sends batch emails to multiple people (investors, partne
 
 3. **Check live owner calendar** — `google_calendar_find_free_slots` (omit `items` or include personal Gmail; multi-day window, owner timezone). Schedule from **`calendars.combined.free`**. Filter free intervals to at least 30 min within working hours. Offer 2-3 specific time windows across different days.
 
-4. **Reply to the thread** — `nylas_send_message` with **`sourcePath`** from the meeting task `source_paths`, **`kanbanTaskId`** = this task id, optional **`threadId`**, `replyToMessageId` on the message you are continuing, and the **exact parent subject** from the thread mirror (no decorations). **To:** whoever the owner addressed; **CC:** owner (so they see the thread) plus anyone they CC'd. Introduce yourself as the owner's companion and offer the slots you found. Agent sends hit **action guard** (owner SMS Y/N) when enabled — `kanban_block(reason="awaiting owner approval", kind="needs_input")` until send succeeds; Joshu rewrites `block_reason` after approve/deny when `kanbanTaskId` was passed.
+4. **Reply to the thread** — `nylas_send_message` with **`sourcePath`** from the meeting task `source_paths`, **`kanbanTaskId`** = this task id, optional **`threadId`**, `replyToMessageId` on the message you are continuing, and the **exact parent subject** from the thread mirror (no decorations). Recipients are a **reply-all** of the owner's message, from its **headers only** ([Study the thread before sending](#study-the-thread-before-sending), step 4): **To:** whoever the owner addressed or asked to meet; **CC:** the owner plus everyone else in its From/To/CC. A person named only in the quoted text was likely moved to BCC — leave them off (Joshu refuses them with `reply_recipient_not_on_thread`). **Body:** one short sentence that says you are the owner's assistant (for example "Hi Sam and Alex, I'm [companion], [owner]'s assistant."), then the slots and how to pick one. No "quick context" paragraph, no retelling of the introduction or of the owner's earlier email — Joshu quotes the owner's message below your signature. Agent sends hit **action guard** (owner SMS Y/N) when enabled — `kanban_block(reason="awaiting owner approval", kind="needs_input")` until send succeeds; Joshu rewrites `block_reason` after approve/deny when `kanbanTaskId` was passed.
 
 No kanban task is needed for this pattern — the owner's instruction is in the email body, not in a scheduling ingress workflow. Reply, wait for the counterparty, then proceed with standard meeting booking.
 
@@ -376,7 +380,7 @@ Calendly has a **REST API** for programmatic booking — no browser needed.
 
 When the counterparty sent their Calendly link and you don't have API access to their account:
 
-**Drive the page with Hermes browser tools** (`browser_navigate`, `browser_snapshot`, …) on fleet cloud boxes, or `browser_task` on local Chromium — see [`joshu-browser-handoff`](../../browser/joshu-browser-handoff/SKILL.md#browser-backend-read-this-first). Do **not** curl the browser supervisor (`:9377`) or CDP (`:9222`) directly, and do not mix backends.
+**Drive the page with Hermes browser tools** (`browser_exec`) on fleet cloud boxes, or `browser_task` on local Chromium — see [`joshu-browser-handoff`](../../browser/joshu-browser-handoff/SKILL.md#browser-backend-read-this-first). Do **not** curl the browser supervisor (`:9377`) or CDP (`:9222`) directly, and do not mix backends.
 
 **Local Chromium only — cold browser:** before the first heavy navigation, warm the shared browser:
 
@@ -384,9 +388,9 @@ When the counterparty sent their Calendly link and you don't have API access to 
 curl -fsS -X POST http://127.0.0.1:8788/joshu/api/camofox/warm
 ```
 
-Cloud fleet boxes skip warm — the first `browser_*` call wakes (or recreates) the Browser Use session. If it still fails with `browser_unavailable`, use the email fallback below instead of debugging the box.
+Cloud fleet boxes skip warm — the first `browser_exec` call wakes (or recreates) the Browser Use session. If it still fails with `browser_unavailable`, use the email fallback below instead of debugging the box.
 
-**Browser retry budget:** At most **2** `browser_navigate` attempts to the same counterparty booking URL per meeting task. If both fail (500, session expired, page crash), stop retrying and use the email fallback below — do not loop.
+**Browser retry budget:** At most **2** `browser_exec` attempts to open the same counterparty booking URL per meeting task. If both fail (500, session expired, page crash), stop retrying and use the email fallback below — do not loop.
 
 **Failure mode observed:** Calendly often blocks the final "Schedule Event" submit from automated sessions: *"This booking cannot be completed. For security reasons, we are not able to finalize this booking from your current session."* Do not retry repeatedly — the block is deterministic per-session.
 

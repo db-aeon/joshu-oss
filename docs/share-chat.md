@@ -142,7 +142,7 @@ From the Chat sharing dialog, the owner can create a **named private Slack chann
 | Registry | `.joshu/share-chat/slack-channels.json` (share ↔ channel + optional trigger id) |
 | Messages | Composio trigger `SLACKBOT_CHANNEL_MESSAGE_RECEIVED` → webhook/Pusher → scoped answer → `SLACKBOT_SEND_MESSAGE` |
 | Auth | Custom Slack app (no Composio managed app). Owners set this up in Connectors — no Composio dashboard. Optional operator override: `JOSHU_COMPOSIO_SLACKBOT_AUTH_CONFIG_ID`. |
-| Local | Pusher subscribe (no public URL). Joshu patches `@composio/core@0.10` for `pusher-js@8` (`patches/@composio+core+0.10.0.patch`). Paste Composio Event Subscriptions URL into the Slack app. |
+| Local | Pusher subscribe (no public URL). `@composio/core` 0.27 loads `pusher-js` 8.6 without a patch. Paste Composio Event Subscriptions URL into the Slack app. |
 | Webhook | Point Composio project webhook URL at `https://<box>/joshu/api/share-chat/composio/triggers` and set `COMPOSIO_WEBHOOK_SECRET` (one-time box setup) |
 
 Channel naming: owner chooses the name (Slack rules: lowercase, hyphens, ≤80). On `name_taken`, the API returns an error — no silent suffix. Default is private; invite teammates from Slack (no invite UI in v1).

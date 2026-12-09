@@ -2,24 +2,32 @@
 # Reconcile box-evolved Hermes skills after image upgrade + bootstrap merge.
 # Strips Camofox workarounds that conflict with Browser Use Cloud fleet rules.
 #
-# Usage (on box, after recreate):
+# Usage (on the box):
 #   bash /opt/joshu/scripts/reconcile-box-skills-on-upgrade.sh
 #   bash /opt/joshu/scripts/reconcile-box-skills-on-upgrade.sh --dry-run
 #
-# From laptop:
-#   bash scripts/reconcile-box-skills-on-upgrade.sh root@<slug>.box.example.com
+# From the Mac, for a box on an Agent37 sandbox (runs the copy of the box image through
+# scripts/box-exec.mjs; needs AGENT37_API_KEY or ~/.config/agent37/key):
+#   bash scripts/reconcile-box-skills-on-upgrade.sh --box <slug> --dry-run
+#   bash scripts/reconcile-box-skills-on-upgrade.sh --box <slug>
+# Without --dry-run the script changes the box skills: run it on a live box only when Dan asks.
 set -euo pipefail
 
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  sed -n '2,12p' "$0"
+  sed -n '2,15p' "$0"
   exit 0
 fi
 
-if [[ "${1:-}" == @* || "${1:-}" == *@*.* ]]; then
-  TARGET="$1"
-  shift
-  ssh "${TARGET}" "bash /opt/joshu/scripts/reconcile-box-skills-on-upgrade.sh $*"
-  exit 0
+if [[ "${1:-}" == --box ]]; then
+  SLUG="${2:?usage: $0 --box <slug> [--dry-run]}"
+  shift 2
+  ARGS=""
+  for arg in "$@"; do
+    [[ "${arg}" == --dry-run ]] || { echo "[skill-reconcile] unknown argument ${arg}" >&2; exit 2; }
+    ARGS="--dry-run"
+  done
+  exec node "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/box-exec.mjs" "${SLUG}" \
+    "bash /opt/joshu/scripts/reconcile-box-skills-on-upgrade.sh ${ARGS}"
 fi
 
 APP_DIR="${JOSHU_REPO_ROOT:-/opt/joshu}"
@@ -57,9 +65,13 @@ else
     "${NODE_BIN}" "${SCRIPT}" "$@"
 fi
 
-echo "[skill-reconcile] nudge Hermes gateway (config reload)…"
-if [[ -n "${CID}" ]]; then
-  curl -fsS --max-time 30 "http://127.0.0.1:8788/joshu/api/hermes-chat/status?after_mcp_boot=1" >/dev/null || true
+if [[ " $* " == *" --dry-run "* ]]; then
+  echo "[skill-reconcile] dry run: nothing changed"
+  exit 0
 fi
+
+# The Joshu API answers on localhost in a Compose stack and in single-container mode.
+echo "[skill-reconcile] nudge Hermes gateway (config reload)…"
+curl -fsS --max-time 30 "http://127.0.0.1:8788/joshu/api/hermes-chat/status?after_mcp_boot=1" >/dev/null || true
 
 echo "[skill-reconcile] complete — start a new jChat session before smoke tests"

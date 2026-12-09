@@ -9,6 +9,7 @@
 import { HERMES_API_KEY } from "./config.js";
 import type { GateMode } from "./gate/unlockToken.js";
 import { ownerMobileOfferContext, type OwnerMobileOffer } from "./ownerMobileOffer.js";
+import { fetchProjectBlock, projectBlockContext } from "./ownerProjects.js";
 import { voiceWarn } from "./voiceLog.js";
 
 const JOSHU_API_BASE = (process.env.JOSHU_API_BASE_URL ?? "http://127.0.0.1:8788/joshu").replace(/\/+$/, "");
@@ -20,6 +21,8 @@ export type OpenerPayload = {
   context?: string;
   /** Results the owner has not heard (inbound calls), now offered on this call. */
   items: OpenerItem[];
+  /** Switch `JOSHU_OWNER_PROJECTS` on: the project block of the box (change owner-projects). */
+  projectBlock?: string;
 };
 
 /**
@@ -31,6 +34,22 @@ export async function fetchOpener(
   callSid: string,
   mode: GateMode,
   timeoutMs = 2_500,
+  options: { ownerProjects?: boolean } = {},
+): Promise<OpenerPayload | undefined> {
+  if (!options.ownerProjects) return fetchOpenerItems(callSid, mode, timeoutMs);
+  // Switch on: the project block comes with the opener, fetched at the same time (fail open).
+  const [opener, block] = await Promise.all([
+    fetchOpenerItems(callSid, mode, timeoutMs),
+    fetchProjectBlock(Math.min(timeoutMs, 2_000)),
+  ]);
+  if (!block) return opener;
+  return { ...(opener ?? { items: [] }), projectBlock: block };
+}
+
+async function fetchOpenerItems(
+  callSid: string,
+  mode: GateMode,
+  timeoutMs: number,
 ): Promise<OpenerPayload | undefined> {
   try {
     const response = await fetch(`${JOSHU_API_BASE}/api/realtime-goals/voice/opener`, {
@@ -78,6 +97,8 @@ export function buildOpenerContext(
       `[Background work context — for your awareness; read it only if the owner asks]\n${payload.context}`,
     );
   }
+  const block = projectBlockContext(payload?.projectBlock);
+  if (block) parts.push(block);
   if (ownerMobileOffer) parts.push(ownerMobileOfferContext(ownerMobileOffer));
   return parts.join("\n\n");
 }

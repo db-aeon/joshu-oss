@@ -4,13 +4,13 @@ import { hydrateProcessEnvFromProvisionFile } from "./provisionInstanceEnv.js";
 // Fleet relay vars live in JOSHU_COMPOSE_ENV_FILE / /etc/joshu/instance.env — not in .env.
 hydrateProcessEnvFromProvisionFile();
 
-import { migrateLegacyJoshuState } from "./joshuStateDir.js";
+import { joshuStateDir, migrateLegacyJoshuState } from "./joshuStateDir.js";
 // Before any code reads Joshu state (teams, proactive, handoffs): copy what is still in
 // /opt/joshu/.joshu into the Joshu state folder in the volume (src/joshuStateDir.ts).
 migrateLegacyJoshuState(process.cwd());
 
 import "./observability/langfuse.js";
-import express, { type Request, type Response, type Router } from "express";
+import express, { type NextFunction, type Request, type Response, type Router } from "express";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import type { IncomingMessage } from "node:http";
 import morgan from "morgan";
@@ -24,15 +24,27 @@ import { getCamofoxStatus } from "./camofox.js";
 import { CamofoxSessionCoordinator } from "./camofoxSession.js";
 import { DockerSupervisor } from "./docker.js";
 import { probeHindsightHealth } from "./hindsightHealth.js";
-import { HermesApiRunner, buildBrowserSyncSystemMessage, buildTurnSystemMessages, getJoshuHermesModel } from "./hermesApi.js";
+import {
+  HermesApiRunner,
+  JOSHU_BROWSER_PROVIDER,
+  buildBrowserSyncSystemMessage,
+  buildTurnSystemMessages,
+  getJoshuHermesModel,
+} from "./hermesApi.js";
 import {
   browserSyncModeFromEnv,
   extractLastUserMessageText,
   resolveBrowserSyncLevel,
   type BrowserSyncMode,
 } from "./hermesBrowserSyncPolicy.js";
-import { registerMovieEditorRoutes } from "./movieEditorApi.js";
 import type { HermesChatMessage } from "./hermesApi.js";
+import { WebSocketServer } from "ws";
+import { homedir } from "node:os";
+import { GatewayConnection, dialGatewaySocket } from "./jchat/gatewaySocket.js";
+import { JChatBrowserSession } from "./jchat/relay.js";
+import { JChatSessionIndex } from "./jchat/sessionIndex.js";
+import { JChatUploadStore, UploadLimitError } from "./jchat/uploads.js";
+import { JChatDeviceLog } from "./jchat/devices.js";
 import { getHermesHomeDir, spawnHermesPython } from "./hermesVoiceRuntime.js";
 import { registerInstanceHealthRoutes } from "./instanceHealth.js";
 import { FeatureCheckRunner, boxFeatureChecks, hermesConfigPath } from "./featureChecks.js";
@@ -72,7 +84,12 @@ import {
 import { registerBrainRoutes, probeGbrainHealth } from "./brainApi.js";
 import { registerShareChatRoutes, registerShareChatSlackEventsRoute, registerShareChatComposioTriggersRoute, registerShareChatTeamsBotRoute } from "./shareChat/routes.js";
 import { registerFilesRoutes } from "./filesApi.js";
+import { registerOfficeRoutes } from "./office/routes.js";
 import { registerExcalidrawCwmRoutes } from "./excalidrawApi.js";
+import { registerWhiteboardMediaRoutes } from "./excalidrawMediaApi.js";
+import { registerWhiteboardViewRoutes } from "./whiteboardViewPage.js";
+import { cachedWhiteboardMediaUsage } from "./excalidraw/mediaUsage.js";
+import { resolveJoshuFilesPaths } from "./joshuFilesPaths.js";
 import { registerDesktopActionRoutes, drainDesktopActionsForChat, desktopActionFromHermesToolRaw } from "./desktopActionApi.js";
 import { registerAppGuiActionRoutes } from "./appGuiActionApi.js";
 import { registerNylasRoutes } from "./nylas/routes.js";
@@ -83,6 +100,8 @@ import { registerConnectorComposioRoutes } from "./connectors/composioRoutes.js"
 import { registerEaTriageRoutes } from "./ea/triageRoutes.js";
 import { registerProactiveRoutes } from "./proactive/routes.js";
 import { registerOwnerReminderRoutes } from "./ownerReminders/routes.js";
+import { ownerTasksService, startTaskSnapshotRefresh } from "./ownerTasks/index.js";
+import { registerOwnerProjectsRoutes } from "./ownerTasks/routes.js";
 import { teamRoomStore, teamService } from "./teams/index.js";
 import { teamWakeMinutes } from "./teams/wake.js";
 import { registerTeamRoutes } from "./teams/routes.js";
@@ -107,15 +126,35 @@ import { registerVoiceWebRoutes } from "./voiceWebApi.js";
 import { registerTwilioVoiceRoutes } from "./twilioPhoneGateway.js";
 import { registerTwilioSmsRoutes } from "./twilioSmsGateway.js";
 import { registerAgUiRoutes } from "./agUiApi.js";
-import { isDirectLocalhostRequest, verifyArozosDesktopSession } from "./httpLocalhost.js";
+import { isDirectLocalhostRequest, verifyArozosDesktopSession, verifyArozosDesktopSocket } from "./httpLocalhost.js";
 import { RealtimeGoalBroker } from "./realtimeGoals/broker.js";
-import { createOwnerOutboxSenders } from "./realtimeGoals/ownerOutboxSenders.js";
+import { createOwnerOutboxSenders } from "./ownerChannel/outbox/ownerOutboxSenders.js";
+import { configureOwnerProjectsOutbox, startOwnerProjectsOutbox } from "./ownerChannel/outbox/index.js";
+import { ownerOnCall } from "./ownerChannel/outbox/outboxPolicy.js";
+import { recordJchatTurn } from "./ownerChannel/outbox/recordWriters.js";
+import { registerOwnerOutboxRoutes } from "./ownerChannel/outbox/routes.js";
+import { removeLegacyApprovalRecords } from "./ownerPrompts/legacy.js";
+import { registerOwnerPromptRoutes } from "./ownerPrompts/routes.js";
+import { ownerPromptStore } from "./ownerPrompts/store.js";
+import { registerVoiceScribeRoutes } from "./ownerTasks/voiceRoutes.js";
+import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
+import { migrateRealtimeGoalsToTasks } from "./ownerTasks/migration.js";
 import { registerRealtimeGoalRoutes } from "./realtimeGoals/routes.js";
 import { InlineJobs, registerInlineJobRoutes } from "./realtimeGoals/inlineJobs.js";
 import { registerRealtimeGoalVoiceRoutes } from "./realtimeGoals/voiceCallback.js";
 import { registerAppInvokeRoutes } from "./appInvokeApi.js";
-import { browserHandoffViewerAllowed, getPendingHandoffPinUrl, registerBrowserHandoffRoutes } from "./browserHandoff/index.js";
-import { markHandoffsBrowserStopped, pendingHandoffBlocksCloudBrowser } from "./browserHandoff/store.js";
+import {
+  browserHandoffViewerAllowed,
+  browserOfHandoffViewer,
+  getPendingHandoffPinUrl,
+  registerBrowserHandoffRoutes,
+} from "./browserHandoff/index.js";
+import { HandoffBrowserSessions } from "./browserHandoff/handoffBrowserSession.js";
+import {
+  getPendingHandoffForBrowser,
+  markHandoffsBrowserStopped,
+  pendingHandoffBlocksCloudBrowser,
+} from "./browserHandoff/store.js";
 import { browserAgentPhase, readBrowserAgentStatus, registerBrowserAgentRoutes, screencastInputAllowed } from "./browserAgent.js";
 import {
   CLOUD_BROWSER_SCREEN,
@@ -126,6 +165,8 @@ import {
   cloudBrowserId,
   cloudBrowserSessionActive,
   ensureCloudBrowser,
+  cloudBrowserRelayUpstream,
+  restartCloudBrowserForOwner,
   ensureLiveCloudBrowser,
   hermesBrowserActivityRecent,
   noteHermesBrowserActivity,
@@ -139,6 +180,18 @@ import {
 import { startCloudBrowserActivePage } from "./cloudBrowserActivePage.js";
 import { BrowserScreencastHub, screencastWsPath } from "./browserScreencast.js";
 import { CdpRelay, cdpRelayPort } from "./cdpRelay.js";
+import { callCronBridge } from "./hermesCronBridge.js";
+import { callKanbanBridge } from "./hermesKanbanBridge.js";
+import { browserCallerFromBody, browserEnsureAnswer, registerWorkerBrowserRoutes } from "./workerBrowserRoutes.js";
+import { registerSavedLoginsRoutes } from "./savedLoginsRoutes.js";
+import {
+  startWorkerBrowserLifecycle,
+  stopAllWorkerBrowsers,
+  touchWorkerBrowser,
+  workerBrowserCdpUrl,
+  workerBrowserId,
+  workerBrowserLiveUrl,
+} from "./workerBrowsers.js";
 import { registerHindsightRecallRoute } from "./hindsightRecallApi.js";
 import type { CreateRunRequest, CreateRunResponse, RunRecord, StatusReport } from "./types.js";
 
@@ -258,13 +311,17 @@ const PUBLIC_DIR = path.resolve(PROJECT_ROOT, "public");
 
 /**
  * Cloud browser: Hermes talks to a fixed local CDP relay, so a new Browser Use
- * session no longer rewrites Hermes config and restarts the gateway.
+ * session no longer rewrites Hermes config and restarts the gateway. The browser
+ * provider of plugin joshu-runtime-guard gives Hermes the address of the relay
+ * (change worker-browsers), so Hermes gets no CDP address in its config or environment.
  */
 const cdpRelay =
   cloudBrowserActive()
     ? new CdpRelay({
         port: cdpRelayPort(),
-        resolveUpstream: async () => (await ensureLiveCloudBrowser()).cdpUrl,
+        // A reconnect to the relay must not wake the browser (issue #383); Hermes wakes it with
+        // POST /api/browser/ensure before each browser tool call.
+        resolveUpstream: async () => cloudBrowserRelayUpstream(),
       })
     : undefined;
 if (cdpRelay) {
@@ -275,7 +332,8 @@ if (cdpRelay) {
 
 const runner = new HermesApiRunner({
   binary: HERMES_BIN,
-  cdpUrl: cloudBrowserActive() ? (cdpRelay?.url ?? "") : BROWSER_CDP_URL,
+  cdpUrl: cloudBrowserActive() ? "" : BROWSER_CDP_URL,
+  browserProvider: cloudBrowserActive() ? JOSHU_BROWSER_PROVIDER : undefined,
   apiBaseUrl: HERMES_API_BASE_URL,
   apiKey: HERMES_API_KEY,
   autoStartGateway: HERMES_API_AUTO_START,
@@ -283,7 +341,53 @@ const runner = new HermesApiRunner({
 const realtimeGoalBroker = new RealtimeGoalBroker(PROJECT_ROOT, undefined, {
   outboxSenders: (broker) => createOwnerOutboxSenders(PROJECT_ROOT, broker),
 });
-realtimeGoalBroker.start();
+if (isOwnerProjectsEnabled()) {
+  // Change owner-projects: each open realtime goal becomes a task once (task 9.2), and the broker
+  // no longer routes owner messages. The Kanban bridge is a subprocess, so it works at start.
+  startTaskSnapshotRefresh(PROJECT_ROOT);
+  void migrateRealtimeGoalsToTasks(PROJECT_ROOT)
+    .then((r) => console.info("[owner-projects] migration", JSON.stringify(r)))
+    .catch((e) => console.warn("[owner-projects] migration failed", (e as Error).message));
+  // The broker stays constructed for the call presence, the voice routes, and callbacks; only its
+  // outbox runs (live call offers, callbacks after a callback yes), not its goal ticks.
+  const outboxPass = setInterval(() => {
+    void realtimeGoalBroker.dispatchOutbox().catch((error: unknown) => {
+      console.warn(`[owner-outbox] realtime-goal outbox pass failed: ${(error as Error).message}`);
+    });
+  }, 10_000);
+  outboxPass.unref?.();
+} else {
+  realtimeGoalBroker.start();
+}
+if (isOwnerProjectsEnabled()) {
+  // The outbox of tasks (change owner-projects): the live call and the callback come from the
+  // realtime-goal outbox, which keeps the call presence and places callbacks.
+  configureOwnerProjectsOutbox({
+    liveCall: async () => {
+      const { presence } = await realtimeGoalBroker.ownerOutbox.snapshot();
+      return ownerOnCall(presence, Date.now()) ? (presence.activeCall?.callSid ?? null) : null;
+    },
+    handoffCallback: async (item) => {
+      const answer = await realtimeGoalBroker.ownerOutbox.addAnswer({
+        jobId: `owner-task:${item.id}`,
+        origin: { channel: "pstn_voice", sessionKey: "pstn:owner" },
+        title: item.title,
+        text: item.text,
+        routeOverride: "voice",
+        singleTry: true,
+      });
+      realtimeGoalBroker.kickOutbox();
+      return { ok: true, brokerItemId: answer.id };
+    },
+    handoffState: async (brokerItemId) => {
+      const item = await realtimeGoalBroker.ownerOutbox.get(brokerItemId);
+      if (!item) return "gone";
+      if (item.state === "heard") return "heard";
+      return item.state === "ready" || item.state === "offered" ? "open" : "gone";
+    },
+  });
+  startOwnerProjectsOutbox(PROJECT_ROOT);
+}
 // No gateway restarts (MCP reload, env sync) while the owner is on a live call.
 runner.addGatewayBusyProbe(() => realtimeGoalBroker.gatewayBusyReason());
 // Voice think turns with a time budget; answers nobody heard go to the owner outbox.
@@ -291,6 +395,13 @@ const inlineJobs = new InlineJobs(runner, realtimeGoalBroker, PROJECT_ROOT, real
 void inlineJobs.recover().catch((error: unknown) => {
   console.warn(`[inline-jobs] recovery failed: ${(error as Error).message}`);
 });
+
+// jChat on the Hermes gateway socket (change jchat-full-chat): the session index and the uploads of the relay.
+const JCHAT_HERMES_HOME = process.env.HERMES_HOME || path.join(homedir(), ".hermes");
+const jchatSessionIndex = new JChatSessionIndex(joshuStateDir(PROJECT_ROOT));
+const jchatUploads = new JChatUploadStore(joshuStateDir(PROJECT_ROOT));
+const jchatDevices = new JChatDeviceLog(joshuStateDir(PROJECT_ROOT));
+const jchatRelayWss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
 const camofoxSession = new CamofoxSessionCoordinator({
   camofoxUrl: CAMOFOX_URL,
@@ -323,7 +434,40 @@ if (cloudBrowserActive()) {
     // browser_handoff_status tells the companion why a staged page is gone.
     onStop: (reason) => markHandoffsBrowserStopped(PROJECT_ROOT, reason),
   });
+  // One Browser Use Cloud browser for each worker and each run of a Hermes cron job.
+  startWorkerBrowserLifecycle({
+    handoffPending: (name) => getPendingHandoffForBrowser(PROJECT_ROOT, name) !== null,
+    onStop: (name, reason) => {
+      markHandoffsBrowserStopped(PROJECT_ROOT, reason, Date.now(), name);
+    },
+    kanbanTask: async (taskId, board) => {
+      const result = await callKanbanBridge({ action: "show", task_id: taskId, ...(board ? { board } : {}) });
+      return result.success && result.task ? { status: result.task.status, title: result.task.title } : null;
+    },
+    cronJobName: async (jobId) => {
+      const result = await callCronBridge({ action: "list", include_disabled: true });
+      return result.jobs?.find((job) => job.job_id === jobId)?.name;
+    },
+  });
 }
+
+/** The browser session object of each browser handoff: the shared one, or one of a worker browser. */
+const handoffSessions = new HandoffBrowserSessions<CamofoxSessionCoordinator>({
+  shared: camofoxSession,
+  workerCdpUrl: workerBrowserCdpUrl,
+  open: (cdpUrl, browser) =>
+    new CamofoxSessionCoordinator({
+      camofoxUrl: CAMOFOX_URL,
+      cdpUrl,
+      userId: HITL_CAMOFOX_USER_ID,
+      sessionKey: `handoff-${browser}`,
+      // The tabs of a worker browser belong to the worker: the one-tab rule is for the shared browser.
+      singleTab: false,
+      viewportWidth: CLOUD_BROWSER_SCREEN.width,
+      viewportHeight: CLOUD_BROWSER_SCREEN.height,
+      lockViewport: true,
+    }),
+});
 
 const dockerSupervisor = new DockerSupervisor({
   dockerBin: DOCKER_BIN,
@@ -427,6 +571,82 @@ async function alignSharedBrowserTab(opts: { observe?: boolean } = {}): Promise<
   return { tab };
 }
 
+/**
+ * The Joshu context of one jChat turn: the owner's time, the shared browser state, and the setup mention
+ * (at most once a day, change owner-setup-board). Both the old stream route and the jChat relay use it,
+ * so a jChat turn gets the same context on both transports (change jchat-full-chat, D5).
+ */
+async function prepareJChatTurnContext(opts: {
+  userText: string;
+  ownerText: string;
+  browserSyncOverride?: BrowserSyncMode;
+}): Promise<HermesChatMessage[]> {
+  if (isComposioEnabled()) {
+    await syncComposioHermesMcp(PROJECT_ROOT).catch(() => undefined);
+  }
+  await runner.ensureGatewayReady().catch(() => undefined);
+  const priorUrl = runner.getLastBrowserUrl();
+  const aligned = await alignSharedBrowserTab({ observe: false });
+  const tab = aligned.tab;
+  const currentUrl = tab?.url;
+  const syncMode = opts.browserSyncOverride ?? browserSyncModeFromEnv();
+  const syncLevel = resolveBrowserSyncLevel({
+    userText: opts.userText,
+    priorUrl,
+    currentUrl,
+    hasTab: Boolean(tab),
+    mode: syncMode,
+  });
+
+  let browserObservation: string | undefined;
+  if (syncLevel === "full" && tab) {
+    const observation = await camofoxSession.observe(tab).catch((err: Error) => {
+      console.warn(`[joshu] hermes-chat browser observe failed: ${err.message}`);
+      return undefined;
+    });
+    if (observation) {
+      const url = observation.url ?? observation.tab.url;
+      runner.rememberBrowserTarget(url, HITL_CAMOFOX_USER_ID);
+      browserObservation = formatBrowserObservation(observation);
+    }
+  } else if (currentUrl) {
+    runner.rememberBrowserTarget(currentUrl, HITL_CAMOFOX_USER_ID);
+  }
+
+  const browserContext =
+    syncLevel === "off"
+      ? null
+      : buildBrowserSyncSystemMessage({
+          level: syncLevel,
+          currentUrl: currentUrl ?? tab?.url,
+          title: tab?.title,
+          browserObservation,
+          priorUrl,
+        });
+
+  const turnSystemMessages = buildTurnSystemMessages(PROJECT_ROOT, { browser: browserContext });
+  const setupMention = opts.ownerText
+    ? await takeSetupMention(PROJECT_ROOT, "jchat").catch(() => null)
+    : null;
+  if (setupMention) {
+    turnSystemMessages.push({ role: "system", content: setupMentionInstruction(setupMention) });
+  }
+  return turnSystemMessages;
+}
+
+/**
+ * The note that the old jChat page sent as its system prompt on each turn. The relay sends it in the
+ * turn context, so the companion keeps the same jChat guidance (change jchat-full-chat).
+ */
+const JCHAT_SURFACE_NOTE =
+  "You are Hermes Agent running inside Joshu's ArozOS desktop, in jChat. Use markdown, concise explanations, and tools when useful. " +
+  "For outbound email, send from the agent Nylas mailbox via mcp_joshu_connectors_nylas_send_message (joshu-connectors MCP) — not Composio Gmail send, not browser Gmail login, not execute_code or curl to the Joshu REST API. " +
+  "For mail find/search/recall, load joshu-mail skill (gbrain → mirrors → Composio workbench). " +
+  "For meeting follow-up status (blocked meetings, outreach sent?, scheduling threads), load ea-scheduling via skill_view and call scheduling_list_meeting_tasks before claiming mail was not sent. " +
+  "Use Composio MCP for Slack, GitHub, Notion, and other connected apps without local mirrors. " +
+  "To open a desktop app or file on screen, use desktop_open (module name or path under joshu's files). " +
+  "If a tool needs authentication, ask them to open the Connectors desktop app or complete the OAuth link you receive.";
+
 function hindsightHeaders(): Record<string, string> {
   return HINDSIGHT_API_KEY ? { Authorization: `Bearer ${HINDSIGHT_API_KEY}` } : {};
 }
@@ -437,12 +657,23 @@ function addQueryIfPresent(target: URLSearchParams, source: Request["query"], na
   if (typeof first === "string" && first.trim()) target.set(name, first.trim());
 }
 
-async function proxyHindsightJson(pathname: string, query = new URLSearchParams()): Promise<{ status: number; body: unknown }> {
+/** A GET to Hindsight, or a POST when `jsonBody` is given. */
+async function proxyHindsightJson(
+  pathname: string,
+  query = new URLSearchParams(),
+  jsonBody?: unknown,
+): Promise<{ status: number; body: unknown }> {
   const url = new URL(pathname, `${HINDSIGHT_API_URL}/`);
   for (const [key, value] of query) url.searchParams.set(key, value);
 
   const response = await fetch(url, {
-    headers: hindsightHeaders(),
+    ...(jsonBody === undefined
+      ? { headers: hindsightHeaders() }
+      : {
+          method: "POST",
+          headers: { ...hindsightHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify(jsonBody),
+        }),
     signal: AbortSignal.timeout(15_000),
   });
 
@@ -503,6 +734,9 @@ function buildAppRouter(): {
   );
   featureChecks.start();
   registerInstanceHealthRoutes(router, {
+    whiteboardMedia: cachedWhiteboardMediaUsage(
+      () => resolveJoshuFilesPaths(process.cwd())?.filesRoot ?? null,
+    ),
     probeHermes: async () => {
       const running = await runner.probeGatewayHealth();
       if (!runner.isAutoStartGateway() && !running) {
@@ -539,6 +773,36 @@ function buildAppRouter(): {
   registerShareChatSlackEventsRoute(router);
   registerShareChatComposioTriggersRoute(router);
   registerShareChatTeamsBotRoute(router);
+  // jChat uploads (change jchat-full-chat, D6): one file per request, the name in X-File-Name.
+  router.post(
+    "/api/jchat/uploads",
+    express.raw({ limit: "26mb", type: () => true }),
+    async (req: Request, res: Response) => {
+      if (!(await verifyArozosDesktopSession(req))) {
+        return res.status(403).json({ error: "authenticated desktop session required" });
+      }
+      const body = req.body;
+      if (!Buffer.isBuffer(body)) return res.status(400).json({ error: "The file is empty." });
+      let name = "file";
+      try {
+        name = decodeURIComponent(String(req.headers["x-file-name"] ?? "file"));
+      } catch {
+        /* keep the default name */
+      }
+      try {
+        const upload = await jchatUploads.save({ name, mime: String(req.headers["content-type"] ?? ""), bytes: body });
+        return res.json({ id: upload.id, name: upload.name, mime: upload.mime, size: upload.size });
+      } catch (error) {
+        if (error instanceof UploadLimitError) return res.status(413).json({ error: error.message });
+        console.warn(`[jchat] upload failed: ${(error as Error).message}`);
+        return res.status(500).json({ error: "The file could not be saved." });
+      }
+    },
+    (error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      const tooBig = (error as { type?: string })?.type === "entity.too.large";
+      res.status(tooBig ? 413 : 400).json({ error: tooBig ? "Each file can be up to 25 MB." : "The file could not be read." });
+    },
+  );
   router.post("/api/hermes-chat/transcribe", express.raw({ limit: "15mb", type: "*/*" }), async (req: Request, res: Response) => {
     const body = req.body;
     if (!Buffer.isBuffer(body) || body.length === 0) {
@@ -593,6 +857,10 @@ function buildAppRouter(): {
   registerConnectorsApiAccess(router);
 
   registerFilesRoutes(router);
+  registerOfficeRoutes(router, {
+    projectRoot: PROJECT_ROOT,
+    localApiBase: `http://127.0.0.1:${PORT}${PUBLIC_BASE_PATH}`,
+  });
 
   // CP-initiated owner email (needs JSON body; localhost-only inside the handler).
   registerInstanceOwnerEmailRoutes(router, { projectRoot: process.cwd() });
@@ -602,6 +870,8 @@ function buildAppRouter(): {
   });
 
   registerExcalidrawCwmRoutes(router);
+  registerWhiteboardMediaRoutes(router);
+  registerWhiteboardViewRoutes(router, { projectRoot: PROJECT_ROOT, publicBasePath: PUBLIC_BASE_PATH });
   registerShareChatRoutes(router);
 
   registerDesktopActionRoutes(router);
@@ -628,6 +898,7 @@ function buildAppRouter(): {
   registerEaTriageRoutes(router, { projectRoot: PROJECT_ROOT });
   registerProactiveRoutes(router, { projectRoot: PROJECT_ROOT });
   registerOwnerReminderRoutes(router, () => ownerReminderService(PROJECT_ROOT));
+  registerOwnerProjectsRoutes(router, () => ownerTasksService(PROJECT_ROOT));
   const teams = () =>
     teamService(PROJECT_ROOT, {
       standupModel: getJoshuHermesModel,
@@ -679,16 +950,41 @@ function buildAppRouter(): {
   registerSafetySettingsRoutes(router, { projectRoot: PROJECT_ROOT, hermesBinary: HERMES_BIN, runner, slackConnect });
   registerTelephoneRoutes(router, { projectRoot: PROJECT_ROOT });
   registerOwnerChannelRoutes(router, { projectRoot: PROJECT_ROOT });
+  registerOwnerOutboxRoutes(router, { projectRoot: PROJECT_ROOT, apiKey: HERMES_API_KEY });
+  // The owner prompt store (change owner-prompt-store). Start ends the owner prompts whose producer
+  // was in the process before this start, and starts the expiry timer.
+  registerOwnerPromptRoutes(router, {
+    projectRoot: PROJECT_ROOT,
+    apiKey: HERMES_API_KEY,
+    isJChatSession: (sessionId) => jchatSessionIndex.isJChatSession(sessionId),
+  });
+  try {
+    for (const removed of removeLegacyApprovalRecords(PROJECT_ROOT)) console.log(`[owner-prompts] removed ${removed}`);
+  } catch (error) {
+    console.warn(`[owner-prompts] removal of old approval records failed: ${(error as Error).message}`);
+  }
+  void ownerPromptStore(PROJECT_ROOT)
+    .start()
+    .then((cancelled) => {
+      if (cancelled.length) console.log(`[owner-prompts] cancelled ${cancelled.length} owner prompt(s) of the last start`);
+    })
+    .catch((error) => console.warn(`[owner-prompts] start failed: ${(error as Error).message}`));
+  registerVoiceScribeRoutes(router, { projectRoot: PROJECT_ROOT });
   registerActionGuardRoutes(router, { projectRoot: PROJECT_ROOT });
-  registerBrowserHandoffRoutes(router, { projectRoot: PROJECT_ROOT, camofoxSession, runner });
+  registerBrowserHandoffRoutes(router, { projectRoot: PROJECT_ROOT, handoffSessions, runner });
+  registerWorkerBrowserRoutes(router, {
+    cloud: cloudBrowserActive,
+    sharedRelayUrl: () => cdpRelay?.url ?? "",
+    verifyDesktopSession: verifyArozosDesktopSession,
+  });
+  // The logins screen of jWeb (change saved-logins): the desktop session of the owner only.
+  registerSavedLoginsRoutes(router);
   registerBrowserAgentRoutes(router, PROJECT_ROOT);
   registerVoiceWebRoutes(router);
 
   const joshuApiBase = `http://127.0.0.1:${PORT}${withPublicBase("/api")}`;
   registerAppInvokeRoutes(router, PROJECT_ROOT, joshuApiBase);
   registerAgUiRoutes(router, runner, PROJECT_ROOT, realtimeGoalBroker);
-
-  registerMovieEditorRoutes(router);
 
   router.get("/api/hermes-chat/voice-settings", async (_req: Request, res: Response) => {
     try {
@@ -771,6 +1067,18 @@ function buildAppRouter(): {
   });
 
   router.post("/api/camofox/restart", async (_req: Request, res: Response) => {
+    if (cloudBrowserActive()) {
+      // Browser Use Cloud: stop the shared browser and start a new one on the same profile.
+      // The Hermes gateway keeps running; its next browser_* call gets the new address.
+      try {
+        await restartCloudBrowserForOwner();
+        res.json({ ok: true, cloud: true });
+      } catch (err) {
+        console.warn(`[cloud-browser] restart by the owner failed: ${(err as Error).message}`);
+        res.status(502).json({ ok: false, cloud: true, error: "browser_unavailable" });
+      }
+      return;
+    }
     const docker = await dockerSupervisor.restart("manual API request");
     const cam = await getCamofoxStatus({ camofoxUrl: CAMOFOX_URL, timeoutMs: 5_000 });
     await bootstrapCamofoxStartUrl(true);
@@ -806,10 +1114,11 @@ function buildAppRouter(): {
   });
 
   /**
-   * Hermes browser_* tools call this before each action (patched browser_tool.py).
-   * Cloud: wakes or recreates the Browser Use session and returns the live CDP
-   * URL so a worker started with a stale BROWSER_CDP_URL reconnects instead of
-   * hitting 502. Local backends: no-op. Localhost only; do not log the URL.
+   * The `pre_tool_call` hook of plugin joshu-runtime-guard calls this before each Hermes browser
+   * call, with the task id and the session id of Hermes and the Kanban task id of the caller.
+   * Cloud: the answer has the session name that Joshu sets for the call ("" = the shared
+   * browser), and the route wakes the shared browser or starts the worker browser of the name.
+   * Local backends: no-op. Localhost only.
    */
   router.post("/api/browser/ensure", async (req: Request, res: Response) => {
     if (!isDirectLocalhostRequest(req)) {
@@ -817,25 +1126,15 @@ function buildAppRouter(): {
       return;
     }
     res.setHeader("Cache-Control", "no-store");
-    if (!cloudBrowserActive()) {
-      res.json({ ok: true, backend: "local", cdpUrl: "" });
-      return;
-    }
-    try {
-      const live = await ensureLiveCloudBrowser();
-      // One-time notice after an idle stop: the patched browser_* tool returns
-      // it as error browser_restarted, so the companion does not blame the site.
-      const restarted = takeCloudBrowserRestartNotice();
-      res.json({
-        ok: true,
-        backend: "cloud",
-        ...(cdpRelay ? { cdpUrl: cdpRelay.url, generation: cdpRelay.generation } : { cdpUrl: live.cdpUrl }),
-        ...(restarted ? { restarted } : {}),
-      });
-    } catch (err) {
-      console.warn(`[cloud-browser] ensure for Hermes failed: ${(err as Error).message}`);
-      res.status(502).json({ ok: false, backend: "cloud", error: "browser_unavailable" });
-    }
+    const answer = await browserEnsureAnswer(browserCallerFromBody(req.body), {
+      cloud: cloudBrowserActive(),
+      ensureShared: async () => {
+        const live = await ensureLiveCloudBrowser();
+        return cdpRelay ? { cdpUrl: cdpRelay.url, generation: cdpRelay.generation } : { cdpUrl: live.cdpUrl };
+      },
+      takeNotice: (browser) => takeCloudBrowserRestartNotice(Date.now(), browser),
+    });
+    res.status(answer.status).json(answer.body);
   });
 
   /** Sidecar reads the cloud CDP socket. Localhost only. Do not log the URL. */
@@ -871,6 +1170,30 @@ function buildAppRouter(): {
     // jWeb asks for the browser chrome of Browser Use (tabs, address bar). The phone
     // handoff page keeps the page only.
     const browserChrome = !handoffViewer && String(req.query.chrome || "").trim() === "1";
+    // A worker browser: the browser of the handoff for a handoff page, and the row that the owner
+    // picked in the browser list for jWeb. No command changes the page of any browser.
+    const workerBrowser = handoffViewer
+      ? browserOfHandoffViewer(req, PROJECT_ROOT)
+      : String(req.query.browser || "").trim();
+    if (workerBrowser) {
+      const url = workerBrowserLiveUrl(workerBrowser, { browserChrome });
+      if (!url) {
+        res.status(404).json({ error: "browser_not_running" });
+        return;
+      }
+      const waitsForOwner = getPendingHandoffForBrowser(PROJECT_ROOT, workerBrowser) !== null;
+      if (handoffViewer) touchWorkerBrowser(workerBrowser);
+      res.setHeader("Cache-Control", "no-store");
+      // jWeb shows a worker browser as view only while the worker uses it. The owner can type in
+      // it while it waits for the owner in a browser handoff.
+      res.json({
+        url,
+        browserId: workerBrowserId(workerBrowser),
+        browser: workerBrowser,
+        agentDriving: !handoffViewer && !waitsForOwner,
+      });
+      return;
+    }
     try {
       // Active session: touch only when a real viewer is active (handoff or visible jWeb tab).
       const viewerActive =
@@ -1263,58 +1586,13 @@ function buildAppRouter(): {
       };
       if (ownerText) {
         await realtimeGoalBroker.recordOwnerTurn(jchatOrigin, ownerText);
+        await recordJchatTurn(PROJECT_ROOT, { sessionId, direction: "in", text: ownerText });
       }
-      if (isComposioEnabled()) {
-        await syncComposioHermesMcp(PROJECT_ROOT).catch(() => undefined);
-      }
-      await runner.ensureGatewayReady().catch(() => undefined);
-      const priorUrl = runner.getLastBrowserUrl();
-      const aligned = await alignSharedBrowserTab({ observe: false });
-      const tab = aligned.tab;
-      const currentUrl = tab?.url;
-      const syncMode = browserSyncOverride ?? browserSyncModeFromEnv();
-      const syncLevel = resolveBrowserSyncLevel({
+      const turnSystemMessages = await prepareJChatTurnContext({
         userText: extractLastUserMessageText(messages),
-        priorUrl,
-        currentUrl,
-        hasTab: Boolean(tab),
-        mode: syncMode,
+        ownerText,
+        browserSyncOverride,
       });
-
-      let browserObservation: string | undefined;
-      if (syncLevel === "full" && tab) {
-        const observation = await camofoxSession.observe(tab).catch((err: Error) => {
-          console.warn(`[joshu] hermes-chat browser observe failed: ${err.message}`);
-          return undefined;
-        });
-        if (observation) {
-          const url = observation.url ?? observation.tab.url;
-          runner.rememberBrowserTarget(url, HITL_CAMOFOX_USER_ID);
-          browserObservation = formatBrowserObservation(observation);
-        }
-      } else if (currentUrl) {
-        runner.rememberBrowserTarget(currentUrl, HITL_CAMOFOX_USER_ID);
-      }
-
-      const browserContext =
-        syncLevel === "off"
-          ? null
-          : buildBrowserSyncSystemMessage({
-              level: syncLevel,
-              currentUrl: currentUrl ?? tab?.url,
-              title: tab?.title,
-              browserObservation,
-              priorUrl,
-            });
-
-      const turnSystemMessages = buildTurnSystemMessages(PROJECT_ROOT, { browser: browserContext });
-      // Setup mention for web chat, at most once a day (change owner-setup-board).
-      const setupMention = ownerText
-        ? await takeSetupMention(PROJECT_ROOT, "jchat").catch(() => null)
-        : null;
-      if (setupMention) {
-        turnSystemMessages.push({ role: "system", content: setupMentionInstruction(setupMention) });
-      }
       let activeSessionId = sessionId;
 
       const result = await runner.streamHermesChat(
@@ -1353,6 +1631,7 @@ function buildAppRouter(): {
       }
       if (result.finalText?.trim()) {
         await realtimeGoalBroker.recordBoxTurn(jchatOrigin, result.finalText, "hermes");
+        await recordJchatTurn(PROJECT_ROOT, { sessionId, direction: "out", text: result.finalText });
       }
       sseSend(res, "done", result);
     } catch (error) {
@@ -1542,7 +1821,7 @@ async function shutdownCloudBrowser(reason: string): Promise<void> {
   if (!cloudBrowserActive() || shuttingDown) return;
   shuttingDown = true;
   try {
-    await stopCloudBrowser("shutdown");
+    await Promise.all([stopCloudBrowser("shutdown"), stopAllWorkerBrowsers()]);
     console.log(`[cloud-browser] stopped on ${reason}`);
   } catch (err) {
     console.warn(`[cloud-browser] stop on ${reason} failed:`, (err as Error).message);
@@ -1677,9 +1956,92 @@ const hermesDashboardUpgradePrefixesList = hermesDashboardUpgradePrefixes(
   PUBLIC_BASE_PATH,
 );
 
-if (voiceRealtimeProxy.upgrade || hermesDashboardProxy?.upgrade || browserScreencast) {
+/** The jChat relay socket (change jchat-full-chat, D1): desktop sign-in required, then one gateway connection. */
+async function handleJChatRelayUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  if (!(await verifyArozosDesktopSocket(req as unknown as Request))) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  stripWsCompressionHeaders(req);
+  jchatRelayWss.handleUpgrade(req, socket, head, (ws) => {
+    const session = new JChatBrowserSession(
+      { send: (text) => ws.send(text), close: () => ws.close() },
+      {
+        index: jchatSessionIndex,
+        uploads: jchatUploads,
+        prompts: ownerPromptStore(PROJECT_ROOT),
+        log: (line) => console.warn(line),
+        connectGateway: async ({ onEvent, onClose }) => {
+          await runner.ensureGatewayReady().catch(() => undefined);
+          const connection = new GatewayConnection({
+            dial: () => dialGatewaySocket(JCHAT_HERMES_HOME),
+            onEvent,
+            onClose,
+          });
+          await connection.start();
+          return connection;
+        },
+        hooks: {
+          buildTurnContext: async ({ ownerText }) => {
+            const messages = await prepareJChatTurnContext({ userText: ownerText, ownerText });
+            return [JCHAT_SURFACE_NOTE, ...messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))];
+          },
+          // The owner message record (change owner-projects) gets each jChat turn; recordJchatTurn
+          // writes only while JOSHU_OWNER_PROJECTS is on.
+          onOwnerTurn: async ({ sessionId, text }) => {
+            await recordJchatTurn(PROJECT_ROOT, { sessionId, direction: "in", text });
+            await realtimeGoalBroker.recordOwnerTurn(
+              { channel: "jchat", sessionKey: `joshu-hermes-chat:${sessionId}`, sessionId },
+              text,
+            );
+          },
+          onOwnerDevice: ({ sessionId, device }) => jchatDevices.append({ sessionId, device }),
+          onBoxTurn: async ({ sessionId, text }) => {
+            await recordJchatTurn(PROJECT_ROOT, { sessionId, direction: "out", text });
+            await realtimeGoalBroker.recordBoxTurn(
+              { channel: "jchat", sessionKey: `joshu-hermes-chat:${sessionId}`, sessionId },
+              text,
+              "hermes",
+            );
+          },
+          listLegacySessions: async () => (await import("./hermesChatSessions.js")).listJchatHermesSessions(200),
+          drainDesktopActions: ({ sessionId, toolPayload }) => {
+            const actions: unknown[] = drainDesktopActionsForChat(sessionId);
+            if (actions.length === 0 && toolPayload) {
+              const fromTool = desktopActionFromHermesToolRaw({ result: toolPayload.result, args: toolPayload.args });
+              if (fromTool) actions.push(fromTool);
+            }
+            return actions;
+          },
+        },
+      },
+    );
+    ws.on("message", (data) => {
+      void session.handleBrowserFrame(String(data));
+    });
+    ws.on("close", () => {
+      session.close();
+    });
+    session.start().catch((error: Error) => {
+      console.warn(`[jchat-relay] gateway connection failed: ${error.message}`);
+      try {
+        ws.send(JSON.stringify({ event: "relay.unavailable", error: "Your companion is starting. Try again in a moment." }));
+      } catch {
+        /* closed */
+      }
+      ws.close(1011, "gateway unavailable");
+    });
+  });
+}
+
+{
   server.on("upgrade", (req, socket, head) => {
     const pathOnly = (req.url ?? "").split("?")[0] ?? "";
+    if (pathOnly.endsWith("/api/jchat/ws")) {
+      void handleJChatRelayUpgrade(req, socket as Duplex, head as Buffer);
+      return;
+    }
     if (browserScreencast && (pathOnly === SCRENCAST_WS_PATH || pathOnly.endsWith("/api/browser/screencast"))) {
       browserScreencast.handleUpgrade(req, socket as Duplex, head as Buffer);
       return;

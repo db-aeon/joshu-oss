@@ -12,12 +12,20 @@ import {
   type CwmWorkspace,
 } from "@joshu/whiteboard-cwm";
 import { createJoshuPlatformData } from "@joshu/platform-data";
-import { serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, serializeAsJSON } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/element/types";
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CwmApiError, cwmApiClient } from "./apiClient";
+import { mediaCardIdOfElement, mediaCardsWithDeletedElements } from "./mediaMaterializer";
+import {
+  browserThumbnailLoader,
+  drawMediaItems,
+  pollBoardEvents,
+  resolveMediaApiBase,
+  startBoardEventsPoll,
+} from "./mediaSync";
 import { boundedDeicticContext, type DeicticContext } from "./deicticResolver";
 import {
   materializeConfirmedOperations,
@@ -149,7 +157,12 @@ export function useCwmWorkspace(
   );
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autosaveInFlightRef = useRef(false);
+  const scheduleAutosaveRef = useRef<((reason: string, delayMs?: number) => void) | null>(null);
   const lastSavedFingerprintRef = useRef<string>("");
+  const mediaDrawInFlightRef = useRef(false);
+  const mediaDrawAgainRef = useRef(false);
+  const mediaRemovalsRef = useRef<Set<string>>(new Set());
+  const mediaApiBase = useMemo(() => resolveMediaApiBase(cwmApiClient.baseUrl), []);
   const [workspace, setWorkspaceState] = useState<CwmWorkspace | null>(null);
   const [events, setEvents] = useState<readonly CwmEvent[]>([]);
   const [focus, setFocusState] = useState<CwmFocus | null>(null);
@@ -213,6 +226,78 @@ export function useCwmWorkspace(
       return board.workspace;
     },
     [eligiblePath, setRecentEvents, setWorkspace],
+  );
+
+  /**
+   * Draw each media card and each storyboard row that has no element (change media-studio-board,
+   * D4). The box writes the items, and this window draws them. One run at a time: a call that
+   * comes while a run is in flight starts one more run after it.
+   */
+  const syncMedia = useCallback(async () => {
+    if (!api || !eligiblePath) return;
+    if (mediaDrawInFlightRef.current) {
+      mediaDrawAgainRef.current = true;
+      return;
+    }
+    mediaDrawInFlightRef.current = true;
+    try {
+      do {
+        mediaDrawAgainRef.current = false;
+        const current = workspaceRef.current;
+        if (!current) return;
+        const drawn = await drawMediaItems({
+          getElements: () => api.getSceneElementsIncludingDeleted(),
+          workspace: current,
+          loadThumbnail: browserThumbnailLoader(mediaApiBase, eligiblePath),
+        });
+        if (!drawn.changed) continue;
+        if (drawn.files.length > 0) api.addFiles(drawn.files as unknown as BinaryFileData[]);
+        // The drawing of the box is not a step that the owner can undo.
+        api.updateScene({ elements: drawn.elements, captureUpdate: CaptureUpdateAction.NEVER });
+        scheduleAutosaveRef.current?.("media-draw", 250);
+      } while (mediaDrawAgainRef.current);
+    } catch (error) {
+      console.warn("[cwm] media drawing failed", error);
+    } finally {
+      mediaDrawInFlightRef.current = false;
+    }
+  }, [api, eligiblePath, mediaApiBase]);
+
+  /**
+   * The owner deleted the element of a media card: remove the item, so that the next load does
+   * not draw the media card again. The media file stays in the media folder.
+   */
+  const removeMediaCard = useCallback(
+    async (objectId: string) => {
+      if (!eligiblePath || mediaRemovalsRef.current.has(objectId)) return;
+      mediaRemovalsRef.current.add(objectId);
+      try {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const current = workspaceRef.current;
+          if (!current?.objects[objectId]) return;
+          try {
+            const result = await cwmApiClient.propose({
+              path: eligiblePath,
+              headSequence: current.headSequence,
+              actor: "HUMAN",
+              operations: [{ type: "REMOVE_OBJECT", objectId }],
+              rationale: `The owner deleted the media card ${objectId}`,
+            });
+            setWorkspace(result.workspace);
+            setRecentEvents((value) => [...value, result.event].slice(-100));
+            return;
+          } catch (error) {
+            if (!(error instanceof CwmApiError && error.status === 409)) throw error;
+            await refresh();
+          }
+        }
+      } catch (error) {
+        console.warn("[cwm] could not remove the media card", objectId, error);
+      } finally {
+        mediaRemovalsRef.current.delete(objectId);
+      }
+    },
+    [eligiblePath, refresh, setRecentEvents, setWorkspace],
   );
 
   useEffect(() => {
@@ -294,6 +379,32 @@ export function useCwmWorkspace(
     },
     [api, eligiblePath, runAutosave],
   );
+  scheduleAutosaveRef.current = scheduleAutosave;
+
+  // Draw the media cards and the storyboard rows on load and after each change of the items.
+  useEffect(() => {
+    if (api && workspace) void syncMedia();
+  }, [api, syncMedia, workspace]);
+
+  // Ask the box for new events every 5 seconds while the window is visible (D5).
+  useEffect(() => {
+    if (!api || !eligiblePath) return;
+    const path = eligiblePath;
+    return startBoardEventsPoll(async () => {
+      const newer = await pollBoardEvents({
+        isVisible: () => document.visibilityState === "visible",
+        localHead: () =>
+          autosaveInFlightRef.current ? null : (workspaceRef.current?.headSequence ?? null),
+        fetchHead: async (afterSequence) =>
+          (await cwmApiClient.getEvents(path, { afterSequence, limit: 1 })).headSequence,
+        onNewer: async () => {
+          await refresh();
+        },
+      });
+      // A thumbnail whose request failed in an earlier run gets one more try.
+      if (!newer) void syncMedia();
+    });
+  }, [api, eligiblePath, refresh, syncMedia]);
 
   useEffect(() => {
     if (!api) {
@@ -312,6 +423,13 @@ export function useCwmWorkspace(
       if (nextAnchor) {
         anchoredSelectionRef.current = nextAnchor;
       }
+      // A media card whose element the owner deleted leaves the items too.
+      const board = workspaceRef.current;
+      if (board && eligiblePath) {
+        for (const objectId of mediaCardsWithDeletedElements(api.getSceneElementsIncludingDeleted(), board)) {
+          void removeMediaCard(objectId);
+        }
+      }
       // Mechanical sidecar autosave — not an agent action.
       if (workspaceRef.current && eligiblePath) {
         const fingerprint = sceneFingerprint(removeCwmPreviews(scene));
@@ -326,7 +444,7 @@ export function useCwmWorkspace(
       lastSavedFingerprintRef.current = sceneFingerprint(removeCwmPreviews(api.getSceneElements()));
     }
     return api.onChange((elements, appState) => updateSelection(elements, appState));
-  }, [api, eligiblePath, scheduleAutosave]);
+  }, [api, eligiblePath, removeMediaCard, scheduleAutosave]);
 
   useEffect(() => {
     const flush = () => {
@@ -364,8 +482,12 @@ export function useCwmWorkspace(
   const selectedObjects = useMemo(() => {
     if (!workspace) return [];
     const selectedIds = new Set(selectedElements.map((element) => element.id));
-    return Object.values(workspace.objects).filter((object) =>
-      object.sceneBinding?.elementIds.some((id) => selectedIds.has(id)),
+    // A media card has no stored link to its element. Its element names the media card.
+    const selectedMediaIds = new Set(selectedElements.map(mediaCardIdOfElement));
+    return Object.values(workspace.objects).filter(
+      (object) =>
+        object.sceneBinding?.elementIds.some((id) => selectedIds.has(id)) ||
+        (object.kind === "media" && selectedMediaIds.has(object.id)),
     );
   }, [selectedElements, workspace]);
 
@@ -845,6 +967,9 @@ export function useCwmWorkspace(
 
   return {
     eligiblePath,
+    mediaApiBase,
+    refresh,
+    syncMedia,
     workspace,
     focus,
     events,

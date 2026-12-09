@@ -6,7 +6,7 @@ import {
   isConnectorsToolGuarded,
 } from "./classify.js";
 import { actionGuardPolicyPath } from "./paths.js";
-import { isOwnerChannelLinked } from "../ownerChannel/config.js";
+import { isStandaloneSelfHost } from "../boxSecrets/resolve.js";
 
 export type ActionGuardGateMode = "allowlist" | "external_writes";
 
@@ -32,6 +32,7 @@ const DEFAULT_GUARDED_ACTIONS = [
   "composio:GMAIL_REPLY_TO_THREAD",
 ];
 
+/** `enabled` here is the default of a managed box. A self-hosted box defaults to on (see loadActionGuardPolicy). */
 const DEFAULT_POLICY: ActionGuardPolicy = {
   enabled: false,
   gateMode: "external_writes",
@@ -73,12 +74,18 @@ function readPolicyFile(projectRoot: string): Partial<ActionGuardPolicy> | null 
   }
 }
 
-/** Effective policy: env JOSHU_ACTION_GUARD_ENABLED overrides file `enabled`. */
+/**
+ * Effective policy: env JOSHU_ACTION_GUARD_ENABLED overrides file `enabled`. Without either, the
+ * action guard is on for a self-hosted box and off for a managed box, which gets the setting from
+ * provisioning.
+ */
 export function loadActionGuardPolicy(projectRoot = process.cwd()): ActionGuardPolicy {
   const fromFile = readPolicyFile(projectRoot);
   const envEnabled = envTrim("JOSHU_ACTION_GUARD_ENABLED");
   const enabled =
-    envEnabled.length > 0 ? envBool("JOSHU_ACTION_GUARD_ENABLED", false) : (fromFile?.enabled ?? false);
+    envEnabled.length > 0
+      ? envBool("JOSHU_ACTION_GUARD_ENABLED", false)
+      : (fromFile?.enabled ?? (isStandaloneSelfHost() || DEFAULT_POLICY.enabled));
 
   const timeoutFromEnv = Number.parseInt(envTrim("JOSHU_ACTION_GUARD_TIMEOUT_MS"), 10);
   const approvalTimeoutMs =
@@ -121,10 +128,13 @@ export function loadActionGuardPolicy(projectRoot = process.cwd()): ActionGuardP
   };
 }
 
+/**
+ * True when the gates ask the owner before a guarded write. The action guard does not need a linked
+ * owner channel to be on: without one, notifyOwnerForApproval fails and the guarded write does not
+ * run, on every box.
+ */
 export function isActionGuardEnabled(projectRoot = process.cwd()): boolean {
-  const policyEnabled = loadActionGuardPolicy(projectRoot).enabled;
-  if (!policyEnabled) return false;
-  return isOwnerChannelLinked(projectRoot);
+  return loadActionGuardPolicy(projectRoot).enabled;
 }
 
 export function isActionGuarded(actionId: string, projectRoot = process.cwd()): boolean {

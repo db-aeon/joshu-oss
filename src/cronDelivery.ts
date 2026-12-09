@@ -9,6 +9,9 @@
 /** Platforms whose Hermes adapters can push a message on a box. */
 export const HERMES_PUSH_PLATFORMS: ReadonlySet<string> = new Set(["telegram", "slack"]);
 
+/** Session platforms whose chats cannot receive cron output: api_server, and the gateway socket (`local`) of jChat. */
+export const NO_ORIGIN_DELIVERY_PLATFORMS: ReadonlySet<string> = new Set(["api_server", "local"]);
+
 /** Same normalization as Hermes `_normalize_deliver_value`: empty → "local", list → comma string. */
 export function normalizeDeliver(deliver: unknown): string {
   if (deliver === null || deliver === undefined || deliver === "") return "local";
@@ -29,8 +32,8 @@ export function undeliverableReason(deliver: unknown, originPlatform: string | n
     const part = raw.trim().toLowerCase();
     if (!part || part === "local" || part === "all") continue;
     if (part === "origin") {
-      if (origin === "api_server") {
-        return "deliver=origin goes to an api_server session, which cannot receive cron output";
+      if (NO_ORIGIN_DELIVERY_PLATFORMS.has(origin)) {
+        return `deliver=origin goes to an ${origin} session, which cannot receive cron output`;
       }
       continue;
     }

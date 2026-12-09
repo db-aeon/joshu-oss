@@ -31,9 +31,9 @@ import {
 } from "../onboarding/setupMention.js";
 import { buildHermesBrokerContextMessage, type GoalDeliveryNote } from "./brokerContext.js";
 import { isDeferCapableChannel, isQueueCapableChannel, usesSessionThread } from "./channelPolicy.js";
-import { OwnerOutbox } from "./outbox.js";
-import { OwnerOutboxDispatcher, type OwnerOutboxSenders } from "./outboxDispatcher.js";
-import { ownerOnCall, routeForChannel } from "./outboxPolicy.js";
+import { OwnerOutbox } from "../ownerChannel/outbox/outbox.js";
+import { OwnerOutboxDispatcher, type OwnerOutboxSenders } from "../ownerChannel/outbox/outboxDispatcher.js";
+import { ownerOnCall, phoneTextRoute, routeForChannel, type DeliveryCapabilities } from "../ownerChannel/outbox/outboxPolicy.js";
 import {
   isExplicitCancelPhrase,
   routeRealtimeGoalMessage,
@@ -131,9 +131,19 @@ function idempotencyKey(origin: RealtimeGoalOrigin, sourceId: string): string {
  * "I'll reply here" would be wrong there; no trailing "Anything else?" on voice
  * either — the realtime model already asks, and a stacked prompt starts a loop.
  */
-function queuedReply(channel?: RealtimeGoalOrigin["channel"]): string {
+/**
+ * Intake reply of a queued request. On a phone call it names the delivery route
+ * the owner outbox will use: a callback, a text, an email, or the next call.
+ * Without delivery capabilities (tests, old configuration) it promises a callback.
+ */
+export function queuedReply(channel?: RealtimeGoalOrigin["channel"], capabilities?: DeliveryCapabilities): string {
   if (channel === "pstn_voice") {
-    return "That'll take a few minutes, so I'm working on it in the background. I'll call you back when it's done.";
+    const working = "That'll take a few minutes, so I'm working on it in the background.";
+    if (!capabilities || capabilities.voice) return `${working} I'll call you back when it's done.`;
+    const text = phoneTextRoute(capabilities);
+    if (text === "sms") return `${working} I'll text you when it's done.`;
+    if (text === "email") return `${working} I'll email you when it's done.`;
+    return `${working} I'll tell you the result on your next call.`;
   }
   return "This will take a little longer, so I queued it. I'll reply here when it's done. Anything else?";
 }
@@ -536,7 +546,7 @@ export class RealtimeGoalBroker {
         goal.releaseAt = new Date(Date.now() + releaseDelayMs()).toISOString();
         goal.clarificationQuestion = undefined;
         goal.messages.push({ at: isoNow(), role: "owner", text: stored });
-        markSourceHandled(goal, src, queuedReply(goal.origin.channel), "queued");
+        markSourceHandled(goal, src, this.intakeReplyFor(goal.origin.channel), "queued");
       });
       if (queued) {
         await this.recordBoxTurn(input.origin, queued.intakeReply, "broker", queued.id);
@@ -589,7 +599,7 @@ export class RealtimeGoalBroker {
         text: await ownerText(),
         title: admission.title,
         status: "queued",
-        intakeReply: queuedReply(input.origin.channel),
+        intakeReply: this.intakeReplyFor(input.origin.channel),
       });
       await this.recordBoxTurn(input.origin, goal.intakeReply, "broker", goal.id);
       return {
@@ -659,7 +669,7 @@ export class RealtimeGoalBroker {
       text: input.text,
       title,
       status: "queued",
-      intakeReply: opts.intakeReply ?? queuedReply(input.origin.channel),
+      intakeReply: opts.intakeReply ?? this.intakeReplyFor(input.origin.channel),
       explicit: true,
     });
     await this.recordBoxTurn(input.origin, goal.intakeReply, "broker", goal.id);
@@ -903,7 +913,8 @@ export class RealtimeGoalBroker {
       await this.ownerOutbox.requestCall();
       reply = "Calling you now.";
     } else {
-      const route: OwnerRoute = admission.deliveryRoute ?? "sms";
+      const route: OwnerRoute = admission.deliveryRoute ?? this.ownerTextRoute();
+      const by = route === "email" ? "email" : "text";
       const target =
         (admission.goalId ? routable.find((goal) => goal.id === admission.goalId) : undefined) ??
         activeBranch;
@@ -919,19 +930,19 @@ export class RealtimeGoalBroker {
           reply =
             route === "voice"
               ? `${updated.intakeReply} I'll call you when it's done.`
-              : `Got it — I won't call. I added that to “${target.title}” and I'll text you when it's done.`;
+              : `Got it — I won't call. I added that to “${target.title}” and I'll ${by} you when it's done.`;
         } else {
           reply =
             route === "voice"
               ? `Got it — I'll call you about “${target.title}.”`
-              : `Got it — I'll text you about “${target.title}” instead of calling.`;
+              : `Got it — I'll ${by} you about “${target.title}” instead of calling.`;
         }
       } else {
         await this.ownerOutbox.setDefaultRoute(route, `owner via ${origin.channel}`, DEFAULT_ROUTE_TTL_MS);
         reply =
           route === "voice"
             ? "Got it — I'll call you with updates."
-            : "Got it — I'll text you updates instead of calling.";
+            : `Got it — I'll ${by} you updates instead of calling.`;
       }
     }
     if (goalId) {
@@ -1055,10 +1066,26 @@ export class RealtimeGoalBroker {
 
   private sendersForCapabilities: OwnerOutboxSenders | undefined;
 
-  private outboxSendersCapabilities(): { voice: boolean; sms: boolean } | undefined {
+  private outboxSendersCapabilities(): DeliveryCapabilities | undefined {
     if (!this.options.outboxSenders) return undefined;
     this.sendersForCapabilities ??= this.options.outboxSenders(this);
     return this.sendersForCapabilities.capabilities();
+  }
+
+  /** Intake reply for a queued request from this channel (see queuedReply). */
+  private intakeReplyFor(channel?: RealtimeGoalOrigin["channel"]): string {
+    return queuedReply(channel, this.outboxSendersCapabilities());
+  }
+
+  /**
+   * The text route when the box picks one for the owner (an answer after a
+   * hang-up, "don't call me" without a channel): `email` for channel choice
+   * `email` or a box that can only email, else `sms`.
+   */
+  ownerTextRoute(): "sms" | "email" {
+    const capabilities = this.outboxSendersCapabilities();
+    if (!capabilities) return "sms";
+    return phoneTextRoute(capabilities) ?? (capabilities.channelChoice === "email" ? "email" : "sms");
   }
 
   async listSurfaceEvents(sessionKey: string): Promise<RealtimeGoalSurfaceEvent[]> {
@@ -1289,7 +1316,7 @@ export class RealtimeGoalBroker {
     }
     // Clarifying goals have no Kanban worker yet — be honest that work is queued.
     if (wasClarifying) {
-      return queuedReply(target.origin.channel);
+      return this.intakeReplyFor(target.origin.channel);
     }
     if (target.status === "running") {
       return `Got it — noted for “${target.title}.” I'm still on it and will work that in.`;

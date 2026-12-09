@@ -7,6 +7,7 @@ import {
   createEmptyWorkspace,
   deriveInverseOperations,
   getAuthorityPolicy,
+  mediaCardNumber,
   replayCwmEvents,
   type CwmActor,
   type CwmAuthorityDecision,
@@ -109,6 +110,41 @@ function resultFromCommit(
   };
 }
 
+const STORYBOARD_ROW_ID = /^scene-\d+$/;
+
+/**
+ * A caller of the proposal route cannot add or change a media card or a storyboard row. Only
+ * the media functions of the Joshu API do that: a media card after a check of the media file,
+ * so that it cannot point to another file of the owner, and a storyboard row with its status.
+ * The route also refuses another item under an id that the box gives (`obj-0007`, `scene-2`),
+ * because a later media card or row would replace that item. Removing a media card and binding
+ * its scene elements stay allowed, because jWhiteboard does both.
+ */
+function refuseMediaCardWrites(
+  operations: readonly CwmSemanticOperation[],
+  workspace: CwmWorkspace,
+): void {
+  for (const operation of operations) {
+    if (operation.type !== "UPSERT_OBJECT") continue;
+    const existing = workspace.objects[operation.object.id];
+    if (operation.object.kind === "media" || existing?.kind === "media") {
+      throw new CwmInputError(
+        `A proposal cannot add or change the media card "${operation.object.id}". Use the media routes.`,
+      );
+    }
+    if (operation.object.kind === "scene" || existing?.kind === "scene") {
+      throw new CwmInputError(
+        `A proposal cannot add or change the storyboard row "${operation.object.id}". Use the storyboard route.`,
+      );
+    }
+    if (mediaCardNumber(operation.object.id) !== null || STORYBOARD_ROW_ID.test(operation.object.id)) {
+      throw new CwmInputError(
+        `The id "${operation.object.id}" is kept for a media card or a storyboard row. Use another id.`,
+      );
+    }
+  }
+}
+
 export class CwmBoardService {
   readonly store: CwmBoardStore;
   private readonly now: () => string;
@@ -155,6 +191,7 @@ export class CwmBoardService {
     let authority!: CwmAuthorityDecision;
     let proposal: CwmProposal | undefined;
     const committed = await this.store.mutate(input.path, input.headSequence, (loaded) => {
+      refuseMediaCardWrites(operations, loaded.workspace);
       const actionClass = classifyCwmOperations(operations, loaded.workspace);
       authority = getAuthorityPolicy(actionClass);
       const occurredAt = this.now();

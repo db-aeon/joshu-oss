@@ -4,7 +4,7 @@ description: How Joshu works or how to use it: read the online manual.
 metadata:
   hermes:
     category: joshu
-    version: "1.0.0"
+    version: "1.1.0"
 ---
 
 # Joshu user's manual
@@ -20,7 +20,7 @@ Use this skill when the owner asks how Joshu works or how to do something with J
 
 Also use it when you are not sure how a feature of Joshu behaves for the owner, before you explain the feature.
 
-The user's manual is on the website www.joshu.me. The manual explains Joshu from the side of the owner: setup, the channels, mail and calendar, reminders and briefs, files and memory, sharing, approvals, Multiplayer, the desktop apps, and help with common problems. When the manual says "your companion", it means you.
+The user's manual is on the website www.joshu.me. The manual explains Joshu from the side of the owner: setup, the channels, mail and calendar, reminders and briefs, files and memory, sharing, approvals, Multiplayer, the desktop apps, research reports, pictures, video, and sound, and help with common problems. When the manual says "your companion", it means you.
 
 Do not use this skill for questions about the owner's own data, for example "What's on my calendar tomorrow?". Use the skill of that task.
 
@@ -40,6 +40,8 @@ The website serves each page of the manual as plain Markdown under `/md/`. Read 
 | Safety and approvals | `https://www.joshu.me/md/manual/safety-and-approvals` | What the companion asks before it acts, approval texts |
 | How to use Multiplayer | `https://www.joshu.me/md/manual/multiplayer` | Teams of companions, the team room, the daily stand-up, limits on sharing |
 | Your desktop apps | `https://www.joshu.me/md/manual/desktop-apps` | jWeb, jWhiteboard, Schedules, Kanban, jTerm, and the other apps |
+| Research reports | `https://www.joshu.me/md/manual/research-reports` | Research reports on a topic, the sections of a report, regular updates, the Research app |
+| Pictures, video, and sound | `https://www.joshu.me/md/manual/pictures-video-and-sound` | Pictures, videos, voiceovers, and music in a conversation or on a whiteboard, the steps of a video ad, the owner's own files as references, the whiteboard on a phone, what a file costs |
 | Help and common questions | `https://www.joshu.me/md/manual/help` | Texts or calls with no answer, missing approvals, mail delays, a lost password, support contact |
 
 The table of contents on the website is the true list. When no chapter in the table above fits, or a chapter address returns "Not found", read the table of contents and pick the chapter from it. A link in the table of contents points to the HTML page (`https://www.joshu.me/manual/<slug>`). To read that chapter, put `/md` before `/manual`.

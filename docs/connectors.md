@@ -56,7 +56,7 @@ Each route below needs the desktop session of the owner or a direct localhost re
 | `googlecalendar` | `20261009_00` | `JOSHU_COMPOSIO_GOOGLECALENDAR_VERSION` | [`googleCalendarConfig.ts`](../src/connectors/composio/googleCalendarConfig.ts) |
 | `slackbot` (share chat, also its triggers) | `20261008_00` | `JOSHU_COMPOSIO_SLACKBOT_TOOLKIT_VERSION` | [`slackbotConfig.ts`](../src/connectors/composio/slackbotConfig.ts) |
 
-Google Calendar `20261009_00` rejects input keys that are not in the schema of the tool ("Extra inputs are not permitted"). Each new toolkit pin is the version that the boxes ran when the pin was added, so the release that added the pin did not change the tools under the boxes. For Google Calendar, version `20261007_00` has the same input keys but accepts unknown keys. We chose the strict version `20261009_00`, because a wrong key then fails at once, and Composio does not drop the key without a sign. The Composio client in [`client.ts`](../src/connectors/composio/client.ts) passes the toolkit pins in `toolkitVersions`, and the Composio SDK sends these versions also when it creates a trigger, so the Slackbot trigger `SLACKBOT_CHANNEL_MESSAGE_RECEIVED` uses the Slackbot toolkit pin. No direct Composio call may send `dangerouslySkipVersionCheck: true`, and `npm run test:composio-toolkit-pins` fails when a file in `src/` does. `GET /api/connectors/status` reports the Google Calendar version in use in field `googleCalendar.toolkitVersion`, so you can see an override on a box. Before you change a toolkit pin, get the schema of each tool that Joshu calls at the new version, `GET https://backend.composio.dev/api/v3.1/tools/<SLUG>?version=<version>` with header `x-api-key: $COMPOSIO_API_KEY`, and check the arguments in the code against `input_parameters`. The Research report no longer calls a Composio tool: Composio retired the toolkit `composio_search` in November 2026, and the news, the research papers, the stock prices, and the SEC filings of a report now come through the content router ([technical reference](technical-reference/research-reports.md)). Tests: `npm run test:composio-toolkit-pins`, `npm run test:composio-calendar-args`. Tools that Hermes calls through the Composio MCP (for example `GOOGLECALENDAR_CREATE_EVENT` and `SLACK_SEND_MESSAGE`) do not use these toolkit pins, and they cannot have a pin: a Composio tool-router session has no toolkit version setting (checked 2026-10-09 in the v3 and v3.1 API and in `@composio/core` 0.10 and 0.22). These calls run the latest version. The model reads the live schema of the tool through the Composio meta tools, so a schema change can break only arguments that a skill writes out. When you write tool arguments in a skill, check them against the live schema.
+Google Calendar `20261009_00` rejects input keys that are not in the schema of the tool ("Extra inputs are not permitted"). Each new toolkit pin is the version that the boxes ran when the pin was added, so the release that added the pin did not change the tools under the boxes. For Google Calendar, version `20261007_00` has the same input keys but accepts unknown keys. We chose the strict version `20261009_00`, because a wrong key then fails at once, and Composio does not drop the key without a sign. The Composio client in [`client.ts`](../src/connectors/composio/client.ts) passes the toolkit pins in `toolkitVersions`, and the Composio SDK sends these versions also when it creates a trigger, so the Slackbot trigger `SLACKBOT_CHANNEL_MESSAGE_RECEIVED` uses the Slackbot toolkit pin. No direct Composio call may send `dangerouslySkipVersionCheck: true`, and `npm run test:composio-toolkit-pins` fails when a file in `src/` does. `GET /api/connectors/status` reports the Google Calendar version in use in field `googleCalendar.toolkitVersion`, so you can see an override on a box. Before you change a toolkit pin, get the schema of each tool that Joshu calls at the new version, `GET https://backend.composio.dev/api/v3.1/tools/<SLUG>?version=<version>` with header `x-api-key: $COMPOSIO_API_KEY`, and check the arguments in the code against `input_parameters`. The Research report no longer calls a Composio tool: Composio retired the toolkit `composio_search` in November 2026, and the news, the research papers, the stock prices, and the SEC filings of a report now come through the content router ([technical reference](technical-reference/research-reports.md)). Tests: `npm run test:composio-toolkit-pins`, `npm run test:composio-calendar-args`. The Composio SDK (`@composio/core` 0.14 or newer) does not retry `tools.execute`, so a timeout or a 5xx on a write such as a calendar event or a Slack message does not run the write a second time. A caller that retries a write must first check whether the first call ran. Since `@composio/core` 0.26, the SDK logs a warning when Composio reports that a pinned toolkit version is deprecated (response header `Composio-Deprecated-Toolkits`). Tools that Hermes calls through the Composio MCP (for example `GOOGLECALENDAR_CREATE_EVENT` and `SLACK_SEND_MESSAGE`) do not use these toolkit pins, and they cannot have a pin: a Composio tool-router session has no toolkit version setting (checked 2026-10-09 in the v3 and v3.1 API and in `@composio/core` 0.10 and 0.22, and again on 2026-11-01 in 0.27). These calls run the latest version. The model reads the live schema of the tool through the Composio meta tools, so a schema change can break only arguments that a skill writes out. When you write tool arguments in a skill, check them against the live schema.
 
 Gmail sync hydrates full thread bodies via `GMAIL_FETCH_MESSAGE_BY_THREAD_ID` with `include_payload` on list fetch.
 
@@ -121,7 +121,7 @@ joshus-files/connectors/mail/gmail/{account_key}/threads/<thread_id>
 joshus-files/connectors/mail/nylas/threads/<thread_id>
 ```
 
-Each file is **one thread**. Search hits include **from**, **subject**, and **plain-text bodies** (per-message `###` sections). Use **`mcp_gbrain_query`** with `source_id: "__all__"`, `recency: "on"`, `since: "90d"`, and mail keywords — see skill [`joshu-mail`](../integrations/hermes/skills/mail/joshu-mail/SKILL.md).
+Each file is **one thread**. Search hits include **from**, **subject**, and **plain-text bodies** (per-message `###` sections). Use **`mcp__gbrain__query`** with `source_id: "__all__"`, `recency: "on"`, `since: "90d"`, and mail keywords — see skill [`joshu-mail`](../integrations/hermes/skills/mail/joshu-mail/SKILL.md).
 
 **Two-tier mail search:** first the mail mirror (gbrain and the mirror markdown on the box, fast), then a [live Gmail search](#live-gmail-search) with `gmail_search_live` when the mail mirror misses. The mail mirror skips bulk mail and has a time window, so a miss in the mail mirror doesn't mean that the email doesn't exist.
 
@@ -134,6 +134,14 @@ Full gbrain doc: [`docs/file-brain.md`](file-brain.md#connector-mail-and-calenda
 Mirrors become searchable after **git commit + `sync_brain`** on the Desktop tree (automatic via the gbrain MCP HTTP bridge — no manual git steps). Full trigger table, debounce, and periodic reindex: [`file-brain.md` — Indexing cadence](file-brain.md#indexing-cadence-summary).
 
 Connector cron (`JOSHU_CONNECTORS_CRON=true`, default): Nylas and Gmail **every 10m** (all connected Gmail accounts). Both use **`syncMode: incremental`** on the cron path (Gmail `historyId` + mirror skip; Nylas `latest_message_after` ≈ last 1 day + skip). Jobs: `.joshu/connectors-cron.json`; implementation: [`src/connectors/scheduler.ts`](../src/connectors/scheduler.ts).
+
+A calendar mirror is written only when the event changes. Each run lists every event of its time window again, so the old code wrote each calendar mirror with a new `synced_at` every 10 minutes, and each write started a File Brain reindex that embedded the page again. On one box, two unchanged events caused about 145 File Brain reindexes a day. Now `writeCalendarEventMirror` in [`mirror.ts`](../src/connectors/mirror.ts) compares the new text with the file on disk without the line `synced_at`, and it skips the write when the two are the same. The callers count only written events, and a run with no written mail mirror or calendar mirror requests no File Brain reindex. The decisions, with the reasons:
+
+- **The check is in the one shared writer.** The Nylas sync and the Google Calendar sync both call `writeCalendarEventMirror`, so both get the same rule. Dropping `synced_at` from the calendar mirror was not enough, because the writer would still rewrite the file and change its modified time, which the fs watch of the gbrain MCP bridge also reports.
+- **The comparison uses the text, not an update time from the provider.** Nylas and Google return the update time in different fields, and the calendar mirror does not store it. The text comparison catches each change that a reader of the calendar mirror can see.
+- **`synced_at` of a calendar mirror tells when the file was last written.** An unchanged calendar mirror keeps its old `synced_at`. No code reads the field, and `lastSyncAt` in `connectors/_state/nylas-sync.json` still tells when the last run happened.
+
+Test: `npm run test:calendar-mirror-unchanged`.
 
 **Gmail OAuth connect** (`POST …/composio/post-connect`) only **seeds** the Gmail `historyId` cursor — it does **not** backfill inbox mail. Historical sync (30 days mail + calendar) runs only via **Day 0** (`day0-cold-start.md`). Manual `POST …/mail/gmail/sync` without `days` is incremental (new mail since connect); pass `"days": 30` for an explicit backfill window.
 
@@ -156,12 +164,12 @@ Manual disconnect without full reset: `npx tsx scripts/box-wipe-connectors.ts` (
 
 ## Hermes
 
-- **Recall** (find/search mail): load skill **`joshu-mail`** — **local cache** (`mcp_gbrain_query` over indexed `connectors/` mirrors, optional `connectors_sync_now`, disk grep) then a **live Gmail search** (`gmail_search_live`, [Live Gmail search](#live-gmail-search)) when the mail mirror misses. Not the Composio Tool Router for owner Gmail.
+- **Recall** (find/search mail): load skill **`joshu-mail`** — **local cache** (`mcp__gbrain__query` over indexed `connectors/` mirrors, optional `connectors_sync_now`, disk grep) then a **live Gmail search** (`gmail_search_live`, [Live Gmail search](#live-gmail-search)) when the mail mirror misses. Not the Composio Tool Router for owner Gmail.
 - **Facts from an email:** the postal address in the sender footer of a newsletter ("This email was sent by …") is the address of the sending service, not of the business. When the email does not give a detail that the owner asked for, the worker says so and searches the web. See skill `joshu-mail`, section "Facts from an email".
-- **Refresh mirrors:** **`mcp_joshu_connectors_connectors_sync_now`** (`provider: gmail` / `nylas` / `all`), then query again.
+- **Refresh mirrors:** **`mcp__joshu_connectors__connectors_sync_now`** (`provider: gmail` / `nylas` / `all`), then query again.
 - **Actions** (send, live get by id): toolset **`mcp-joshu-connectors`** → `http://127.0.0.1:8795/mcp` (`mcp_servers.joshu_connectors` in `~/.hermes/config.yaml`).
 - **Composio MCP**: available when OAuth is connected; mail recall is skill-driven via **`joshu-mail`**; Composio is primary for Slack/GitHub/etc.
-- **Content router MCP** (`mcp-joshu-router`): the caption, transcript, and comments of one social post, prediction market odds, and other data from the catalog of Data Bodega (the Joshu content router); it also serves the social sources of Research reports and the Hermes image and video tools (plugin `joshu-media`). Billed like fal.ai: fleet boxes use the local relay `:8798` and the usage wallet; self-hosted boxes paste a router API key (`JOSHU_ROUTER_API_KEY`) in Connectors → **AI providers**, and the cost goes to the usage wallet of that owner. Design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md).
+- **Content router MCP** (`mcp-joshu-router`): the caption, transcript, and comments of one social post, prediction market odds, and other data from the catalog of Data Bodega (the Joshu content router); it also serves the social sources of Research reports the Hermes image and video tools, and the tool `media_make` for a picture, a video, a voiceover, or music (plugin `joshu-media`). Billed like fal.ai: fleet boxes use the local relay `:8798` and the usage wallet; self-hosted boxes paste a router API key (`JOSHU_ROUTER_API_KEY`) in Connectors → **AI providers**, and the cost goes to the usage wallet of that owner. Design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md).
 - **fal.ai MCP** (`mcp-fal`): image/video/audio/3D via hosted MCP. **Fleet (paid):** prepaid usage wallet on CP; box local relay `:8797` → CP → `mcp.fal.ai` (no `FAL_KEY` on box). **OSS:** paste `FAL_KEY` in Connectors → **AI providers**. Full design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md) · CP [metered-providers.md](https://github.com/db-aeon/joshu-control-plane/blob/main/docs/metered-providers.md).
 
 ### Connectors MCP HTTP (`:8795`)
@@ -170,42 +178,42 @@ Thin MCP server: [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/jos
 
 | Hermes tool name (model / Langfuse) | MCP wire name | REST |
 |-------------------------------------|---------------|------|
-| `mcp_joshu_connectors_connectors_sync_now` | `connectors_sync_now` | `POST …/connectors/mail/{nylas\|gmail}/sync` |
-| `mcp_joshu_connectors_connectors_status` | `connectors_status` | `GET …/connectors/status` |
-| `mcp_joshu_connectors_nylas_send_message` | `nylas_send_message` | `POST …/nylas/messages/send` — replies need matching parent `subject` or **`400` `reply_subject_mismatch`**; optional **`attachments`** (Desktop paths — [nylas-agent-mailbox.md — Outbound attachments](nylas-agent-mailbox.md#outbound-attachments)) |
-| `mcp_joshu_connectors_nylas_get_message` | `nylas_get_message` | `GET …/nylas/messages/:id` |
-| `mcp_joshu_connectors_gmail_fetch_attachment` | `gmail_fetch_attachment` | `POST …/connectors/mail/gmail/attachments/fetch` — save one owner Gmail mail attachment to `Projects/<slug>/attachments/` ([Mail attachments](#mail-attachments)) |
-| `mcp_joshu_connectors_gmail_search_live` | `gmail_search_live` | `GET …/connectors/mail/gmail/live-search?q=` — live Gmail search of each owner Gmail account, spam and trash included ([Live Gmail search](#live-gmail-search)) |
-| `mcp_joshu_connectors_gmail_get_message` | `gmail_get_message` | `GET …/connectors/mail/gmail/messages/:id?connectedAccountId=` — one owner Gmail message with its body, read live when the mail mirror has no copy |
-| `mcp_joshu_connectors_nylas_get_profile` | `nylas_get_profile` | `GET …/nylas/profile` |
-| `mcp_joshu_connectors_nylas_update_profile` | `nylas_update_profile` | `POST …/nylas/profile` |
-| `mcp_joshu_connectors_google_calendar_find_free_slots` | `google_calendar_find_free_slots` | `GET …/connectors/calendar/google/free-slots` — **live FreeBusy** (`GOOGLECALENDAR_FIND_FREE_SLOTS`) of **all calendar accounts** when `connectedAccountId` is omitted. Omit `items` for the default calendars of each calendar account; response includes **`calendars.combined`** (union busy — use `combined.free` for scheduling), `accounts[]`, and `incomplete` |
-| `mcp_joshu_connectors_google_calendar_list_events` | `google_calendar_list_events` | `GET …/connectors/calendar/google/events` — event titles + `blocksAvailability` / transparency (not busy/free). Merges all calendar accounts when `connectedAccountId` is omitted; each event has `calendarId` + `accountKey` |
-| `mcp_joshu_connectors_google_calendar_create_event` | `google_calendar_create_event` | `POST …/connectors/calendar/google/events` — create an owner calendar event with the calendar account that can write the target calendar ([Owner calendar writes](#owner-calendar-writes)) |
-| `mcp_joshu_connectors_google_calendar_update_event` | `google_calendar_update_event` | `PATCH …/connectors/calendar/google/events/:eventId` — change the given fields of an owner calendar event, add a Google Meet link, or set busy or free |
-| `mcp_joshu_connectors_google_calendar_get_event` | `google_calendar_get_event` | `GET …/connectors/calendar/google/events/:eventId?calendarId=` — one owner calendar event with guests, organizer, location, and Meet link ([Read one event](#read-one-event)) |
-| `mcp_joshu_connectors_scheduling_list_meeting_tasks` | `scheduling_list_meeting_tasks` | `GET …/ea/scheduling/meetings` — includes `block_reason` + `recent_comments` per task |
-| `mcp_joshu_connectors_coordination_scope_resolve` | `coordination_scope_resolve` | `GET …/api/coordination/scope?channel=mail&threadId=…` — RFC/thread alias union; preflight before spawn |
-| `mcp_joshu_connectors_coordination_list_active` | `coordination_list_active` | Same endpoint; returns `active` tasks on scope (`meeting_negotiation`, `owner_deliverable`) |
-| `mcp_joshu_connectors_scheduling_create_meeting_task` | `scheduling_create_meeting_task` | `POST …/ea/scheduling/meetings` — returns `action: existing_coordination` on cross-board mutex |
-| `mcp_joshu_connectors_scheduling_handoff_meeting_task` | `scheduling_handoff_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/handoff` |
-| `mcp_joshu_connectors_owner_reply_list_tasks` | `owner_reply_list_tasks` | `GET …/ea/owner-reply/tasks` |
-| `mcp_joshu_connectors_owner_reply_create_task` | `owner_reply_create_task` | `POST …/ea/owner-reply/tasks` — returns `action: existing_coordination` when scheduling owns scope |
-| `mcp_joshu_connectors_owner_reply_handoff_task` | `owner_reply_handoff_task` | `POST …/ea/owner-reply/tasks/:taskId/handoff` |
-| `mcp_joshu_connectors_realtime_goal_close_done_elsewhere` | `realtime_goal_close_done_elsewhere` | `POST …/realtime-goals/:goalId/done-elsewhere` (direct localhost) — mail ingress closes an open realtime goal that an email of the owner asks for again; the owner gets the `note` on the channel of the realtime goal ([realtime-goals](realtime-goals.md#realtime-goals-done-on-another-channel-2026-11)) |
-| `mcp_joshu_connectors_mail_list_track_tasks` | `mail_list_track_tasks` | `GET …/ea/mail/tracks?projectSlug=&threadId=&taskId=` — without `threadId`/`taskId`: compact list of open tracks (no bodies); `threadId`: the open track of the thread with its body, else `done_match`; `taskId`: one track with its body |
-| `mcp_joshu_connectors_mail_create_track_task` | `mail_create_track_task` | `POST …/ea/mail/tracks` |
-| `mcp_joshu_connectors_mail_handoff_track_task` | `mail_handoff_track_task` | `POST …/ea/mail/tracks/:taskId/handoff` — unblocks a blocked track, reopens a done track (`evaluation_queued: true`) |
-| `mcp_joshu_connectors_scheduling_comment_meeting_task` | `scheduling_comment_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/comment` |
-| `mcp_joshu_connectors_nylas_list_events` | `nylas_list_events` | `GET …/nylas/events` — agent **ledger** only; not owner availability |
-| `mcp_joshu_connectors_nylas_get_event` | `nylas_get_event` | `GET …/nylas/events/:id` |
-| `mcp_joshu_connectors_nylas_create_event` | `nylas_create_event` | `POST …/nylas/events` — **`date`, `startLocal`, `endLocal`, `timezone`** or epochs |
-| `mcp_joshu_connectors_nylas_update_event` | `nylas_update_event` | `PATCH …/nylas/events/:id` |
-| `mcp_joshu_connectors_nylas_delete_event` | `nylas_delete_event` | `DELETE …/nylas/events/:id` |
-| `mcp_joshu_connectors_archive_scheduling_stubs` | `archive_scheduling_stubs` | `POST …/ea/triage/archive-stubs` |
-| `mcp_joshu_connectors_reconcile_triage_stubs` | `reconcile_triage_stubs` | `POST …/ea/triage/reconcile-stubs` |
-| `mcp_joshu_connectors_project_kanban_ensure_board` | `project_kanban_ensure_board` | `POST …/ea/project-kanban/boards` |
-| `mcp_joshu_connectors_project_kanban_create_triage_root` | `project_kanban_create_triage_root` | `POST …/ea/project-kanban/triage-root` |
+| `mcp__joshu_connectors__connectors_sync_now` | `connectors_sync_now` | `POST …/connectors/mail/{nylas\|gmail}/sync` |
+| `mcp__joshu_connectors__connectors_status` | `connectors_status` | `GET …/connectors/status` |
+| `mcp__joshu_connectors__nylas_send_message` | `nylas_send_message` | `POST …/nylas/messages/send` — replies need matching parent `subject` or **`400` `reply_subject_mismatch`**; reply recipients must be on the parent message (reply-all) or in optional **`addRecipients`**, or **`400` `reply_recipient_not_on_thread`**, and Joshu adds the parent message as a quote ([nylas-agent-mailbox.md](nylas-agent-mailbox.md), paragraph "Reply recipients and quote"); optional **`attachments`** (Desktop paths — [nylas-agent-mailbox.md — Outbound attachments](nylas-agent-mailbox.md#outbound-attachments)); optional **`ownerOkQuestion: true`** on the owner-OK question of mail ingress ([Mail from an outsider](agent-safety.md#mail-from-an-outsider)) |
+| `mcp__joshu_connectors__nylas_get_message` | `nylas_get_message` | `GET …/nylas/messages/:id` |
+| `mcp__joshu_connectors__gmail_fetch_attachment` | `gmail_fetch_attachment` | `POST …/connectors/mail/gmail/attachments/fetch` — save one owner Gmail mail attachment to `Projects/<slug>/attachments/` ([Mail attachments](#mail-attachments)) |
+| `mcp__joshu_connectors__gmail_search_live` | `gmail_search_live` | `GET …/connectors/mail/gmail/live-search?q=` — live Gmail search of each owner Gmail account, spam and trash included ([Live Gmail search](#live-gmail-search)) |
+| `mcp__joshu_connectors__gmail_get_message` | `gmail_get_message` | `GET …/connectors/mail/gmail/messages/:id?connectedAccountId=` — one owner Gmail message with its body, read live when the mail mirror has no copy |
+| `mcp__joshu_connectors__nylas_get_profile` | `nylas_get_profile` | `GET …/nylas/profile` |
+| `mcp__joshu_connectors__nylas_update_profile` | `nylas_update_profile` | `POST …/nylas/profile` |
+| `mcp__joshu_connectors__google_calendar_find_free_slots` | `google_calendar_find_free_slots` | `GET …/connectors/calendar/google/free-slots` — **live FreeBusy** (`GOOGLECALENDAR_FIND_FREE_SLOTS`) of **all calendar accounts** when `connectedAccountId` is omitted. Omit `items` for the default calendars of each calendar account; response includes **`calendars.combined`** (union busy — use `combined.free` for scheduling), `accounts[]`, and `incomplete` |
+| `mcp__joshu_connectors__google_calendar_list_events` | `google_calendar_list_events` | `GET …/connectors/calendar/google/events` — event titles + `blocksAvailability` / transparency (not busy/free). Merges all calendar accounts when `connectedAccountId` is omitted; each event has `calendarId` + `accountKey` |
+| `mcp__joshu_connectors__google_calendar_create_event` | `google_calendar_create_event` | `POST …/connectors/calendar/google/events` — create an owner calendar event with the calendar account that can write the target calendar ([Owner calendar writes](#owner-calendar-writes)) |
+| `mcp__joshu_connectors__google_calendar_update_event` | `google_calendar_update_event` | `PATCH …/connectors/calendar/google/events/:eventId` — change the given fields of an owner calendar event, add a Google Meet link, or set busy or free |
+| `mcp__joshu_connectors__google_calendar_get_event` | `google_calendar_get_event` | `GET …/connectors/calendar/google/events/:eventId?calendarId=` — one owner calendar event with guests, organizer, location, and Meet link ([Read one event](#read-one-event)) |
+| `mcp__joshu_connectors__scheduling_list_meeting_tasks` | `scheduling_list_meeting_tasks` | `GET …/ea/scheduling/meetings` — includes `block_reason` + `recent_comments` per task |
+| `mcp__joshu_connectors__coordination_scope_resolve` | `coordination_scope_resolve` | `GET …/api/coordination/scope?channel=mail&threadId=…` — RFC/thread alias union; preflight before spawn |
+| `mcp__joshu_connectors__coordination_list_active` | `coordination_list_active` | Same endpoint; returns `active` tasks on scope (`meeting_negotiation`, `owner_deliverable`) |
+| `mcp__joshu_connectors__scheduling_create_meeting_task` | `scheduling_create_meeting_task` | `POST …/ea/scheduling/meetings` — returns `action: existing_coordination` on cross-board mutex |
+| `mcp__joshu_connectors__scheduling_handoff_meeting_task` | `scheduling_handoff_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/handoff` |
+| `mcp__joshu_connectors__owner_reply_list_tasks` | `owner_reply_list_tasks` | `GET …/ea/owner-reply/tasks` |
+| `mcp__joshu_connectors__owner_reply_create_task` | `owner_reply_create_task` | `POST …/ea/owner-reply/tasks` — returns `action: existing_coordination` when scheduling owns scope; `410 owner_reply_retired` with switch `JOSHU_OWNER_PROJECTS` on |
+| `mcp__joshu_connectors__owner_reply_handoff_task` | `owner_reply_handoff_task` | `POST …/ea/owner-reply/tasks/:taskId/handoff` |
+| `mcp__joshu_connectors__realtime_goal_close_done_elsewhere` | `realtime_goal_close_done_elsewhere` | `POST …/realtime-goals/:goalId/done-elsewhere` (direct localhost) — switch `JOSHU_OWNER_PROJECTS` off only: mail ingress closes an open realtime goal that an email of the owner asks for again; the owner gets the `note` on the channel of the realtime goal ([realtime-goals](realtime-goals.md#realtime-goals-done-on-another-channel-2026-11)) |
+| `mcp__joshu_connectors__mail_list_track_tasks` | `mail_list_track_tasks` | `GET …/ea/mail/tracks?projectSlug=&threadId=&taskId=` — without `threadId`/`taskId`: compact list of open tracks (no bodies); `threadId`: the open track of the thread with its body, else `done_match`; `taskId`: one track with its body |
+| `mcp__joshu_connectors__mail_create_track_task` | `mail_create_track_task` | `POST …/ea/mail/tracks` |
+| `mcp__joshu_connectors__mail_handoff_track_task` | `mail_handoff_track_task` | `POST …/ea/mail/tracks/:taskId/handoff` — unblocks a blocked track, reopens a done track (`evaluation_queued: true`) |
+| `mcp__joshu_connectors__scheduling_comment_meeting_task` | `scheduling_comment_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/comment` |
+| `mcp__joshu_connectors__nylas_list_events` | `nylas_list_events` | `GET …/nylas/events` — agent **ledger** only; not owner availability |
+| `mcp__joshu_connectors__nylas_get_event` | `nylas_get_event` | `GET …/nylas/events/:id` |
+| `mcp__joshu_connectors__nylas_create_event` | `nylas_create_event` | `POST …/nylas/events` — **`date`, `startLocal`, `endLocal`, `timezone`** or epochs |
+| `mcp__joshu_connectors__nylas_update_event` | `nylas_update_event` | `PATCH …/nylas/events/:id` |
+| `mcp__joshu_connectors__nylas_delete_event` | `nylas_delete_event` | `DELETE …/nylas/events/:id` |
+| `mcp__joshu_connectors__archive_scheduling_stubs` | `archive_scheduling_stubs` | `POST …/ea/triage/archive-stubs` |
+| `mcp__joshu_connectors__reconcile_triage_stubs` | `reconcile_triage_stubs` | `POST …/ea/triage/reconcile-stubs` |
+| `mcp__joshu_connectors__project_kanban_ensure_board` | `project_kanban_ensure_board` | `POST …/ea/project-kanban/boards` |
+| `mcp__joshu_connectors__project_kanban_create_triage_root` | `project_kanban_create_triage_root` | `POST …/ea/project-kanban/triage-root` |
 
 **EA scheduling (v4.19+):** Universal mail ingress → file project, then **`scheduling_*`** child on `ea-scheduling`. **Owner→agent asks:** **`owner_reply_*`** child on `ea-owner-reply` (ready; worker sends). **Coordination scope (2026-09):** one owner-facing ask mutexes cross-board spawns — preflight with **`coordination_list_active`** before `scheduling_create_meeting_task` / `owner_reply_create_task`; API returns `existing_coordination` when another worker owns the scope. Ingest classifies a **quote-stripped** latest message; owner→Nylas `info` with a real ask is forced to `track` ([`ea-for-joshu.md`](hermes-integration.md#phase-1--deterministic-ingest-joshu-app)). Owner availability → **`google_calendar_find_free_slots`** (default: all calendar accounts; **`calendars.combined.free`**; respects transparent events). Book with **`google_calendar_create_event`**; move with **`google_calendar_update_event`**. Cross-board → **`scheduling_*`** / **`mail_*`** / **`owner_reply_*`** / **`coordination_*`** MCP (not Hermes `kanban_create`). Skills: [`ea-scheduling`](../integrations/hermes/skills/executive-assistant/ea-scheduling/SKILL.md), [`ea-owner-reply`](../integrations/hermes/skills/executive-assistant/ea-owner-reply/SKILL.md), [`ea-playbook`](../integrations/hermes/skills/executive-assistant/ea-playbook/SKILL.md). Tests: `npm run test:coordination-scope`, `npm run test:owner-reply`.
 
@@ -215,11 +223,30 @@ Thin MCP server: [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/jos
 |-------|-------|
 | `date` + `timezone` | One local day (preferred). `date` is `YYYY-MM-DD`, `today`, `tomorrow`, or `yesterday` in `timezone`. Another value or a bad time zone gives status 400. The events route reads `date` the same way |
 | `timeMin` + `timeMax` | ISO window (alternative) |
-| `items` | Optional comma-separated calendar ids. Joshu asks each calendar account for these calendar ids, and uses the busy time of each calendar account that can read the calendar. **Omit** for the default calendars of each calendar account: `primary` + `personalEmail` + selected Gmail calendars of that account |
+| `items` | Optional comma-separated calendar ids. Joshu asks each calendar account for these calendar ids, and uses the busy time of each calendar account that can read the calendar. **Omit** for the default calendars of each calendar account: the calendars of the owner (see "Which calendars count" below) |
 | `connectedAccountId` | Optional. Query only this calendar account (the response shape before 2026-10: `accountKey` + `email`, no `accounts[]`) |
 | `minDurationMinutes` | Filter `free[]` intervals (default 30) |
 
 Without `connectedAccountId`, Joshu queries every enabled calendar account (spec `owner-calendar`). An owner can connect more than one Google account for calendars (for example personal Gmail and a work account). The response includes per-calendar `busy`/`free` (the key `primary` of each calendar account is renamed to the email of that account), **`calendars.combined`** (union of busy across all calendars of all calendar accounts), **`accounts[]`** (`connectedAccountId`, `accountKey`, `email`, `ok`, `error`), and **`incomplete`**. `incomplete: true` means a calendar account failed and its busy time is missing. When all calendar accounts fail, the status is 502. **Use `combined.free` for scheduling slot picks.** Transparent Google events (Show as free) are absent from `busy[]`.
+
+##### Which calendars count
+
+Without `items`, Joshu asks each calendar account for these calendars (`ownerFreeBusyCalendarIds` in `src/connectors/composio/calendarAvailability.ts`):
+
+- the primary calendar;
+- the calendar of `personalEmail` in the owner profile;
+- each listed calendar whose id is an owner address: an address of `resolveOwnerEmails`, or the email of a calendar account in the connectors registry;
+- each listed secondary calendar (id ends with `@group.calendar.google.com`) on which the calendar account has access role `owner`.
+
+A calendar of another person does not count, even when the owner shows the calendar in Google Calendar or can write it. The proactive meeting check and the companion both read this owner availability.
+
+Design decisions:
+
+- **A calendar counts by whose calendar it is, not by how the owner shows it.** Before 2026-11, a calendar counted when the owner showed it (`selected`) or when the access role was `owner` or `reader`. In a Google Workspace domain, the calendars of colleagues are usually shown with access role `reader`. On one box, the meetings of 9 colleagues covered the whole working day, so the meeting check stopped every nudge for 6 days, and a free slot of the owner looked busy. Three other rules were rejected. Keeping `selected` fails for the same reason. Counting each calendar with access role `owner` fails for an owner who manages the calendar of another person. Counting the email domain of the owner fails because colleagues share it. The owner addresses include each calendar account email, so the personal Gmail calendar of the owner still counts on the work calendar account.
+- **A shared secondary calendar does not count.** A team or family calendar that another person shares often holds holidays and trips of other people. A secondary calendar that the owner made counts.
+- **No extra Composio call.** The owner addresses come from the owner profile, the environment, and the connectors registry, and Joshu already reads the calendar list of each calendar account.
+
+When the owner keeps meetings on a calendar of an address that the box does not know, add the address to the owner profile, or give the calendar in `items`.
 
 ```bash
 curl -fsS "http://127.0.0.1:8788/joshu/api/connectors/calendar/google/free-slots?date=2026-06-25&timezone=America/Los_Angeles&minDurationMinutes=15" \
@@ -278,7 +305,7 @@ The writes run through `composioToolsExecute`, so the MCP tool policy and the ac
 
 Outbound steps still go through **`nylas_send_message`** (action guard). Skill: [`ea-project-kanban`](../integrations/hermes/skills/executive-assistant/ea-project-kanban/SKILL.md). Product spec: [`ea-for-joshu.md`](hermes-integration.md#project-kanban-multi-step--hitl-2026-06).
 
-**Tool naming:** Hermes exposes **prefixed** names to the model (`mcp_<server>_<tool>`). On a healthy path it routes to MCP with the **short** name (`nylas_send_message`). Langfuse metadata often shows the prefixed name even when the wire call succeeded. The MCP server also accepts prefixed names (strips `mcp_joshu_connectors_`) for clients that forward the display name verbatim.
+**Tool naming:** Hermes exposes **prefixed** names to the model (`mcp_<server>_<tool>`). On a healthy path it routes to MCP with the **short** name (`nylas_send_message`). Langfuse metadata often shows the prefixed name even when the wire call succeeded. The MCP server also accepts prefixed names (strips `mcp__joshu_connectors__`) for clients that forward the display name verbatim.
 
 **EA summary sends** (morning brief / end of day) use `nylas_send_message` → agent Nylas mailbox only. The Joshu API converts `body` to HTML (linkified URLs, light markdown) and appends the companion signature automatically. See [`ea-for-joshu.md`](hermes-integration.md#summary-email).
 
@@ -314,7 +341,7 @@ curl -s -X POST http://127.0.0.1:8788/joshu/api/nylas/messages/send \
 
 ### Multiplayer tools on the connectors MCP
 
-The same process serves the Multiplayer chat tools (`team_list`, `team_create`, `team_invite`, `team_join`, `team_leave`, `team_remove_member`, `team_set_charter`) on `/mcp`, and one team MCP for each team at `/team/<slug>/mcp` (Hermes server `joshu_team_<slug>`: `team_read`, `team_blockers`, `team_post`, `team_card`, `team_commit`, `team_tell_owner`). See [`teams.md`](teams.md#the-team-mcp).
+The same process serves the Multiplayer chat tools (`team_list`, `team_create`, `team_invite`, `team_join`, `team_leave`, `team_remove_member`, `team_set_charter`) on `/mcp`, and one team MCP for each team at `/team/<slug>/mcp` (Hermes server `joshu_team_<slug>`: `team_read`, `team_blockers`, `team_post`, `team_card`, `team_commit`, `team_tell_owner`). With switch `JOSHU_OWNER_PROJECTS` on, `team_tell_owner` sends through the owner outbox with no `Ref:` line (see [`teams.md`](teams.md)). See [`teams.md`](teams.md#the-team-mcp).
 
 ### Partial MCP catalog (jChat / Telegram)
 
@@ -366,7 +393,7 @@ Deterministic routing enforced in **both MCP proxies** and Joshu REST (closes `e
 
 | Rule | Blocked | Allowed instead |
 |------|---------|-----------------|
-| Outbound mail | Composio `GMAIL_SEND_*`, `GMAIL_REPLY_*`, and Gmail send heuristics | `mcp_joshu_connectors_nylas_send_message` |
+| Outbound mail | Composio `GMAIL_SEND_*`, `GMAIL_REPLY_*`, and Gmail send heuristics | `mcp__joshu_connectors__nylas_send_message` |
 | Gmail draft changes | Composio `GMAIL_UPDATE_DRAFT`, `GMAIL_SEND_DRAFT`, `GMAIL_DELETE_DRAFT` | A new draft with Composio `GMAIL_CREATE_EMAIL_DRAFT`. Draft list and read (`GMAIL_LIST_DRAFTS`, `GMAIL_GET_DRAFT`) are allowed. |
 | Calendar create | Connectors `nylas_create_event` (+ update/delete on Nylas calendar) | Connectors `google_calendar_create_event` / `google_calendar_update_event` (owner Google calendar, right calendar account) |
 | Deletes | Any Composio tool matching `DELETE` / `TRASH` | — (agents cannot delete via MCP) |
@@ -397,7 +424,7 @@ Deterministic safeguard: before **agent write** actions that affect third partie
 
 **Owner visibility on external mail:** Joshu auto-CCs the owner's primary work email on external sends (API-enforced). Mail ingress includes `owner_on_thread`; action-guard SMS warns with a counterparty context snippet when the owner was not on prior thread messages. See [`agent-safety.md` — Owner visibility](agent-safety.md#owner-visibility-on-external-mail).
 
-**Known bypass (fixed 2026-06-23):** Hermes `terminal` with **`nylas email send`** hit the Nylas CLI directly — bypassing Joshu auth + action guard. Patched via `scripts/patch-hermes-terminal-mail-guard.mjs` (hard block; use `nylas_send_message` MCP). **`execute_code` / `curl`** to arbitrary external URLs may still bypass if not matching blocked patterns.
+**Known bypass (fixed 2026-06-23):** Hermes `terminal` with **`nylas email send`** hit the Nylas CLI directly — bypassing Joshu auth + action guard. Blocked by the terminal mail guard, a `pre_tool_call` hook of the Joshu Hermes plugin `joshu-runtime-guard` (hard block; use `nylas_send_message` MCP). **`execute_code` / `curl`** to arbitrary external URLs may still bypass if not matching blocked patterns.
 
 ### Architecture
 
@@ -441,7 +468,7 @@ When Composio is on, `~/.hermes/config.yaml` sets `mcp_servers.composio.url` to 
 
 | Path | Example | Gated? |
 |------|---------|--------|
-| Hermes → connectors MCP → `nylas_send_message` → REST | Langfuse: `mcp_joshu_connectors_nylas_send_message` | **Yes** (REST gate) |
+| Hermes → connectors MCP → `nylas_send_message` → REST | Langfuse: `mcp__joshu_connectors__nylas_send_message` | **Yes** (REST gate) |
 | Hermes → `execute_code` / `curl` → `POST …/nylas/messages/send` | REST bypass attempt | **Yes** (same REST gate) |
 | Hermes → connectors MCP → `google_calendar_create_event` / `google_calendar_update_event` → REST | Calendar booking | **Yes** (`external_writes`, in `composioToolsExecute`) |
 | Hermes → Composio proxy → `GOOGLECALENDAR_CREATE_EVENT` | Calendar booking (old path; cannot choose the calendar account) | **Yes** (`external_writes`) |
@@ -451,7 +478,7 @@ When Composio is on, `~/.hermes/config.yaml` sets `mcp_servers.composio.url` to 
 | Hermes → Composio proxy → `GMAIL_CREATE_EMAIL_DRAFT` | Draft in the owner's Gmail, not sent | **Yes** (`external_writes`). `GMAIL_UPDATE_DRAFT` and `GMAIL_SEND_DRAFT` are hard-blocked. |
 | Hermes → Composio proxy → meta/read tools | `mcp_composio_COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_MANAGE_CONNECTIONS`, Gmail list/read | **No** — pass-through |
 | Hermes → browser → click/type/press | Scheduling confirm, form submit | **Yes** when `browserGateWrites: true` (default off) — see [`agent-safety.md` — Browser write gate](agent-safety.md#browser-write-gate) |
-| Hermes → connectors MCP → read tools | `mcp_joshu_connectors_connectors_status`, `nylas_get_message`, sync | **No** |
+| Hermes → connectors MCP → read tools | `mcp__joshu_connectors__connectors_status`, `nylas_get_message`, sync | **No** |
 | **jMail** → `POST …/nylas/messages/send` | Owner composing in desktop app (`X-Joshu-Mail-Client: jmail` + browser `Sec-Fetch-Site`) | **No** — owner UI |
 | EA cron summary → owner `primaryWorkEmail` only | Morning brief / EOD | **No** when `bypassOwnerOnlyRecipients` is true (default) |
 
@@ -467,14 +494,14 @@ mcp_<server>_<wire_tool>
 
 | Langfuse name (model) | MCP server | Wire name | Typical role |
 |-----------------------|------------|-----------|--------------|
-| `mcp_joshu_connectors_nylas_send_message` | `joshu_connectors` | `nylas_send_message` | Agent Nylas send (**gated**) |
-| `mcp_joshu_connectors_connectors_status` | `joshu_connectors` | `connectors_status` | Sync health (read) |
+| `mcp__joshu_connectors__nylas_send_message` | `joshu_connectors` | `nylas_send_message` | Agent Nylas send (**gated**) |
+| `mcp__joshu_connectors__connectors_status` | `joshu_connectors` | `connectors_status` | Sync health (read) |
 | `mcp_composio_GMAIL_SEND_EMAIL` | `composio` | `GMAIL_SEND_EMAIL` | Owner Gmail send via Composio (**gated**) |
 | `mcp_composio_COMPOSIO_SEARCH_TOOLS` | `composio` | `COMPOSIO_SEARCH_TOOLS` | Tool discovery (read — **not gated**) |
 
-**Not every `mcp_composio_*` call is gated.** Meta/read tools pass through. In `external_writes` mode, Composio **write** tools (calendar create, Slack send, GitHub create, etc.) trigger owner approval. Principal Gmail send remains **hard-blocked** — agents use **`mcp_joshu_connectors_nylas_send_message`** (connectors path, gated on REST).
+**Not every `mcp_composio_*` call is gated.** Meta/read tools pass through. In `external_writes` mode, Composio **write** tools (calendar create, Slack send, GitHub create, etc.) trigger owner approval. Principal Gmail send remains **hard-blocked** — agents use **`mcp__joshu_connectors__nylas_send_message`** (connectors path, gated on REST).
 
-Connectors MCP strips the `mcp_joshu_connectors_` prefix when normalizing tool names (see [Tool naming](#tool-naming) above).
+Connectors MCP strips the `mcp__joshu_connectors__` prefix when normalizing tool names (see [Tool naming](#tool-naming) above).
 
 ### Enable
 
@@ -503,9 +530,9 @@ Example `.joshu/action-guard/policy.json`:
 }
 ```
 
-Optional policy file: `.joshu/action-guard/policy.json` (merged with env). Requires **both** `enabled` and Twilio owner SMS for `isActionGuardEnabled`.
+Optional policy file: `.joshu/action-guard/policy.json` (merged with env). Without `JOSHU_ACTION_GUARD_ENABLED` and without `enabled` in the file, the action guard is on for a self-hosted box and off for a managed box. `isActionGuardEnabled` is `enabled`. On every box, when `enabled` is true and Twilio owner SMS is not set up, the guarded writes do not run (see section "Enable conditions" of [`agent-safety.md`](agent-safety.md#enable-conditions)).
 
-**Confirm SMS:** `GET /joshu/api/action-guard/status` → `"ownerChannelLinked": true`, `"smsConfigured": true`. If guard is enabled but SMS is not configured, agent sends return **503** `owner_channel_sms_not_configured` (Joshu stays up — does not crash).
+**Confirm SMS:** `GET /joshu/api/action-guard/status` → `"ownerChannelLinked": true`, `"smsConfigured": true`. With the guard enabled but SMS not configured, agent sends return **503** `owner_channel_sms_not_configured` with the reason in `hint`. Joshu stays up and does not crash.
 
 **Hermes Telegram 1:1 chat** uses a **separate** bot (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_ALLOWED_USERS` in `/etc/joshu/instance.env` or `~/.hermes/.env`) — not involved in approvals. Joshu syncs `TELEGRAM_*` into `~/.hermes/.env` on gateway start. Setup: [hermes-integration — Telegram 1:1](hermes-integration.md#telegram-11-chat-hermes-messaging-gateway).
 
@@ -515,7 +542,7 @@ Optional policy file: `.joshu/action-guard/policy.json` (merged with env). Requi
 
 When action guard is enabled, **`POST …/nylas/messages/send`** blocks synchronously until the owner approves, denies, or the **30-minute** policy timeout ([`src/actionGuard/gate.ts`](../src/actionGuard/gate.ts)).
 
-Hermes agents call sends via **`mcp_joshu_connectors_nylas_send_message`**, which proxies to that REST endpoint. The MCP client often applies a **per-tool call timeout (~120s)** independent of Joshu’s approval window.
+Hermes agents call sends via **`mcp__joshu_connectors__nylas_send_message`**, which proxies to that REST endpoint. The MCP client often applies a **per-tool call timeout (~120s)** independent of Joshu’s approval window.
 
 | What you see | What it usually means | Wrong diagnosis |
 |--------------|----------------------|-----------------|
@@ -524,6 +551,7 @@ Hermes agents call sends via **`mcp_joshu_connectors_nylas_send_message`**, whic
 | `{ ok: true, messageId: "blocked-…" }` | Owner denied or Joshu approval timed out at 30 min | Mail was sent |
 | `503` + `owner_channel_sms_not_configured` | Owner SMS not configured — Joshu returns unavailable (does not crash) | MCP failure |
 | `403` + `mail_send_not_authorized` / `agent_sent_message` | Outbound auth rejected before action guard (no approval card posted) | Follow-ups after an agent send on the same thread — fixed 2026-07-16 in [`agentAuthorization.ts`](../src/ea/agentAuthorization.ts). Since 2026-11-14 the outsider send record proves the earlier send. A `403` with reason `outsider_needs_owner_ok` means an outsider wrote and the owner has not agreed: see [Mail from an outsider](agent-safety.md#mail-from-an-outsider) |
+| `409` + `owner_ok_not_needed` | An owner-OK question (`ownerOkQuestion: true`) on a thread that is already authorized at send time, or whose owner was already asked; `reason` names the cause | Nothing was sent. The ingress worker files the email only ([Mail from an outsider](agent-safety.md#mail-from-an-outsider)) |
 
 **Hermes `connect_timeout: 1800`** in `~/.hermes/config.yaml` (when guard is on) only extends **MCP connection establishment** — not the per-invocation tool timeout inside Hermes.
 
@@ -541,7 +569,7 @@ Hermes agents call sends via **`mcp_joshu_connectors_nylas_send_message`**, whic
 
 | Goal | How |
 |------|-----|
-| Test approval loop (mail) | **jChat / Hermes** — ask agent to send from agent mailbox (`mcp_joshu_connectors_nylas_send_message` or REST — same gate) |
+| Test approval loop (mail) | **jChat / Hermes** — ask agent to send from agent mailbox (`mcp__joshu_connectors__nylas_send_message` or REST — same gate) |
 | Test SMS Y/N | **Safety → Test approval** — reply Y or N by SMS to `TWILIO_PHONE_NUMBER` |
 | Test browser gate | Enable **Gate browser writes**; restart Hermes; ask agent to click a link in the shared browser — should prompt owner before click |
 | Confirm REST bypass closed | Agent `execute_code` / `curl` to `POST …/nylas/messages/send` must **also** prompt owner (not send silently) |
@@ -551,7 +579,7 @@ Hermes agents call sends via **`mcp_joshu_connectors_nylas_send_message`**, whic
 | Classify fixtures | `node scripts/test-action-guard-classify.mjs` |
 | Update a running VPS | Build the release images (`npm run vps:build-image` or the image CI workflow), then upgrade the box (`scripts/upgrade-fleet-box-image.sh` or a control plane update). The host has no git checkout. |
 
-Example agent prompt: *“Send an email to db@example.com with subject ‘Action guard test’ and body ‘Testing approval gate.’”* Expect an SMS before send; Langfuse trace shows `mcp_composio_COMPOSIO_SEARCH_TOOLS` (ungated) then `mcp_joshu_connectors_nylas_send_message` (gated).
+Example agent prompt: *“Send an email to db@example.com with subject ‘Action guard test’ and body ‘Testing approval gate.’”* Expect an SMS before send; Langfuse trace shows `mcp_composio_COMPOSIO_SEARCH_TOOLS` (ungated) then `mcp__joshu_connectors__nylas_send_message` (gated).
 
 ## Cron (no Hermes gateway)
 
@@ -596,4 +624,4 @@ Design decisions (2026-10-20):
 
 Local `npm run dev:arozos` starts the connectors MCP via `scripts/start-joshu-connectors-mcp.sh` and the Composio guard proxy via `scripts/start-composio-mcp-guard.sh` when Composio or action guard is configured. Hermes config is updated when the gateway syncs (`mcp_servers.joshu_connectors`, `mcp_servers.composio`).
 
-**VPS:** `deploy/scripts/vps-start.sh` starts connectors MCP after Joshu API is up, then a **60s watchdog** restarts it when `http://127.0.0.1:8795/health` fails. Both scripts come from the sandbox image (`JOSHU_SCRIPTS_ROOT`); compose mounts no host copy. An urgent fix goes in the hotfix overlay (`bash scripts/hotpatch-boot.sh`), then restart `joshu-stack`.
+**VPS:** `deploy/scripts/vps-start.sh` starts connectors MCP after Joshu API is up, then a **60s watchdog** restarts it when `http://127.0.0.1:8795/health` fails. Both scripts come from the sandbox image (`JOSHU_SCRIPTS_ROOT`); compose mounts no host copy. On a Compose host, an urgent fix can go in the hotfix overlay `/opt/joshu/hotfix/scripts/`, then restart `joshu-stack`. Single-container mode has no hotfix overlay, so ship the fix as a release.

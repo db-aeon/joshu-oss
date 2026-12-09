@@ -2,9 +2,18 @@
  * CDP screencast viewer for jWeb and mobile handoff.
  * Frames are JPEGs from Page.startScreencast. Clicks and keys go back as
  * normalized canvas coordinates; the server maps them into CSS pixels.
+ *
+ * jWeb passes `onPasteKeys` and `onCopyKeys`: while the live view has the focus, the paste keys
+ * and the copy keys of the owner's computer call them, and the keys are not sent to the page.
+ * jWeb also passes `onDisconnect`, and connects again by itself. The browser handoff page passes
+ * `ui` (its clipboard bar) and none of the three.
  */
 
-export function connectScreencast(screenEl, websocketPath, { onStatus, pasteViaApi, copyViaApi, ui } = {}) {
+export function connectScreencast(
+  screenEl,
+  websocketPath,
+  { onStatus, pasteViaApi, copyViaApi, ui, onPasteKeys, onCopyKeys, onDisconnect } = {},
+) {
   const canvas = document.createElement("canvas");
   canvas.style.position = "absolute";
   canvas.style.inset = "0";
@@ -77,7 +86,15 @@ export function connectScreencast(screenEl, websocketPath, { onStatus, pasteViaA
     },
     { passive: false },
   );
+  // The paste keys and the copy keys stay with the browser of the owner, so it fires `paste` and `copy`.
+  const clipboardKeys = (event) =>
+    Boolean(onPasteKeys || onCopyKeys) &&
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    ((onPasteKeys && event.key.toLowerCase() === "v") || (onCopyKeys && event.key.toLowerCase() === "c"));
+
   canvas.addEventListener("keydown", (event) => {
+    if (clipboardKeys(event)) return;
     send({
       type: "key",
       phase: "down",
@@ -88,8 +105,23 @@ export function connectScreencast(screenEl, websocketPath, { onStatus, pasteViaA
     if (event.key.length === 1 || event.key === "Backspace" || event.key === "Enter") event.preventDefault();
   });
   canvas.addEventListener("keyup", (event) => {
+    if (clipboardKeys(event)) return;
     send({ type: "key", phase: "up", key: event.key, code: event.code, text: "" });
   });
+
+  const onPasteEvent = (event) => {
+    if (document.activeElement !== canvas) return;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    event.preventDefault();
+    onPasteKeys(text);
+  };
+  const onCopyEvent = (event) => {
+    if (document.activeElement !== canvas) return;
+    event.preventDefault();
+    onCopyKeys();
+  };
+  if (onPasteKeys) document.addEventListener("paste", onPasteEvent);
+  if (onCopyKeys) document.addEventListener("copy", onCopyEvent);
 
   if (ui?.pasteBtn && pasteViaApi) {
     ui.pasteBtn.addEventListener("click", () => {
@@ -151,12 +183,16 @@ export function connectScreencast(screenEl, websocketPath, { onStatus, pasteViaA
     img.src = `data:image/jpeg;base64,${msg.data}`;
   };
   ws.onclose = () => {
-    if (!closed) status("disconnected");
+    if (closed) return;
+    status("disconnected");
+    if (typeof onDisconnect === "function") onDisconnect();
   };
 
   return {
     close() {
       closed = true;
+      document.removeEventListener("paste", onPasteEvent);
+      document.removeEventListener("copy", onCopyEvent);
       viewportObserver.disconnect();
       window.clearTimeout(viewportTimer);
       ws?.close();

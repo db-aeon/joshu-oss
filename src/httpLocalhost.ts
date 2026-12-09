@@ -29,6 +29,12 @@ export function isDirectLocalhostRequest(req: Request): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
+/** A direct loopback request with the internal service key (Bearer), for example from a Hermes plugin. */
+export function isInternalServiceRequest(req: Request, apiKey: string): boolean {
+  if (!isDirectLocalhostRequest(req)) return false;
+  return Boolean(apiKey && String(req.headers.authorization ?? "") === `Bearer ${apiKey}`);
+}
+
 /**
  * Browser desktop APIs (files, CWM) must stay reachable via public Host through Caddy.
  * Gate: same-origin Sec-Fetch-Site + Cookie present (ArozOS login), or direct localhost.
@@ -62,7 +68,55 @@ export function isDesktopBrowserOrLocalRequest(req: Request): boolean {
 export async function verifyArozosDesktopSession(req: Request): Promise<boolean> {
   if (isDirectLocalhostRequest(req)) return true;
   if (!isDesktopBrowserOrLocalRequest(req)) return false;
+  return arozosCookieIsSignedIn(String(req.headers.cookie ?? "").trim());
+}
+
+/**
+ * The desktop-session gate for a page that the owner opens from a link, for example the
+ * whiteboard view from a text message (change media-studio-board, D11).
+ *
+ * A link from another app is a top-level navigation, and the browser sends Sec-Fetch-Site: none
+ * or cross-site for it. So this gate does not look at Sec-Fetch-Site: it takes the box hostname as
+ * Host and a cookie that ArozOS accepts. Use it only for a GET route that reads: the browser does
+ * not let another site read the answer, and a route that changes something needs
+ * `verifyArozosDesktopSession`. Direct localhost is allowed for tests.
+ */
+export async function verifyArozosDesktopPageSession(req: Request): Promise<boolean> {
+  if (isDirectLocalhostRequest(req)) return true;
+  const customer = (process.env.CUSTOMER_DOMAIN ?? "").trim().toLowerCase();
+  const host = (req.headers.host ?? "").toLowerCase().split(":")[0] ?? "";
+  if (!customer || host !== customer) return false;
   const cookie = String(req.headers.cookie ?? "").trim();
+  if (cookie.length < 8) return false;
+  return arozosCookieIsSignedIn(cookie);
+}
+
+/**
+ * The desktop-session gate for a WebSocket upgrade (the jChat relay, change jchat-full-chat).
+ *
+ * A browser does not reliably send Sec-Fetch-Site on a WebSocket handshake, but it always sends
+ * Origin. So the socket gate takes the box hostname as Host, an Origin of the same host (no
+ * cross-site WebSocket), and a cookie that ArozOS accepts. Direct localhost is allowed for tests.
+ */
+export async function verifyArozosDesktopSocket(req: Request): Promise<boolean> {
+  if (isDirectLocalhostRequest(req)) return true;
+  const customer = (process.env.CUSTOMER_DOMAIN ?? "").trim().toLowerCase();
+  const host = String(req.headers.host ?? "").trim().toLowerCase();
+  if (!customer || (host.split(":")[0] ?? "") !== customer) return false;
+  let origin: URL;
+  try {
+    origin = new URL(String(req.headers.origin ?? ""));
+  } catch {
+    return false;
+  }
+  if (origin.host.toLowerCase() !== host) return false;
+  const cookie = String(req.headers.cookie ?? "").trim();
+  if (cookie.length < 8) return false;
+  return arozosCookieIsSignedIn(cookie);
+}
+
+/** Ask ArozOS over loopback whether the cookie belongs to a signed-in desktop session. */
+async function arozosCookieIsSignedIn(cookie: string): Promise<boolean> {
   const port = (process.env.PUBLIC_AROZ_PORT ?? "8787").trim() || "8787";
   try {
     const response = await fetch(

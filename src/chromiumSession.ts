@@ -97,6 +97,31 @@ export interface ChromiumObservation {
 const PROXY_TUNNEL_RE =
   /proxy server is refusing connections|Error code:\s*522|502 Bad Gateway or Proxy Error|Unable to connect to the proxy server|NS_ERROR_PROXY_CONNECTION_REFUSED|ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|This site can.?t be reached/i;
 
+/**
+ * Index of the page that the agent staged for a browser handoff, in tab order, or -1 when no page
+ * counts. A sign-in popup and a blank page do not count. The newest visible page wins; with no
+ * visible page, the newest page wins (change handoff-owner-sign).
+ */
+export function pickStagedPageIndex(pages: Array<{ url: string; visibility: string }>): number {
+  let newest = -1;
+  let newestVisible = -1;
+  pages.forEach((page, index) => {
+    if (isOauthPopupUrl(page.url) || isBlankBrowserUrl(page.url)) return;
+    newest = index;
+    if (page.visibility === "visible") newestVisible = index;
+  });
+  return newestVisible >= 0 ? newestVisible : newest;
+}
+
+/** `document.visibilityState` of a page, or "" when the page does not answer within 3 seconds. */
+async function readVisibility(page: Page): Promise<string> {
+  const timeout = new Promise<string>((resolve) => {
+    setTimeout(() => resolve(""), 3_000).unref?.();
+  });
+  const state = page.evaluate("document.visibilityState").then(String).catch(() => "");
+  return Promise.race([state, timeout]);
+}
+
 function isBlankBrowserUrl(url: string | undefined): boolean {
   const value = (url ?? "").trim().toLowerCase();
   return !value || value === "about:blank" || value === "about:home";
@@ -547,6 +572,13 @@ export class ChromiumCdpSession {
   private connecting: Promise<Browser> | null = null;
   private ids = new WeakMap<Page, string>();
   private seq = 0;
+  /** CDP target id of each page, read once (Target.getTargetInfo). */
+  private targetIds = new WeakMap<Page, string>();
+  /**
+   * The page of a pending browser handoff, by CDP target id, so the pin outlives a reconnect.
+   * primaryPage() returns this page while `active()` is true (change handoff-owner-sign).
+   */
+  private pin: { targetId: string; active: () => boolean } | null = null;
   private proxyRetries = 0;
 
   private cdpUrl: string;
@@ -581,6 +613,15 @@ export class ChromiumCdpSession {
     this.browser = null;
     this.connecting = null;
     // Disconnect only. Browser Use keeps the cloud browser until PATCH stop.
+    void previous?.close().catch(() => undefined);
+  }
+
+  /** Drop the Playwright connection. The browser keeps running. */
+  disconnect(): void {
+    this.generation += 1;
+    const previous = this.browser;
+    this.browser = null;
+    this.connecting = null;
     void previous?.close().catch(() => undefined);
   }
 
@@ -661,10 +702,43 @@ export class ChromiumCdpSession {
     return open.find((page) => this.idFor(page) === tabId);
   }
 
-  /** One shared page. Leave OAuth popups alone so the opener is not recycled. */
+  private async targetIdOf(page: Page): Promise<string> {
+    const known = this.targetIds.get(page);
+    if (known) return known;
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const result = (await cdp.send("Target.getTargetInfo")) as { targetInfo?: { targetId?: string } };
+      const id = result.targetInfo?.targetId ?? "";
+      if (id) this.targetIds.set(page, id);
+      return id;
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  }
+
+  /** The pinned page of a pending handoff, or undefined when there is no pin or the page closed. */
+  private async pinnedPage(open: Page[]): Promise<Page | undefined> {
+    const pin = this.pin;
+    if (!pin) return undefined;
+    if (!pin.active()) {
+      this.pin = null;
+      return undefined;
+    }
+    for (const page of open) {
+      if ((await this.targetIdOf(page).catch(() => "")) === pin.targetId) return page;
+    }
+    return undefined;
+  }
+
+  /**
+   * One shared page: the pinned page of a pending handoff, else the first page. Leave OAuth popups
+   * alone so the opener is not recycled.
+   */
   private async primaryPage(): Promise<Page | undefined> {
     const open = await this.pages();
     if (open.length === 0) return undefined;
+    const pinned = await this.pinnedPage(open);
+    if (pinned) return pinned;
     const nonOauth = open.filter((page) => !isOauthPopupUrl(page.url()));
     const pool = nonOauth.length > 0 ? nonOauth : open;
     return pool[0];
@@ -679,6 +753,34 @@ export class ChromiumCdpSession {
     const page = await this.primaryPage();
     if (!page) return undefined;
     return this.tabFor(page);
+  }
+
+  /**
+   * The page that the agent staged for a browser handoff: the visible page, which is the tab in
+   * front. Hermes `new_tab` brings a new tab to the front on a cloud browser, and the live view
+   * shows the tab in front. With more than one visible page, or none, the newest page wins. A
+   * sign-in popup and a blank page do not count. The first page can be a tab that an earlier
+   * task left open, so it is not the staged page (issue #389).
+   */
+  async stagedTab(): Promise<ChromiumTab | undefined> {
+    const open = await this.pages();
+    const visibility = await Promise.all(open.map((page) => readVisibility(page)));
+    const index = pickStagedPageIndex(open.map((page, at) => ({ url: page.url(), visibility: visibility[at] ?? "" })));
+    const page = index >= 0 ? open[index] : undefined;
+    return page ? this.tabFor(page) : this.currentTab();
+  }
+
+  /** Pin a page for a browser handoff. primaryPage() returns it while `active()` is true. */
+  async pinTab(tabId: string, active: () => boolean): Promise<void> {
+    const page = await this.pageById(tabId);
+    if (!page) return;
+    const targetId = await this.targetIdOf(page).catch(() => "");
+    this.pin = targetId ? { targetId, active } : null;
+  }
+
+  /** Drop the pin of pinTab(). */
+  unpin(): void {
+    this.pin = null;
   }
 
   async ensureTab(url?: string, opts?: { navigateExisting?: boolean }): Promise<ChromiumTab> {

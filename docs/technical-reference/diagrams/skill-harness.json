@@ -1,0 +1,335 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How a skill with a harness flag runs in the skill harness",
+    "output": ".archify/technical-reference/skill-harness.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "0d340862e4d204eeccd9db51e960c64f50d1942c"
+    }
+  },
+  "components": [
+    {
+      "id": "caller",
+      "type": "external",
+      "label": "Companion or worker",
+      "sublabel": "a Kanban worker with owner projects",
+      "pos": [
+        40,
+        320
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
+      "id": "hook",
+      "type": "backend",
+      "label": "skill_view hook",
+      "sublabel": "route note in place of steps",
+      "pos": [
+        40,
+        140
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/__init__.py",
+          "line": 28,
+          "end_line": 49,
+          "label": "transform_tool_result"
+        }
+      ]
+    },
+    {
+      "id": "skill",
+      "type": "database",
+      "label": "Skill folder",
+      "sublabel": "harness flag, harness-checks.json",
+      "pos": [
+        640,
+        140
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/flag.py",
+          "line": 75,
+          "end_line": 126,
+          "label": "parse_flag, load_checks"
+        }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "run_skill",
+      "sublabel": "state, extra turn, delivery",
+      "pos": [
+        340,
+        320
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/runner.py",
+          "line": 246,
+          "end_line": 335,
+          "label": "run_skill"
+        }
+      ]
+    },
+    {
+      "id": "pi",
+      "type": "backend",
+      "label": "pi",
+      "sublabel": "one session per skill run",
+      "pos": [
+        640,
+        320
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/runner.py",
+          "line": 160,
+          "end_line": 207,
+          "label": "pi_environment, pi_arguments"
+        },
+        {
+          "path": "deploy/Dockerfile",
+          "line": 350,
+          "end_line": 357,
+          "label": "pi in /opt/pi"
+        }
+      ]
+    },
+    {
+      "id": "rundir",
+      "type": "database",
+      "label": "Run folder",
+      "sublabel": "drafts, final/",
+      "pos": [
+        960,
+        320
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/runner.py",
+          "line": 210,
+          "end_line": 215,
+          "label": "final_files"
+        }
+      ]
+    },
+    {
+      "id": "session",
+      "type": "database",
+      "label": "Session log",
+      "sublabel": "tool calls and results",
+      "pos": [
+        960,
+        500
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/session_log.py",
+          "line": 42,
+          "end_line": 82,
+          "label": "read_session"
+        }
+      ]
+    },
+    {
+      "id": "checks",
+      "type": "backend",
+      "label": "Step checks",
+      "sublabel": "read_full, file, subagent, owner_stop",
+      "pos": [
+        640,
+        500
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/checks.py",
+          "line": 76,
+          "end_line": 123,
+          "label": "check_passes"
+        }
+      ]
+    },
+    {
+      "id": "desktop",
+      "type": "database",
+      "label": "Owner Desktop",
+      "sublabel": "the finished document",
+      "pos": [
+        340,
+        500
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-skill-harness/runner.py",
+          "line": 226,
+          "end_line": 234,
+          "label": "deliver"
+        }
+      ]
+    },
+    {
+      "id": "outbox",
+      "type": "backend",
+      "label": "Owner outbox",
+      "sublabel": "question or result of the task",
+      "pos": [
+        40,
+        500
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/ownerChannel/outbox/routes.ts",
+          "line": 152,
+          "end_line": 161,
+          "label": "platform-send"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "load",
+      "from": "caller",
+      "to": "hook",
+      "label": "skill_view"
+    },
+    {
+      "id": "flag",
+      "from": "hook",
+      "to": "skill",
+      "label": "reads the flag"
+    },
+    {
+      "id": "call",
+      "from": "caller",
+      "to": "runner",
+      "label": "request or answer",
+      "variant": "emphasis"
+    },
+    {
+      "id": "turn",
+      "from": "runner",
+      "to": "pi",
+      "label": "pi -p, same session",
+      "variant": "emphasis"
+    },
+    {
+      "id": "loads",
+      "from": "pi",
+      "to": "skill",
+      "label": "--skill"
+    },
+    {
+      "id": "writes",
+      "from": "pi",
+      "to": "rundir",
+      "label": "drafts, final/"
+    },
+    {
+      "id": "logs",
+      "from": "pi",
+      "to": "session",
+      "label": "each tool call"
+    },
+    {
+      "id": "test",
+      "from": "runner",
+      "to": "checks",
+      "label": "before done"
+    },
+    {
+      "id": "evidence",
+      "from": "checks",
+      "to": "session",
+      "label": "tests"
+    },
+    {
+      "id": "copy",
+      "from": "runner",
+      "to": "desktop",
+      "label": "copy final/"
+    },
+    {
+      "id": "tell",
+      "from": "caller",
+      "to": "outbox",
+      "label": "question or path"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Code decides",
+      "items": [
+        "done only when pi saved a file in final/",
+        "the step checks test tool results, not the replies of pi",
+        "one extra turn on a miss, then the gap goes to the owner"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Small environment",
+      "items": [
+        "only the keys of its model providers",
+        "no shell unless the flag lists one",
+        "the box copy of the skill, no other skills"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Owner projects",
+      "items": [
+        "a skill run is the work on a task, not a chat turn",
+        "a stop of pi is the question of the task",
+        "the answer continues the same pi session"
+      ]
+    }
+  ]
+}

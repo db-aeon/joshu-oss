@@ -1,4 +1,4 @@
-"""Joshu media: the image provider and the video provider `joshu` (change content-router, design D7)."""
+"""Joshu media: the image provider and the video provider `joshu`, and the tool `media_make`."""
 
 from .providers import register
 

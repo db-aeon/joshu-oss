@@ -1,0 +1,5 @@
+name: joshu-owner-prompts
+label: Joshu owner prompts
+version: 0.1.0
+description: Approval transport joshu of change owner-prompt-store. Each Hermes approval prompt becomes an owner prompt in the owner prompt store of the Joshu API; the owner answers on the jChat card or with a reply such as YES 2 on SMS, Slack, or Telegram.
+author: Joshu

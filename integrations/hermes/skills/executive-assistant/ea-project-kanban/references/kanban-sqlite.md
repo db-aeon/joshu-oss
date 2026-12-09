@@ -15,7 +15,7 @@ Use when `hermes` CLI is not on PATH and `kanban_*` tools are not in the active 
 Board databases live at `~/.hermes/kanban/boards/project-<slug>/kanban.db`.
 
 If the board doesn't exist yet, ensure it first:
-- Joshu bridge: `mcp_joshu_connectors_project_kanban_ensure_board`
+- Joshu bridge: `mcp__joshu_connectors__project_kanban_ensure_board`
 - Then locate the db at the path returned in `.meta.db_path`
 
 ## Tables

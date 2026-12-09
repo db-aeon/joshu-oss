@@ -254,8 +254,11 @@ function authConfigsKey(authConfigs: Record<string, string>): string {
 }
 
 function composioErrorStatus(err: unknown): number | undefined {
-  const status = (err as { status?: unknown })?.status;
+  // API errors carry `status`. SDK errors carry `statusCode`, for example the
+  // ComposioSessionConfigConflictError (409) that session.update() throws.
+  const { status, statusCode } = (err ?? {}) as { status?: unknown; statusCode?: unknown };
   if (typeof status === "number") return status;
+  if (typeof statusCode === "number") return statusCode;
   const match = /^\s*(\d{3})\b/.exec(err instanceof Error ? err.message : String(err));
   return match ? Number(match[1]) : undefined;
 }
@@ -300,7 +303,7 @@ export function resetComposioSessionCache(): void {
  */
 async function updateSession(
   sessionId: string,
-  session: ComposioUsableSession,
+  session: Pick<ComposioUsableSession, "update">,
   update: ComposioSessionUpdate,
 ): Promise<boolean> {
   if (typeof session.update !== "function") return false;
@@ -314,7 +317,7 @@ async function updateSession(
     }
   }
   try {
-    const fresh = (await composioClient().use(sessionId)) as ComposioUsableSession;
+    const fresh: Pick<ComposioUsableSession, "update"> = await composioClient().use(sessionId);
     if (typeof fresh.update !== "function") return false;
     await fresh.update(update);
     return true;
@@ -340,7 +343,7 @@ async function refreshComposioReadSession(
     if (existing?.sessionId) {
       let session: ComposioUsableSession | null = null;
       try {
-        session = (await composio.use(existing.sessionId)) as ComposioUsableSession;
+        session = await composio.use(existing.sessionId, { mcp: true });
       } catch (err) {
         if (!isComposioSessionNotFoundError(err)) throw err;
         console.warn(`[composio] read session ${existing.sessionId} not found; creating a new one`);
@@ -354,7 +357,7 @@ async function refreshComposioReadSession(
         return { sessionId: existing.sessionId, mcp: mcpEndpointFromSession(session), authConfigsKey: appliedKey };
       }
     }
-    const session = await composio.create(userId, createReadSessionConfig(authConfigs));
+    const session = await composio.create(userId, { ...createReadSessionConfig(authConfigs), mcp: true });
     return { sessionId: session.sessionId, mcp: mcpEndpointFromSession(session), authConfigsKey: authKey };
   } catch (err) {
     console.warn(`[composio] read session: ${(err as Error).message}`);
@@ -376,7 +379,7 @@ async function refreshComposioSession(
   if (existing?.sessionId && sameUser) {
     let session: ComposioUsableSession | null = null;
     try {
-      session = (await composio.use(existing.sessionId)) as ComposioUsableSession;
+      session = await composio.use(existing.sessionId, { mcp: true });
     } catch (err) {
       if (!isComposioSessionNotFoundError(err)) throw err;
       console.warn(`[composio] session ${existing.sessionId} not found; creating a new one: ${(err as Error).message}`);
@@ -396,7 +399,7 @@ async function refreshComposioSession(
   }
 
   if (!main) {
-    const session = await composio.create(userId, createSessionConfig(authConfigs));
+    const session = await composio.create(userId, { ...createSessionConfig(authConfigs), mcp: true });
     main = { sessionId: session.sessionId, mcp: mcpEndpointFromSession(session), authConfigsKey: authKey, workbenchOff: true };
   }
 

@@ -4,12 +4,7 @@ import { resolveActionExposure } from "./classify.js";
 import { isActionGuardUnavailableError } from "./errors.js";
 import { classifyExternalAction } from "./externalClassifier.js";
 import { isActionGuarded, isActionGuardEnabled, loadActionGuardPolicy } from "./policy.js";
-import {
-  cleanupPending,
-  createPending,
-  type PendingDecision,
-  waitForPendingDecision,
-} from "./pending.js";
+import { cancelGuardPrompt, openGuardPrompt, type PendingDecision, waitForGuardDecision } from "./pending.js";
 import { notifyOwnerForApproval } from "../ownerChannel/notify.js";
 import { attachmentSummaryNames } from "../nylas/attachments.js";
 
@@ -103,7 +98,8 @@ export type AwaitApprovalResult = {
 };
 
 /**
- * Block until owner approves/denies or timeout. Returns skipped when guard is off or bypassed.
+ * Block until the owner prompt of the request ends: approved, denied, timeout (expired), or cancelled
+ * (a restart of the Joshu API). Returns skipped when the guard is off or bypassed.
  */
 export async function awaitOwnerApproval(
   input: AwaitApprovalInput,
@@ -143,17 +139,18 @@ export async function awaitOwnerApproval(
   }
 
   const policy = loadActionGuardPolicy(projectRoot);
-  const pending = createPending(actionId, summary, policy.approvalTimeoutMs, projectRoot);
+  const prompt = await openGuardPrompt(actionId, summary, policy.approvalTimeoutMs, projectRoot);
+  const pendingId = String(prompt.id);
 
   try {
-    await notifyOwnerForApproval(pending.id, actionId, summary, projectRoot);
+    await notifyOwnerForApproval(prompt, actionId, summary, projectRoot);
   } catch (err) {
-    cleanupPending(pending.id, projectRoot);
+    await cancelGuardPrompt(prompt.id, projectRoot);
     if (isActionGuardUnavailableError(err)) {
       appendAuditEntry(
         {
           at: new Date().toISOString(),
-          pendingId: pending.id,
+          pendingId,
           actionId,
           decision: "unavailable",
           summary: { ...summary, unavailableCode: err.code, unavailableReason: err.message },
@@ -170,20 +167,19 @@ export async function awaitOwnerApproval(
     throw err;
   }
 
-  let decision = await waitForPendingDecision(pending.id, policy.approvalTimeoutMs, projectRoot);
+  const decision = await waitForGuardDecision(prompt.id, projectRoot);
 
   appendAuditEntry(
     {
       at: new Date().toISOString(),
-      pendingId: pending.id,
+      pendingId,
       actionId,
       decision,
       summary: classifier.reason ? { ...summary, classifierReason: classifier.reason } : summary,
     },
     projectRoot,
   );
-  cleanupPending(pending.id, projectRoot);
-  return { decision, pendingId: pending.id, classifierReason: classifier.reason };
+  return { decision, pendingId, classifierReason: classifier.reason };
 }
 
 export function buildNylasSendSummary(args: Record<string, unknown>): Record<string, unknown> {
@@ -201,13 +197,16 @@ export function buildNylasSendSummary(args: Record<string, unknown>): Record<str
     cc: args.cc,
     bcc: args.bcc,
     subject: readString(args.subject),
-    // Full body for owner 1:1 approval (Slack/Telegram). Do not truncate —
+    // Full body for the SMS of the owner prompt. Do not truncate —
     // owners need to review the exact outbound email before approving.
     body,
     ...(kanbanTaskId ? { kanbanTaskId } : {}),
     ...(threadId ? { threadId } : {}),
     ...(typeof args.ownerOnThread === "boolean" ? { ownerOnThread: args.ownerOnThread } : {}),
     ...(args.ownerCcAdded === true ? { ownerCcAdded: true } : {}),
+    ...(Array.isArray(args.addedRecipients) && args.addedRecipients.length > 0
+      ? { addedRecipients: args.addedRecipients }
+      : {}),
     ...(threadContextSnippet ? { threadContextSnippet } : {}),
     ...(attachmentNames ? { attachments: attachmentNames } : {}),
   };

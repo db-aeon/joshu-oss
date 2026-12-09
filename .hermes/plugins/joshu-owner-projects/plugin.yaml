@@ -1,0 +1,6 @@
+name: joshu-owner-projects
+label: Joshu owner projects
+kind: platform
+version: 0.1.0
+description: Owner channels of change owner-projects. Platforms joshu_sms (text messages) and joshu_inbox (the owner inbox), the project block for each turn that answers the owner, the Slack channel window, the owner message record for Slack and Telegram, and the cron delivery guard.
+author: Joshu

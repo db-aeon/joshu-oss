@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "lifecycle",
   "meta": {
-    "title": "Kanban task status lifecycle (Hermes v0.20 + Joshu patches)",
+    "title": "Kanban task status lifecycle (Hermes v0.23.5 + Joshu patches)",
     "output": ".archify/lifecycle-kanban-task-lifecycle-20261006-223058/kanban-task-lifecycle.html",
     "quality_profile": "showcase",
     "locale": "en",

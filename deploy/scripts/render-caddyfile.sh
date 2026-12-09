@@ -31,6 +31,8 @@ is_true() {
 mkdir -p "$(dirname "${OUT}")"
 
 # The routes of a box site, the same for each site address below.
+# /onlyoffice/ is the office editor (change office-editor). Cloudflare ends TLS, so the forwarded
+# scheme is https, and the office editor builds its links from the forwarded host and prefix.
 site_routes() {
   cat <<'ROUTES'
 	encode gzip
@@ -43,6 +45,13 @@ site_routes() {
 	}
 	reverse_proxy /voice/* 127.0.0.1:8791
 	reverse_proxy /voice-rt/* 127.0.0.1:8792
+	handle_path /onlyoffice/* {
+		reverse_proxy 127.0.0.1:8793 {
+			header_up X-Forwarded-Prefix /onlyoffice
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
 	reverse_proxy 127.0.0.1:8787
 ROUTES
 }

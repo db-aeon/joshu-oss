@@ -59,7 +59,7 @@ def _resolve_theme_paths(root: Path) -> tuple[Path, str, Path, bool]:
 # Bump when Share / File Manager overlays must bust browser iframe caches.
 # Keep SHARE_DIALOG_CACHE_BUST in lockstep so File Manager / desktop Share
 # floats reload HTML whenever overlay CSS is redeployed.
-OVERLAY_VERSION = "20261119a"
+OVERLAY_VERSION = "20261202a"
 SHARE_DIALOG_CACHE_BUST = OVERLAY_VERSION
 DESKTOP_SHARE_TO_MARKER = "/* joshu-desktop-share-to */"
 FOLDER_ICON_VERSION = "2"
@@ -73,6 +73,8 @@ SHELL_SCRIPTS = (
     "aroz-onboarding-launch.js",
     "aroz-jchat-tray.js",
     "aroz-filebrain-toast.js",
+    # Office app as the default opener of office files (change office-editor).
+    "aroz-office-defaults.js",
 )
 AUTH_PAGE_FILES = ("login.html", "user.html", "index.html")
 AUTH_ASSET_FILES = ("joshu-auth-pages.css", "joshu-wordmark.svg")
@@ -1144,10 +1146,9 @@ def _patch_file_explorer_tango_icons(web: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _copy_joshu_desktop_file_icons(web: Path, asset_root: Path, branded: bool) -> None:
-    if not branded:
-        return
-    icons_src = asset_root / "arozos" / "desktop-icons"
+def _copy_joshu_desktop_file_icons(web: Path, root: Path) -> None:
+    """File type and system icons (Tango icons) from the repository, for both shells."""
+    icons_src = root / "arozos" / "desktop-icons"
     if not icons_src.is_dir():
         return
     for icon in icons_src.rglob("*"):
@@ -1171,9 +1172,9 @@ def _copy_joshu_chat_portrait(web: Path, root: Path, branded: bool) -> None:
     shutil.copyfile(src, dest_dir / "chat-portrait.jpg")
 
 
-def _copy_joshu_icons(web: Path, asset_root: Path, _branded: bool) -> None:
-    """Module + folder PNGs — required in OSS vanilla too (desktop shortcuts use img/joshu/)."""
-    icons_src = asset_root / "arozos" / "icons"
+def _copy_joshu_icons(web: Path, root: Path) -> None:
+    """App and folder icons (Tango icons) from the repository, for both shells."""
+    icons_src = root / "arozos" / "icons"
     if not icons_src.is_dir():
         return
     dest = web / "img" / "joshu"
@@ -1333,6 +1334,209 @@ def _patch_ao_module_default_theme(web: Path) -> None:
     print(f"[joshu] patched ao_module default theme ({ao_module})")
 
 
+# ── Phone home screen (change mobile-view) ────────────────────────────────
+# mobile.html keeps its upstream code; the Joshu changes come from the files
+# below, which the theme script injects between marker comments, so a second
+# run replaces the block instead of adding a second one.
+PHONE_DEVICE_JS = "aroz-phone-device.js"
+PHONE_DEFAULTS_JS = "aroz-phone-defaults.js"
+PHONE_JS = "aroz-phone.js"
+PHONE_ONBOARDING_JS = "aroz-onboarding-launch.js"
+BRANDED_PHONE_CSS = "aroz-paper-phone.css"
+VANILLA_PHONE_CSS = "aroz-vanilla-phone.css"
+PHONE_HEAD_START = "<!-- joshu-phone-head -->"
+PHONE_HEAD_END = "<!-- /joshu-phone-head -->"
+PHONE_BODY_START = "<!-- joshu-phone-body -->"
+PHONE_BODY_END = "<!-- /joshu-phone-body -->"
+PHONE_FILES_CSS = "aroz-phone-files.css"
+PHONE_FILES_START = "<!-- joshu-phone-files -->"
+PHONE_FILES_END = "<!-- /joshu-phone-files -->"
+MOBILE_UX_START = "<!-- joshu-mobile-ux -->"
+MOBILE_UX_END = "<!-- /joshu-mobile-ux -->"
+JOSHU_APPS_JSON_WEB_PATH = "script/joshu-apps.json"
+PHONE_ICON_SIZES = (180, 192, 512)
+PHONE_APP_NAME = "Joshu"
+# The page functions that aroz-phone.js replaces or calls (design D1, D10).
+# Motion of the phone page for both shells (docs/design/ux-principles.md): the app list and the
+# quick panel open at once, like the start menu, and the swipe hint does not pulse.
+PHONE_MOTION_CSS = (
+    "<style>.lp-section,#cp-panel{transition:none!important}"
+    "#home-hint{animation:none!important;opacity:.6}</style>"
+)
+PHONE_PAGE_FUNCTIONS = (
+    "initShortcut",
+    "initShortcuts",
+    "getOrderedModules",
+    "renderGrid",
+    "cpLogout",
+    "fwBack",
+    "fwFocus",
+    "openModule",
+    "newFloatWindow",
+    "getFloatWindowByID",
+    "pref",
+)
+
+
+def _phone_icon_web_path(size: int) -> str:
+    return f"img/public/joshu-icon-{size}.png"
+
+
+def _replace_marked_block(text: str, start: str, end: str, block: str, anchor: str, before: bool) -> str:
+    """Put `block` between the markers, replacing an earlier block; else next to `anchor`."""
+    pattern = re.compile(re.escape(start) + r".*?" + re.escape(end), re.S)
+    wrapped = f"{start}\n{block}\n{end}"
+    if pattern.search(text):
+        return pattern.sub(lambda _m: wrapped, text, count=1)
+    if anchor not in text:
+        return text
+    replacement = f"{wrapped}\n{anchor}" if before else f"{anchor}\n{wrapped}"
+    return text.replace(anchor, replacement, 1)
+
+
+def _joshu_app_names(web: Path, root: Path) -> list[str]:
+    """Names of the Joshu apps: the installed subservices, else the repository folder."""
+    for base in (web.parent / "subservice", root / "arozos" / "subservice"):
+        names: list[str] = []
+        for info in sorted(base.glob("*/moduleInfo.json")):
+            try:
+                name = str(json.loads(info.read_text(encoding="utf-8")).get("Name", "")).strip()
+            except (OSError, json.JSONDecodeError):
+                continue
+            if name and name not in names:
+                names.append(name)
+        if names:
+            return names
+    return []
+
+
+def _write_joshu_apps_json(web: Path, root: Path) -> None:
+    dest = web / JOSHU_APPS_JSON_WEB_PATH
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(_joshu_app_names(web, root)), encoding="utf-8")
+
+
+def _copy_phone_icons(web: Path, root: Path) -> None:
+    """Home screen icons of a phone, on a public path (the phone asks without a cookie)."""
+    for size in PHONE_ICON_SIZES:
+        src = root / "arozos" / "icons" / f"joshu-icon-{size}.png"
+        if src.is_file():
+            dest = web / _phone_icon_web_path(size)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+
+
+def _write_web_manifest(web: Path) -> None:
+    """The web app manifest of the phone home screen (design D6). ArozOS serves it without a sign-in."""
+    manifest = {
+        "name": PHONE_APP_NAME,
+        "short_name": PHONE_APP_NAME,
+        "start_url": "./mobile.html",
+        "scope": "./",
+        "display": "standalone",
+        "background_color": "#f5f0eb",
+        "theme_color": "#f5f0eb",
+        "description": "Your Joshu desktop",
+        "icons": [
+            {"src": _phone_icon_web_path(192), "sizes": "192x192", "type": "image/png"},
+            {"src": _phone_icon_web_path(512), "sizes": "512x512", "type": "image/png"},
+        ],
+    }
+    (web / "manifest.webmanifest").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def _resolve_phone_css(overlay: Path, root: Path, branded: bool) -> Path | None:
+    """The branded phone stylesheet when the design pack has one, else the vanilla one."""
+    if branded and (overlay / BRANDED_PHONE_CSS).is_file():
+        return overlay / BRANDED_PHONE_CSS
+    vanilla = root / "arozos" / "web-overlays-vanilla" / VANILLA_PHONE_CSS
+    return vanilla if vanilla.is_file() else None
+
+
+def _missing_phone_page_functions(text: str) -> list[str]:
+    return [name for name in PHONE_PAGE_FUNCTIONS if not re.search(rf"function {name}\(", text)]
+
+
+def _patch_mobile_page(web: Path, overlay: Path, root: Path, branded: bool) -> None:
+    """Joshu name, look, dock, app order, and home screen icon of mobile.html (design D1 to D7)."""
+    mobile = web / "mobile.html"
+    if not mobile.is_file():
+        return
+    text = mobile.read_text(encoding="utf-8")
+    missing = _missing_phone_page_functions(text)
+    if missing:
+        print(f"[joshu] mobile.html: page functions not found: {', '.join(missing)}", file=sys.stderr)
+
+    for name in (PHONE_DEVICE_JS, PHONE_DEFAULTS_JS, PHONE_JS, PHONE_ONBOARDING_JS):
+        src = _shell_script_src(overlay, root, name)
+        if src is not None:
+            shutil.copyfile(src, web / name)
+    css_src = _resolve_phone_css(overlay, root, branded)
+    css_name = css_src.name if css_src else ""
+    if css_src is not None:
+        shutil.copyfile(css_src, web / css_name)
+    _copy_phone_icons(web, root)
+    _write_web_manifest(web)
+    _write_joshu_apps_json(web, root)
+
+    version = OVERLAY_VERSION
+    head_lines = [
+        f'<link rel="icon" href="{JOSHU_FAVICON_PATH}" type="image/svg+xml">',
+        f'<link rel="apple-touch-icon" href="{_phone_icon_web_path(180)}?v={version}">',
+        '<meta name="apple-mobile-web-app-capable" content="yes">',
+        '<meta name="mobile-web-app-capable" content="yes">',
+        f'<meta name="apple-mobile-web-app-title" content="{PHONE_APP_NAME}">',
+        f'<script src="./{PHONE_DEVICE_JS}?v={version}"></script>',
+        PHONE_MOTION_CSS,
+    ]
+    if css_name:
+        head_lines.append(f'<link rel="stylesheet" href="./{css_name}?v={version}">')
+    text = _replace_marked_block(text, PHONE_HEAD_START, PHONE_HEAD_END, "\n".join(head_lines), "</head>", before=True)
+
+    body_lines = [
+        f'<script src="./{PHONE_DEFAULTS_JS}?v={version}"></script>',
+        f'<script src="./{PHONE_JS}?v={version}"></script>',
+        f'<script src="./{PHONE_ONBOARDING_JS}?v={version}"></script>',
+    ]
+    text = _replace_marked_block(text, PHONE_BODY_START, PHONE_BODY_END, "\n".join(body_lines), "</body>", before=True)
+    text = text.replace("<title>ArozOS</title>", f"<title>{PHONE_APP_NAME}</title>", 1)
+    mobile.write_text(text, encoding="utf-8")
+    print(f"[joshu] applied phone home screen ({css_name or 'no stylesheet'}) -> {mobile}")
+
+
+def _patch_file_explorer_phone(web: Path, root: Path) -> None:
+    """Tap targets of 44 pixels in the phone layout of the file manager (design D8)."""
+    page = web / "SystemAO" / "file_system" / "file_explorer.html"
+    src = root / "arozos" / "web-overlays-vanilla" / PHONE_FILES_CSS
+    if not page.is_file() or not src.is_file():
+        return
+    shutil.copyfile(src, web / PHONE_FILES_CSS)
+    text = page.read_text(encoding="utf-8")
+    link = f'<link rel="stylesheet" href="../../{PHONE_FILES_CSS}?v={OVERLAY_VERSION}">'
+    patched = _replace_marked_block(text, PHONE_FILES_START, PHONE_FILES_END, link, "</head>", before=True)
+    if patched != text:
+        page.write_text(patched, encoding="utf-8")
+
+
+def _patch_mobile_ux_page(web: Path) -> None:
+    """The Mobile UX settings page shows the default app of each empty dock place (design D2)."""
+    page = web / "SystemAO" / "desktop" / "settings" / "mobile_ux.html"
+    if not page.is_file():
+        return
+    text = page.read_text(encoding="utf-8")
+    block = (
+        f'<script src="../../{PHONE_DEFAULTS_JS}?v={OVERLAY_VERSION}"></script>\n'
+        "<script>if (window.joshuFillMobileUxPickers) window.joshuFillMobileUxPickers();</script>"
+    )
+    pattern = re.compile(re.escape(MOBILE_UX_START) + r".*?" + re.escape(MOBILE_UX_END), re.S)
+    wrapped = f"{MOBILE_UX_START}\n{block}\n{MOBILE_UX_END}"
+    if pattern.search(text):
+        text = pattern.sub(lambda _m: wrapped, text, count=1)
+    else:
+        text = text.rstrip("\n") + "\n" + wrapped + "\n"
+    page.write_text(text, encoding="utf-8")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print("usage: apply_arozos_joshu_theme.py <web-root>", file=sys.stderr)
@@ -1354,11 +1558,13 @@ def main() -> None:
     shutil.copyfile(src_css, web / theme_file)
     _copy_joshu_system_setting(web, root)
     _merge_joshu_system_settings_locale(web, root)
-    _copy_joshu_desktop_file_icons(web, asset_root if branded else root, branded)
+    # The repository is the only source of the app icons and the file type icons. The design pack
+    # does not change them (spec arozos-desktop, change desktop-apps-and-icons).
+    _copy_joshu_desktop_file_icons(web, root)
     _patch_file_explorer_tango_icons(web) if branded else None
     _patch_file_explorer_share_float_window(web)
-    _copy_joshu_icons(web, asset_root if branded else root, branded)
-    _copy_joshu_app_icon(web, asset_root if branded else root)
+    _copy_joshu_icons(web, root)
+    _copy_joshu_app_icon(web, root)
     _copy_joshu_chat_portrait(web, root, branded)
     _remove_vendor_setting_tab(web)
     _copy_tango_icon_library(web, root)
@@ -1366,6 +1572,9 @@ def main() -> None:
     _apply_auth_pages(web, overlay, root, release_version)
     _patch_system_settings_branding(web, overlay, root, release_version)
     _patch_ao_module_default_theme(web)
+    _patch_mobile_page(web, overlay, root, branded)
+    _patch_mobile_ux_page(web)
+    _patch_file_explorer_phone(web, root)
     _copy_file_share_dialog(web, overlay, root)
     _copy_share_public_pages(web, overlay, root)
     _apply_reset_templates(web, overlay, root, release_version)

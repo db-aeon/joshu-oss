@@ -9,7 +9,7 @@ The **control plane** (managed provisioning, customer portal at `hello.joshu.me`
 | Doc | Purpose |
 | --- | --- |
 | [`../self-host.md`](../self-host.md) | Run a box in single-container mode, and move a box from Docker Compose |
-| [`hetzner-quickstart.md`](hetzner-quickstart.md) | Hetzner Ubuntu walkthrough for a Compose host (deprecated) |
+| [`hetzner-quickstart.md`](hetzner-quickstart.md) | The same steps on an Ubuntu VPS (Hetzner or DigitalOcean), with Caddy for HTTPS |
 | [`runtime-topology.md`](runtime-topology.md) | Processes, paths, variables, and boot order of a box |
 | [`../runtime-assets.md`](../runtime-assets.md) | API-served HTML/PNG must be listed so they land in `dist/` |
 | [`instance-agent-protocol.md`](instance-agent-protocol.md) | Optional sidecar for managed hosting — heartbeats and signed commands |
@@ -28,13 +28,7 @@ The **control plane** (managed provisioning, customer portal at `hello.joshu.me`
 
 ## Quick start
 
-**Hetzner / Ubuntu VPS:** [hetzner-quickstart.md](hetzner-quickstart.md).
-
-```bash
-sudo bash scripts/bootstrap-self-host.sh
-```
-
-Or see [`../self-host.md`](../self-host.md).
+A self-hoster runs the release image as one container, with no copy of the source code. See [`../self-host.md`](../self-host.md), or [hetzner-quickstart.md](hetzner-quickstart.md) for an Ubuntu VPS from Hetzner or DigitalOcean.
 
 ## Image
 

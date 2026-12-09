@@ -5,7 +5,7 @@ export type AuditEntry = {
   at: string;
   pendingId: string;
   actionId: string;
-  decision: "approved" | "denied" | "timeout" | "skipped" | "unavailable";
+  decision: "approved" | "denied" | "timeout" | "cancelled" | "skipped" | "unavailable";
   summary?: Record<string, unknown>;
 };
 

@@ -12,34 +12,25 @@ Ask your companion for a reminder on any channel, for example:
 
 Reminders come by text message when your box can text you. Your box can text you when your Twilio number is connected for texts and your mobile number is in your profile. Otherwise reminders come by email from your companion's mailbox to your work email. If your box has neither, your companion cannot send you reminders.
 
+If you prefer email to text messages, tell your companion, for example "Please stop texting me, email is fine." From then on, reminders, nudges, and results come by email. You can also pick "Email" under "How should Joshu reach you?" in Welcome or in the Telephone app. Approval requests still come by text message, and when you text your companion, it answers by text. Say "You can text me again" to switch back.
+
 - To stop a repeating reminder, reply **DONE** to the reminder text within two hours. Your companion answers, for example, "Done. I stopped the reminder 'Write to Alex'." You can also tell your companion at any time, for example "I wrote to Alex, stop that reminder."
 - A repeating reminder comes at most once each hour. It stops after 30 days unless you give an end date, and it can last at most 180 days.
 - You can have up to 20 reminders at the same time. Ask "What reminders do I have?" to see them.
 
 ## Nudges
 
-Sometimes your companion needs a decision from you, for example "Should I accept the new meeting time from Alex?" When nobody else can answer, your companion sends you a **nudge**: a short text about one open question. Each nudge ends with a reference line such as `Ref: pj/t_3888bee9`, so that your reply goes to the right question.
+Sometimes your companion needs a decision from you, for example "Should I accept the new meeting time from Alex?" When nobody else can answer, your companion sends you a **nudge**: a short message about one open question.
 
 By default, you get at most one nudge each day, on weekdays between 08:00 and 17:00, and never during a meeting.
 
 Nudges come the same way as reminders, by text or by email.
 
-Reply to a nudge in one of these ways:
+Reply in your own words, on any channel, also hours or days later. You can answer the question, say that the task is done, say that you do not want it, or say that it can wait (see [Your projects and tasks](02-talking-to-your-companion.md#your-projects-and-tasks)). Your answer goes to the question of the nudge, and your companion does not ask it again.
 
-| Reply | What happens |
-|---|---|
-| Your answer, in your own words | Your companion continues with your answer. |
-| **DONE** or **CLOSE** | Your companion closes the question. |
-| **KEEP** | The question stays open for now. |
-| **MORE** | You get more nudges each day (up to 5). |
-| **LESS** | You get one nudge each day again. |
-| **USEFUL** or **NOT USEFUL** | Your companion learns what helps you. |
-| **EVENINGS OK** or **NO EVENINGS** | Nudges may, or may not, come in the evening. |
-| **WEEKENDS OK** or **NO WEEKENDS** | Nudges may, or may not, come on weekends. |
+To change how nudges come, tell your companion, for example "Send me more nudges", "Evenings are fine", or "No nudges on weekends".
 
-DONE, CLOSE, and KEEP must be the whole message.
-
-Each workday morning, your companion also cleans up old questions that no longer matter. If it is not sure, it asks you with a nudge, and you reply DONE or KEEP.
+Each workday morning, your companion also cleans up old questions that no longer matter. If it is not sure, it asks you with a nudge.
 
 ## Daily briefs
 

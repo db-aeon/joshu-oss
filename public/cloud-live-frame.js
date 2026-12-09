@@ -4,6 +4,15 @@
  * and is centered in the pane, and the server sets ui=false (page only).
  * With `browserChrome` (jWeb), the server sets ui=true: Browser Use shows its
  * tab strip and address bar and fits the page itself, so the iframe fills the pane.
+ *
+ * With `reconnectWaitMs` (jWeb), a failed poll is tried again after `reconnectWaitMs(n)`
+ * milliseconds and not after the full poll time, and the frame loads again after the computer
+ * slept or the network came back. The browser handoff page does not pass the option.
+ * The returned function stops the polls. Its `refresh()` polls at once.
+ *
+ * jWeb can show a worker browser (change worker-browsers): `setPath(path)` of the returned
+ * function loads the live view of another frame route, and `onNotFound` runs when the route
+ * answers 404, which means that the worker browser stopped.
  */
 export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
   const ratio = (opts.width || 1024) / (opts.height || 768);
@@ -40,11 +49,22 @@ export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
   screenEl.replaceChildren(frame);
   let mountedBrowserId = "";
   let hasFrame = false;
+  const autoReconnect = typeof opts.reconnectWaitMs === "function";
+  /** A gap between two polls that is longer than this means that the computer slept. */
+  const sleepGapMs = Math.max(90_000, pollMs * 3);
+  let failures = 0;
+  let retryTimer = 0;
+  let lastTickAt = Date.now();
+  let reloadFrame = false;
+
+  let path = framePath;
+  /** Changes with each setPath, so an answer for the earlier path is dropped. */
+  let pathVersion = 0;
 
   const pollUrl = () => {
     // Resolve like fetch() would (document base, e.g. /joshu/) — resolving
     // against the origin dropped the /joshu/ prefix and 404'd every handoff poll.
-    const url = new URL(framePath, document.baseURI);
+    const url = new URL(path, document.baseURI);
     if (opts.browserChrome) url.searchParams.set("chrome", "1");
     if (visibilityAware && document.visibilityState === "visible") {
       url.searchParams.set("viewer", "active");
@@ -56,14 +76,37 @@ export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
 
   const tick = async () => {
     if (visibilityAware && document.visibilityState !== "visible") return;
-    const res = await fetch(pollUrl(), { cache: "no-store", credentials: "same-origin" });
-    if (!res.ok) {
+    if (autoReconnect) {
+      const now = Date.now();
+      if (hasFrame && now - lastTickAt > sleepGapMs) reloadFrame = true;
+      lastTickAt = now;
+    }
+    const version = pathVersion;
+    let res = null;
+    try {
+      res = await fetch(pollUrl(), { cache: "no-store", credentials: "same-origin" });
+    } catch (err) {
+      if (!autoReconnect) throw err;
+    }
+    if (version !== pathVersion) return;
+    if (res && res.status === 404 && opts.onNotFound) {
+      opts.onNotFound();
+      return;
+    }
+    if (!res || !res.ok) {
       if (opts.onStatus) {
         opts.onStatus(hasFrame ? "reconnecting…" : "browser unavailable");
       }
+      if (autoReconnect) {
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(() => void tick(), Math.min(opts.reconnectWaitMs(failures), pollMs));
+        failures += 1;
+      }
       return;
     }
+    failures = 0;
     const data = await res.json();
+    if (version !== pathVersion) return;
     if (data.warming && !data.url) {
       if (opts.onStatus) opts.onStatus(hasFrame ? "connected" : "connecting…");
       return;
@@ -71,8 +114,9 @@ export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
     const browserId = typeof data.browserId === "string" ? data.browserId : "";
     const nextUrl = typeof data.url === "string" ? data.url : "";
     // Reload only when Browser Use starts a new session — not on every poll or liveUrl tweak.
-    const needsLoad = nextUrl && (!hasFrame || (browserId && browserId !== mountedBrowserId));
+    const needsLoad = nextUrl && (!hasFrame || reloadFrame || (browserId && browserId !== mountedBrowserId));
     if (needsLoad) {
+      reloadFrame = false;
       mountedBrowserId = browserId || mountedBrowserId;
       frame.src = nextUrl;
       hasFrame = true;
@@ -85,6 +129,8 @@ export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
     frame.inert = locked;
     frame.style.pointerEvents = locked ? "none" : "auto";
     frame.tabIndex = locked ? -1 : 0;
+    // jWeb shows why the page takes no clicks.
+    if (locked && hasFrame && opts.onStatus) opts.onStatus("view only — the agent is working");
   };
   void tick();
   const timer = window.setInterval(() => {
@@ -95,8 +141,30 @@ export function mountCloudLiveFrame(screenEl, framePath, opts = {}) {
       if (document.visibilityState === "visible") void tick();
     });
   }
-  return () => {
+  const onOnline = () => {
+    reloadFrame = hasFrame;
+    void tick();
+  };
+  if (autoReconnect) window.addEventListener("online", onOnline);
+  const unmount = () => {
     window.clearInterval(timer);
+    window.clearTimeout(retryTimer);
+    window.removeEventListener("online", onOnline);
     fitObserver.disconnect();
   };
+  unmount.refresh = () => void tick();
+  unmount.setPath = (nextPath) => {
+    if (nextPath === path) return;
+    path = nextPath;
+    pathVersion += 1;
+    // The picture of the earlier browser must not stay while the next one loads.
+    hasFrame = false;
+    mountedBrowserId = "";
+    reloadFrame = false;
+    failures = 0;
+    window.clearTimeout(retryTimer);
+    frame.src = "about:blank";
+    void tick();
+  };
+  return unmount;
 }

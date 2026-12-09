@@ -31,6 +31,8 @@ export const LOCK_PROMPTS = {
   // The opener that follows greets the owner — this line only confirms the unlock.
   unlocked: "Unlocked.",
   voicemail_notice: `Hi, it's ${assistantName}. I have an update for you, and I've sent the details by text.`,
+  // Channel choice `email` (Joshu's Telephone settings): the details go by email.
+  voicemail_notice_email: `Hi, it's ${assistantName}. I have an update for you, and I've sent the details by email.`,
 } as const;
 
 export type LockPromptKey = keyof typeof LOCK_PROMPTS;

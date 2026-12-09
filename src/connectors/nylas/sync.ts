@@ -181,7 +181,7 @@ export async function syncNylasConnectors(
         ]
           .filter(Boolean)
           .join("\n\n");
-        await writeCalendarEventMirror({
+        const mirror = await writeCalendarEventMirror({
           eventsDir,
           eventId: ev.id,
           frontmatter: {
@@ -196,7 +196,7 @@ export async function syncNylasConnectors(
           },
           bodyMarkdown: body || "(no description)",
         });
-        eventsWritten += 1;
+        if (mirror.written) eventsWritten += 1;
       }
     }
 

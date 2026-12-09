@@ -1,0 +1,14 @@
+{
+  "checks": [
+    {"id": "guide", "kind": "read_full", "file": "references/technical-writing-guide.md",
+     "fix": "Read references/technical-writing-guide.md in full before the outline."},
+    {"id": "outline-stop", "kind": "owner_stop", "before": "*-draft-1.md",
+     "fix": "Stop for the approval of the outline before Draft 1."},
+    {"id": "drafts", "kind": "file", "pattern": "*-draft-[123].md", "count": 3,
+     "fix": "Save Draft 1, 2, and 3 in the run folder."},
+    {"id": "critic", "kind": "subagent", "agent": "reviewer",
+     "fix": "Run the cold-read critic on Draft 2 in subagent reviewer."},
+    {"id": "humanizer-reread", "kind": "read_full", "file": "references/humanizer.md", "after": "*-draft-3.md",
+     "fix": "Read references/humanizer.md in full again, then redo Draft 4 against each pattern."}
+  ]
+}

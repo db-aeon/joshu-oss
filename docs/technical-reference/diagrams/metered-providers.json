@@ -10,7 +10,7 @@
       "url": "https://github.com/db-aeon/joshu.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "54cb46db2f74600f80af2e544e5d139d705f9140"
+      "revision": "e1a58b9de5bc0cee78ec243952d7423721960c7c"
     }
   },
   "components": [
@@ -77,7 +77,7 @@
       "size": [170, 60],
       "sources": [
         {"path": "src/meteredProviders/hermesConfig.ts", "line": 42, "end_line": 86, "label": "MCP server + toolset"},
-        {"path": "src/meteredProviders/hermesConfig.ts", "line": 107, "end_line": 144, "label": "syncMediaBackend"},
+        {"path": "src/meteredProviders/hermesConfig.ts", "line": 114, "end_line": 174, "label": "syncMediaBackend"},
         {"path": "src/hermesApi.ts", "line": 2236, "end_line": 2291, "label": "gateway sync"}
       ]
     },
@@ -108,12 +108,13 @@
       "id": "media",
       "type": "backend",
       "label": "joshu-media plugin",
-      "sublabel": "image and video provider joshu",
+      "sublabel": "providers joshu, media_make",
       "pos": [300, 490],
       "size": [170, 60],
       "sources": [
-        {"path": ".hermes/plugins/joshu-media/providers.py", "line": 52, "end_line": 72, "label": "post to media route"},
-        {"path": ".hermes/plugins/joshu-media/providers.py", "line": 218, "end_line": 221, "label": "register providers"}
+        {"path": ".hermes/plugins/joshu-media/providers.py", "line": 56, "end_line": 76, "label": "post to media route"},
+        {"path": ".hermes/plugins/joshu-media/providers.py", "line": 222, "end_line": 228, "label": "register providers and tool"},
+        {"path": ".hermes/plugins/joshu-media/tools.py", "line": 107, "end_line": 128, "label": "tool media_make"}
       ]
     },
     {
@@ -138,7 +139,7 @@
       "sources": [
         {"path": "src/contentRouter/client.ts", "line": 169, "end_line": 182, "label": "HTTP 402: wallet empty"},
         {"path": "src/contentRouter/goals.ts", "line": 219, "end_line": 271, "label": "resolveGoal"},
-        {"path": "src/contentRouter/media.ts", "line": 83, "end_line": 170, "label": "media route, save on Desktop"}
+        {"path": "src/contentRouter/media.ts", "line": 505, "end_line": 656, "label": "media route: buy, save, media card"}
       ]
     }
   ],
@@ -154,7 +155,7 @@
     {"id": "sync-reads-balance", "from": "joshuapi", "to": "cp", "label": "usage summary", "variant": "dashed", "fromSide": "right", "toSide": "top"},
     {"id": "owner-switch", "from": "connectors", "to": "joshuapi", "label": "on or off"},
     {"id": "hermes-fallback", "from": "hermes", "to": "browser", "label": "fallback", "variant": "dashed", "fromSide": "left", "toSide": "top"},
-    {"id": "hermes-media", "from": "hermes", "to": "media", "label": "image_generate", "fromSide": "bottom", "toSide": "top"},
+    {"id": "hermes-media", "from": "hermes", "to": "media", "label": "image_generate, media_make", "fromSide": "bottom", "toSide": "top"},
     {"id": "media-to-client", "from": "media", "to": "client", "label": "POST /api/router/media", "fromSide": "bottom", "toSide": "bottom", "via": [[385, 610], [970, 610]]},
     {"id": "supervisor-restarts", "from": "supervisor", "to": "relay", "label": "restart", "fromSide": "top", "toSide": "bottom"},
     {"id": "client-to-cp", "from": "client", "to": "cp", "label": "402: wallet empty", "fromSide": "top", "toSide": "bottom"}

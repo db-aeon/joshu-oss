@@ -37,6 +37,7 @@ const CHANNEL_LABEL: Record<RealtimeGoalChannel, string> = {
 const ROUTE_LABEL: Record<OwnerRoute, string> = {
   voice: "phone",
   sms: "text",
+  email: "email",
   slack: "Slack",
   telegram: "Telegram",
   surface: "desktop",

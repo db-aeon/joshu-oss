@@ -1,6 +1,10 @@
 name: joshu-browser-handoff
-version: 1.0.2
+version: 1.1.0
 description: Live browser HITL — hand the shared browser to the owner on mobile; mint signed URL and poll completion.
 provides_tools:
   - browser_handoff_request
   - browser_handoff_status
+  - browser_handoff_complete
+  - browser_handoff_cancel
+provides_hooks:
+  - pre_llm_call

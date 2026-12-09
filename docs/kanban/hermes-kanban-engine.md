@@ -1,6 +1,6 @@
 # The Hermes Kanban engine and how Joshu changes it
 
-This page covers the Hermes side of the boards and what Joshu adds on top. Joshu runs Hermes at ref `3c27eb6` (v0.20.0), pinned in `deploy/Dockerfile` (`HERMES_AGENT_REF`).
+This page covers the Hermes side of the boards and what Joshu adds on top. Joshu runs Hermes at ref `a428f534` (v0.23.5), the Hermes pin in `deploy/RELEASE.json` (`hermesRef`) and `deploy/Dockerfile` (`HERMES_AGENT_REF`).
 
 ## Storage
 
@@ -47,11 +47,14 @@ stateDiagram-v2
   ready --> blocked: 2 failures in a row
   blocked --> ready: unblock
   done --> ready: reopen (realtime goals)
+  running --> ready: reclaim (owner detail)
   blocked --> archived: cancel
   running --> archived: cancel
 ```
 
-For mail tracks and onboarding tasks, Joshu calls `create` and then `block` at once, so the dispatcher never sees them `ready`. The bridge can also complete a task in any open status, for example when the owner replies DONE to a nudge.
+For mail tracks and onboarding tasks, Joshu calls `create` and then `block` at once, so the dispatcher never sees them `ready`. The bridge can also complete a task in any open status, for example when the owner replies DONE to a nudge while switch `JOSHU_OWNER_PROJECTS` is off.
+
+With switch `JOSHU_OWNER_PROJECTS` on, a task of the owner is a goal-mode Kanban task: one worker session runs until a judge agrees that the work is done, or until the worker blocks it. A detail of the owner reclaims a running task (`running` back to `ready`), because a running worker reads only the title and the body of its task and never a new comment. The next run reads every comment. See [`owner-projects.md`](../technical-reference/owner-projects.md).
 
 ## The dispatcher and workers
 
@@ -71,52 +74,47 @@ Hermes has three limits:
 - After 2 crashes or timeouts in a row, the task is blocked with event `gave_up`.
 - After the same block kind twice in a row, stock Hermes moves the task to `triage` (the unblock-loop breaker). A Joshu patch keeps EA, project, and team board tasks `blocked` instead. The patch also writes a `blocked` event, so that the dispatcher (`recompute_ready`) does not move the task back to `ready`. The task stays blocked until the next handoff unblocks it.
 
-**Auto-decompose** sends `triage` tasks to an LLM, which splits them into child tasks. In Joshu only project triage roots start in `triage`, and the patch below turns auto-decompose off for EA boards.
+**Auto-decompose** sends `triage` tasks to an LLM, which splits them into child tasks. In Joshu only project triage roots start in `triage`, and the Hermes patch below turns auto-decompose off for EA boards and team boards.
 
 ### Dependency blocks
 
-A worker can call `kanban_block` with block kind `dependency`. Stock Hermes then sets status `todo`, not `blocked`, and writes a `dependency_wait` event. The dispatcher (`recompute_ready`) moves a `todo` task to `ready` when all its parent tasks are `done` or `archived`. That check is true for a task with no parent task, so stock Hermes ran the worker again on the next tick, within a minute, with nothing new to do. Workers choose `dependency` for a track that waits on an outside person, because the description of `kanban_block` says that `dependency` "resumes automatically". Most mail tracks have no parent task.
+A worker can call `kanban_block` with block kind `dependency`. When the task has an open parent task (a parent task whose status is not `done` and not `archived`), Hermes sets status `todo`, not `blocked`, and the dispatcher (`recompute_ready`) moves the task to `ready` when all its parent tasks are `done` or `archived`. Workers also choose `dependency` for a track that waits on an outside person, because the description of `kanban_block` says that `dependency` "resumes automatically", and most mail tracks have no parent task. Hermes v0.23 blocks such a task with block kind `needs_input`: the task gets status `blocked` and a `blocked` event, and it stays blocked until a handoff unblocks it.
 
-The patch `patch-hermes-ea-kanban-no-autodecompose.py` adds this rule to `block_task`:
-
-1. When the block kind is `dependency` and the task has no open parent task, the patch clears the block kind, and `block_task` continues on its normal path. The task gets status `blocked` and a `blocked` event, so `recompute_ready` keeps it blocked until a handoff unblocks it. The block also counts for the unblock-loop breaker, the same as a block with no block kind. Writing status `blocked` inside the dependency branch was rejected, because it needs a copy of the normal path, and the unblock-loop breaker would count `dependency` apart from no block kind.
-2. An open parent task is a parent task whose status is not `done` and not `archived`. These are the statuses that `recompute_ready` treats as finished, so the patch clears the block kind exactly when `recompute_ready` would promote the task at once.
-3. The rule applies on every board, because the loop does not depend on the board. A dependency block on a task with an open parent task keeps the behavior of Hermes.
-
-A delay before the dispatcher claims a task again was rejected: the reruns had no new email, so a delay only postpones the same empty run. Test: `HERMES_DIR=<hermes-agent checkout> npm run test:hermes-ea-kanban-keep-blocked`.
+Before Hermes v0.23, Hermes ran the worker of such a task again on the next tick, within a minute, with nothing new to do, so a Joshu patch cleared the block kind. Hermes v0.23 fixed the loop itself, so the Joshu patch for it is gone. A dependency block without an open parent task now has block kind `needs_input`, where the Joshu patch left no block kind.
 
 ## Joshu patches to Hermes
 
-`deploy/scripts/vps-start.sh` applies these at every container start (three also run at image build):
+The image build applies the Hermes patches with `scripts/apply-hermes-patches.sh`, the one list of Hermes patches (see [`hermes-integration.md`](../hermes-integration.md#what-joshu-owns)). Each patch fails the build when its target is missing. Two of them touch Kanban:
 
-| Script | Effect |
-|---|---|
-| `patch-hermes-ea-kanban-no-autodecompose.py` | Auto-decompose skips the EA boards and the Multiplayer team boards `team-<slug>`. A block loop on an EA, project, or team board keeps the task `blocked` and writes a `blocked` event, so the dispatcher does not promote it to `ready`. On every board, a dependency block on a task with no open parent task becomes a block with no block kind (see [Dependency blocks](#dependency-blocks)). |
-| `patch-hermes-kanban-worker-terminate-on-complete.py` | A worker exits 3 seconds after `kanban_complete` or `kanban_block`. When another process completes or blocks a running task, the worker of the task is stopped first, except when the caller belongs to that worker (see [Stopping the worker of a task](#stopping-the-worker-of-a-task)). Each tick kills up to 5 workers whose task is no longer running. |
-| `patch-hermes-kanban-guidance-gate.py` | The worker guidance goes into the system prompt only for workers, not for chat sessions. |
-| `apply-hermes-kanban-ws-base-path-patch.sh` | Fixes the dashboard's live updates when it is served under `/joshu/hermes-admin`. |
+| Script | When | Effect |
+|---|---|---|
+| `patch-hermes-ea-kanban-no-autodecompose.py` | Image build | Auto-decompose (`auto_decompose_tick` in `gateway/kanban_watchers_dispatcher.py`) skips the EA boards and the Multiplayer team boards `team-<slug>`. When the block loop limit is reached on an EA, project, or team board, `_route_block` in `hermes_cli/kanban_db.py` keeps the task `blocked` instead of moving it to `triage`, and writes a `blocked` event, so the dispatcher does not promote it to `ready`. |
+| `apply-hermes-kanban-ws-base-path-patch.sh` | Box start, only when Hermes Admin is served under a path prefix | Fixes the dashboard's live updates when it is served under `/joshu/hermes-admin`. The fleet serves Hermes Admin directly, so the patch does not run there. |
 
-The Joshu API also runs `scripts/hermes-kanban-orphan-reaper.py` every 60 seconds, which stops leftover worker processes in the same way.
+Auto-decompose must not split a task on an EA board, because one meeting card has one worker, and a child task could send a second mail to a person outside the box. The block loop rule keeps a track blocked between handoffs, because each handoff unblocks the track and the worker blocks it again with the same block kind. Test: `npm run test:hermes-patches`.
+
+Hermes v0.23 does these Kanban things itself, so Joshu removed its patches for them:
+
+- The worker stop on complete and the orphan reaper of the Joshu API. See [Stopping the worker of a task](#stopping-the-worker-of-a-task).
+- The Kanban guidance gate. Hermes puts the worker guidance into the system prompt only when the session owns a Kanban task.
+- The dependency block without an open parent task. See [Dependency blocks](#dependency-blocks).
 
 ### Stopping the worker of a task
 
-When a task leaves status `running` because some process other than its worker closed it, the worker process must stop, or it keeps running with no task and can still send mail (upstream Hermes issue 61923). So `complete_task` and `block_task` first send SIGTERM to the PID in `tasks.worker_pid`, and SIGKILL 5 seconds later if the worker still runs. The native tools `kanban_complete` and `kanban_block` run in the worker process itself, so the patch skips the signal when `tasks.worker_pid` is the PID of the caller.
+When a task leaves status `running` because some process other than its worker closed it, the worker process must stop, or it keeps running with no task and can still send mail (upstream Hermes issue 61923). Hermes v0.23 stops it: at each tick, the dispatcher (`reap_terminal_workers` in `hermes_cli/kanban_db_dispatch.py`) ends each worker whose run ended more than 120 seconds ago. A close sends no signal, so a worker that closes its own task, with `kanban_complete` or with `hermes kanban complete` through its terminal tool, is never stopped by the close. A close from outside, for example by the owner in the Hermes dashboard, stops the worker within 3 minutes.
 
-A worker can also close its own task with `hermes kanban complete <task id>` or `hermes kanban block <task id>` through its terminal tool. The CLI is then a child process of the worker, through a shell. Before October 2026 the patch killed the worker in that case, so the worker ended with exit code 130, and the dispatcher recorded a crashed run with "protocol violation". The patch now skips the signal in two more cases:
+Hermes v0.23 also refuses to close a task with a live worker unless the caller passes `force`, and refuses a completion with no summary. The Kanban bridge closes a task on purpose (an owner decision or a handoff), so it passes `force` and uses its audit comment as the summary. Test: `npm run test:kanban-bridge-complete-live`.
 
-1. `HERMES_KANBAN_TASK` in the environment of the caller is the id of the task. The dispatcher sets the variable only in the worker of that task, and the terminal tool keeps it in each command. The patch does not skip the signal for each caller that has the variable, because a worker of task A that closes task B must still stop the worker of task B.
-2. The worker process is the parent, the grandparent, or a further ancestor of the caller. The patch reads the parent PID from `/proc/<pid>/stat` for each step, at most 64 steps. The check covers a caller that lost the variable, for example a child of `delegate_task`, whose environment Hermes cleans. Without `/proc`, the patch checks only the direct parent.
-
-Removing the signal and relying on the orphan reaper was rejected, because the reaper runs once a minute, and a worker whose task the owner closed could keep working for that minute. On a box that has the old patch, the patch script replaces the old helper with the new one at the next container start. Test: `HERMES_DIR=<hermes-agent checkout> HERMES_PYTHON=<its venv python> npm run test:hermes-kanban-worker-terminate`.
+Before Hermes v0.23, a Joshu patch sent SIGTERM to the worker at once when another process completed or blocked its task, and the Joshu API ran an orphan reaper every 60 seconds. The patch had to skip the signal when the caller belonged to the worker, or a worker that closed its own task with the CLI killed itself. The reap of Hermes v0.23 ends a worker that hangs after its run ended, which is the case that the orphan reaper was for (upstream issue 111791). Joshu accepted a delay of up to 3 minutes after a close from outside instead of a rewrite of the patch for v0.23, because the rule only needs the worker to stop, and Hermes now stops it.
 
 ## The Kanban bridge
 
 The Joshu API does all board work through `callKanbanBridge` (`src/hermesKanbanBridge.ts`), which runs `scripts/hermes-kanban-bridge.py` with one JSON request and reads one JSON response. The bridge imports `hermes_cli.kanban_db`, so it uses the same code and files as Hermes.
 
-On create, the bridge adds two rules. On EA boards, a task must have an assignee and cannot start in `triage`. When a task with the same idempotency key exists, the bridge does not make a second one: it unblocks a blocked match, returns an open match, and for a `done` match creates a new task with key `<key>-wave-<unix time>`. Realtime goals use a strict mode that returns any existing task, archived ones included.
+On create, the bridge adds two rules. On EA boards, a task must have an assignee and cannot start in `triage`. When a task with the same idempotency key exists, the bridge does not make a second one: it unblocks a blocked match, returns an open match, and for a `done` match creates a new task with key `<key>-wave-<unix time>`. Realtime goals use a strict mode that returns any existing task, archived ones included. Create also passes `tenant`, `created_by`, and `goal_mode` when the caller gives them, and `list` filters by `tenant`; tasks of owner projects use tenant `owner`.
 
-The main actions are `ensure_board`, `create`, `list`, `show`, `block`, `unblock`, `update_block_reason`, `comment`, `append_body`, `complete`, `reopen`, `cancel`, `archive_stale_blocked`, and `find_open_by_text`. `find_open_by_text` searches the task bodies on many boards in one process and returns each task with the given statuses whose body contains the text, with its full body and its board (used for owner Gmail replies, see [Mail and project boards](mail-and-project-boards.md#tracks)). With `include_activity`, `list` and `show` add the block reason, the last comments, and `block_cause`, which says whether the worker blocked with a question (`source: worker`) or the system stopped the task (`source: system`). `cancel` stops the worker, comments, archives the task, and cancels its browser handoffs. `archive_stale_blocked` works on board `ea-mail-ingress` only: it comments on and archives each stale ingress task and returns task ids, never titles (see [Mail and project boards](mail-and-project-boards.md#an-ingress-task-that-cannot-finish)).
+The main actions are `ensure_board`, `create`, `list`, `show`, `block`, `unblock`, `update_block_reason`, `comment`, `append_body`, `complete`, `reopen`, `cancel`, `archive_stale_blocked`, and `find_open_by_text`. `find_open_by_text` searches the task bodies on many boards in one process and returns each task with the given statuses whose body contains the text, with its full body and its board (used for owner Gmail replies, see [Mail and project boards](mail-and-project-boards.md#tracks)). With `include_activity`, `list` and `show` add the block reason, the last comments, and `block_cause`, which says whether the worker blocked with a question (`source: worker`) or the system stopped the task (`source: system`). `cancel` stops the worker, comments, archives the task, and cancels its browser handoffs. Three actions serve owner projects (switch `JOSHU_OWNER_PROJECTS` on): `notify_subscribe` subscribes a Kanban task to a platform chat (the owner inbox, chat `owner` of `joshu_inbox`, in delivery mode `wake`), `reclaim` stops the worker of a running task and puts the task back to `ready`, and `archive_board` archives the board of a merged project. `archive_stale_blocked` works on board `ea-mail-ingress` only: it comments on and archives each stale ingress task and returns task ids, never titles (see [Mail and project boards](mail-and-project-boards.md#an-ingress-task-that-cannot-finish)).
 
 ## The dashboard
 
-The Kanban tab of the Hermes dashboard runs on `127.0.0.1:9119`. Caddy publishes it at `hermes-admin.<customer domain>` with basic auth (`deploy/scripts/render-caddyfile.sh`). From it the owner can view any board and also create, edit, comment on, move, and archive tasks. Those changes go straight into the same SQLite file.
+The Kanban tab of the Hermes dashboard runs on `127.0.0.1:9119`. On a Compose host, Caddy publishes it at `hermes-admin.<customer domain>` with basic auth (`deploy/scripts/render-caddyfile.sh`). In single-container mode the box has no such host, and with `JOSHU_HERMES_DASHBOARD_DIRECT=false` the Joshu API serves it at `<customer domain>/joshu/hermes-admin/`. From it the owner can view any board and also create, edit, comment on, move, and archive tasks. Those changes go straight into the same SQLite file.

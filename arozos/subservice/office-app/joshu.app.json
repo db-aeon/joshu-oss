@@ -1,0 +1,10 @@
+{
+  "id": "office-app",
+  "name": "Office",
+  "version": "0.1.0",
+  "license": "AGPL-3.0",
+  "publisher": "joshu",
+  "entry": "office-app/index.html",
+  "apiPrefix": "/joshu/api/office",
+  "description": "Opens Word, Excel, PowerPoint, CSV, and Markdown files of the owner Desktop in the office editor"
+}

@@ -1,0 +1,7 @@
+name: joshu-skill-harness
+label: Joshu skill harness
+version: 0.1.0
+description: Runs a skill with a harness flag (metadata.joshu.harness) in the skill harness (pi) with one session per skill run, the step checks of the skill, and the delivery of the finished document to the owner Desktop.
+author: Joshu
+provides_tools:
+  - run_skill

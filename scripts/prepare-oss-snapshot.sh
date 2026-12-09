@@ -20,6 +20,9 @@ else
   mkdir -p "${OUT_DIR}"
 fi
 
+# .claude stays private, except the two writing skills, which joshu-oss also publishes.
+# rsync uses the first rule that matches, so their --include rules come before the excludes,
+# and --exclude '/.claude/**' drops the rest of .claude (--exclude .claude matches only the name).
 # docs/releases in joshu-oss holds the OSS release notes, which are written there. Its exclude
 # keeps them, because rsync --delete does not remove excluded paths.
 # ${arr[@]+"${arr[@]}"}: an empty array is an error under set -u in bash 3.2 (macOS).
@@ -46,7 +49,6 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude 'arozos/subservice/hindsight-viewer/app' \
   --exclude 'arozos/subservice/file-brain-viewer/app' \
   --exclude 'arozos/subservice/schedules/app' \
-  --exclude 'arozos/subservice/movie-editor/app' \
   --exclude 'arozos/subservice/jmail/app' \
   --exclude 'arozos/subservice/safety-settings/app' \
   --exclude 'arozos/subservice/welcome/app' \
@@ -56,6 +58,11 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude /marketing/ \
   --exclude /vendor/ \
   --exclude .cursor \
+  --include '/.claude/' \
+  --include '/.claude/skills/' \
+  --include '/.claude/skills/plain-writing/***' \
+  --include '/.claude/skills/technical-writing/***' \
+  --exclude '/.claude/**' \
   --exclude .claude \
   --exclude /openspec/ \
   --exclude AGENTS.md \
@@ -67,6 +74,8 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude 'docs/reports' \
   --exclude 'docs/design/brand-guidelines.md' \
   --exclude 'docs/design/joshu-style-guide-v1.png' \
+  --exclude 'docs/design/reference' \
+  --exclude 'docs/design/box-ui' \
   --exclude 'docs/vps-sandbox/first-provisioning-notes.md' \
   --exclude 'docs/vps-sandbox/troubleshooting-and-lessons.md' \
   --exclude 'docs/vps-sandbox/hotpatch-running-box.md' \
@@ -75,7 +84,6 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude 'scripts/upgrade-fleet-box-image.sh' \
   --exclude 'scripts/fleet-deep-smoke-remote.sh' \
   --exclude 'scripts/migrate-fleet-hindsight-pg17.sh' \
-  --exclude 'scripts/repair-fleet-cloud-browser-boot.sh' \
   --exclude 'deploy/Dockerfile.fleet-overlay' \
   --exclude 'scripts/vps-build-fleet-overlay.sh' \
   --exclude 'deploy/Dockerfile.oss-overlay' \
@@ -91,12 +99,6 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude 'docs/hermes-customizations.md' \
   --exclude 'scripts/sync-from-oss.sh' \
   --exclude 'scripts/export-public-docs.sh' \
-  --exclude 'scripts/hotpatch-twilio-sms.sh' \
-  --exclude 'scripts/hotpatch-sms-canonical-reply-mutex.sh' \
-  --exclude 'scripts/hotpatch-owner-voice.sh' \
-  --exclude 'scripts/hotpatch-action-guard-sms.sh' \
-  --exclude 'scripts/hotpatch-sms-platform-isolation.sh' \
-  --exclude 'scripts/hotpatch-chromium-proxy.sh' \
   --exclude 'scripts/repair-fleet-ea-cron-timezone.sh' \
   --exclude 'scripts/check-fleet-box-vitals.sh' \
   --exclude 'scripts/owner-engagement-audit.py' \
@@ -115,20 +117,14 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude '.github/workflows/deploy.yml' \
   --exclude '.github/workflows/outcome-checks.yml' \
   --exclude '.github/pull_request_template.md' \
-  --exclude 'scripts/canary-voice-gemini38.sh' \
   --exclude 'scripts/patrick-travel-booking-owner-selection.md' \
-  --exclude 'scripts/sync-fleet-skills-from-image.sh' \
-  --exclude 'scripts/hotfix-box-to-0.1.26.sh' \
-  --exclude 'scripts/sync-hermes-to-vps.sh' \
-  --exclude 'scripts/sync-hindsight-to-vps.sh' \
-  --exclude 'scripts/repair-vps-admin-update.sh' \
-  --exclude 'scripts/repair-instance-env-drift.sh' \
-  --exclude 'scripts/refresh-vps-ghcr-login.sh' \
   --exclude 'scripts/diff-factory-skill-with-learning.sh' \
   --exclude 'scripts/lib/ensure-hermes-learning-git.sh' \
   --exclude '.github/workflows/fleet-sync-check.yml' \
   --exclude '.github/workflows/joshu-sandbox-image.yml' \
   --exclude '.github/workflows/release.yml' \
+  --exclude '.github/workflows/label-released-prs.yml' \
+  --exclude 'scripts/label-released-prs.sh' \
   --exclude '.github/release-notes-prompt.md' \
   --exclude '.github/workflows/pr-process-checks.yml' \
   --exclude '.github/workflows/claude-pr-review.yml' \
@@ -199,6 +195,8 @@ rm -rf \
   "${OUT_DIR}/docs/day0-cold-start.md" \
   "${OUT_DIR}/docs/design/brand-guidelines.md" \
   "${OUT_DIR}/docs/design/joshu-style-guide-v1.png" \
+  "${OUT_DIR}/docs/design/reference" \
+  "${OUT_DIR}/docs/design/box-ui" \
   "${OUT_DIR}/docs/vps-sandbox/first-provisioning-notes.md" \
   "${OUT_DIR}/docs/vps-sandbox/troubleshooting-and-lessons.md" \
   "${OUT_DIR}/docs/vps-sandbox/hotpatch-running-box.md" \
@@ -213,12 +211,6 @@ rm -rf \
   "${OUT_DIR}/openspec" \
   "${OUT_DIR}/scripts/sync-from-oss.sh" \
   "${OUT_DIR}/scripts/export-public-docs.sh" \
-  "${OUT_DIR}/scripts/hotpatch-twilio-sms.sh" \
-  "${OUT_DIR}/scripts/hotpatch-sms-canonical-reply-mutex.sh" \
-  "${OUT_DIR}/scripts/hotpatch-owner-voice.sh" \
-  "${OUT_DIR}/scripts/hotpatch-action-guard-sms.sh" \
-  "${OUT_DIR}/scripts/hotpatch-sms-platform-isolation.sh" \
-  "${OUT_DIR}/scripts/hotpatch-chromium-proxy.sh" \
   "${OUT_DIR}/scripts/repair-fleet-ea-cron-timezone.sh" \
   "${OUT_DIR}/scripts/check-fleet-box-vitals.sh" \
   "${OUT_DIR}/scripts/openspec-change-status.mjs" \
@@ -235,20 +227,14 @@ rm -rf \
   "${OUT_DIR}/.github/workflows/deploy.yml" \
   "${OUT_DIR}/.github/workflows/outcome-checks.yml" \
   "${OUT_DIR}/.github/pull_request_template.md" \
-  "${OUT_DIR}/scripts/canary-voice-gemini38.sh" \
   "${OUT_DIR}/scripts/patrick-travel-booking-owner-selection.md" \
-  "${OUT_DIR}/scripts/sync-fleet-skills-from-image.sh" \
-  "${OUT_DIR}/scripts/hotfix-box-to-0.1.26.sh" \
-  "${OUT_DIR}/scripts/sync-hermes-to-vps.sh" \
-  "${OUT_DIR}/scripts/sync-hindsight-to-vps.sh" \
-  "${OUT_DIR}/scripts/repair-vps-admin-update.sh" \
-  "${OUT_DIR}/scripts/repair-instance-env-drift.sh" \
-  "${OUT_DIR}/scripts/refresh-vps-ghcr-login.sh" \
   "${OUT_DIR}/scripts/diff-factory-skill-with-learning.sh" \
   "${OUT_DIR}/scripts/lib/ensure-hermes-learning-git.sh" \
   "${OUT_DIR}/.github/workflows/fleet-sync-check.yml" \
   "${OUT_DIR}/.github/workflows/joshu-sandbox-image.yml" \
   "${OUT_DIR}/.github/workflows/release.yml" \
+  "${OUT_DIR}/.github/workflows/label-released-prs.yml" \
+  "${OUT_DIR}/scripts/label-released-prs.sh" \
   "${OUT_DIR}/.github/release-notes-prompt.md" \
   "${OUT_DIR}/.github/workflows/pr-process-checks.yml" \
   "${OUT_DIR}/.github/workflows/claude-pr-review.yml" \

@@ -30,6 +30,9 @@ function byUpdatedAt(left: CwmObject, right: CwmObject): number {
 /**
  * Classify materialized objects only. Pending proposal operations are deliberately inspected
  * nowhere; dismissed decisions from rejected proposals stay in a recoverable lane.
+ *
+ * Media cards and storyboard rows are in no group. A handoff tells what was decided and what
+ * is open, and the files of a whiteboard stay on the whiteboard.
  */
 export function classifyCwmHandoff(workspace: CwmWorkspace): CwmHandoffClassification {
   const accepted = Object.values(workspace.objects);

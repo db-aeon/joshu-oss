@@ -1,6 +1,7 @@
 import { wrapPasswordInput } from "./handoff-password-toggle.js";
-import { connectScreencast } from "./screencast-client.js?v=20260922d";
-import { mountCloudLiveFrame } from "./cloud-live-frame.js?v=ui-browser-23";
+import { connectScreencast } from "./screencast-client.js?v=ui-browser-26";
+import { mountCloudLiveFrame } from "./cloud-live-frame.js?v=ui-browser-26";
+import { createSaveOffer } from "./handoff-save-offer.js?v=ui-browser-26";
 
 function readConfig() {
   const el = document.getElementById("handoff-config");
@@ -26,6 +27,13 @@ function renderShell(root, cfg) {
       <div id="status">connecting…</div>
       <div id="vnc-screen" aria-label="Shared browser"></div>
     </div>
+    <section class="handoff-save" id="handoff-save" aria-live="polite" hidden>
+      <p class="handoff-save-text" id="handoff-save-text"></p>
+      <div class="handoff-save-actions" id="handoff-save-actions">
+        <button type="button" class="handoff-btn handoff-btn-primary" id="handoff-save-yes">Save</button>
+        <button type="button" class="handoff-btn" id="handoff-save-no">Not now</button>
+      </div>
+    </section>
     <section class="handoff-overlay" id="handoff-overlay">
       <p class="handoff-overlay-status" id="handoff-overlay-status">Scanning page fields…</p>
       <form class="handoff-fields" id="handoff-fields"></form>
@@ -190,6 +198,17 @@ async function main() {
     return data;
   }
 
+  const saveLoginPath = `api/browser-handoff/${encodeURIComponent(cfg.handoffId)}/save-login`;
+  const saveOffer = createSaveOffer({
+    boxEl: document.getElementById("handoff-save"),
+    textEl: document.getElementById("handoff-save-text"),
+    actionsEl: document.getElementById("handoff-save-actions"),
+    saveBtn: document.getElementById("handoff-save-yes"),
+    notNowBtn: document.getElementById("handoff-save-no"),
+    save: () => postJson(saveLoginPath),
+    decline: () => postJson(`${saveLoginPath}/decline`),
+  });
+
   function overlayHasOwnerEdits() {
     for (const el of fieldsForm.querySelectorAll("[data-field-id]")) {
       if (el.type === "checkbox" || el.type === "radio") {
@@ -311,6 +330,8 @@ async function main() {
       overlayStatus.textContent = missing
         ? `Wrote ${filled} field${filled === 1 ? "" : "s"}. ${missing} could not be found.`
         : `Wrote ${filled} field${filled === 1 ? "" : "s"} on the page.`;
+      // The fill held a username and a sign-in password: ask whether to save the login.
+      saveOffer.show(result.saveOffer);
       quietUntil = Date.now() + 1500;
       lastPageKey = "";
     } catch (err) {

@@ -1,5 +1,6 @@
 import { browserHandoffLockStub } from "../browserHandoff/lock.js";
 import { awaitOwnerApproval, buildBrowserActionSummary } from "./gate.js";
+import { blocksWrite } from "./pending.js";
 import { browserActionId } from "./classify.js";
 import { isActionGuardEnabled, loadActionGuardPolicy } from "./policy.js";
 import { stubBrowserActionResponse } from "./stubs.js";
@@ -38,13 +39,13 @@ export async function gateBrowserWriteRequest(
       },
     };
   }
-  if (result.decision === "denied" || result.decision === "timeout") {
+  if (blocksWrite(result.decision)) {
     return { allowed: false, stub: stubBrowserActionResponse(kind, args) };
   }
   return { allowed: true };
 }
 
-/** Handler for the action guard in the Hermes CDP browser guards patch (scripts/patch-hermes-browser-cdp-guards.mjs). */
+/** Handler for the browser write gate of the browser guards (.hermes/plugins/joshu-runtime-guard/browser_guard.py). */
 export async function handleBrowserGateRoute(
   body: Record<string, unknown>,
   projectRoot: string,

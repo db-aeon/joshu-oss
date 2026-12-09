@@ -137,6 +137,9 @@ export function readProactiveState(projectRoot = process.cwd(), timezone?: strin
               ),
             )
           : {},
+      ...(typeof parsed.taskFileCleanupDate === "string" && parsed.taskFileCleanupDate.trim()
+        ? { taskFileCleanupDate: parsed.taskFileCleanupDate.trim() }
+        : {}),
     };
 
     return rolloverProactiveState(state, today);

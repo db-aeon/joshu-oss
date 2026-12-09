@@ -59,7 +59,7 @@ export function composioToolBlockReason(toolName, policy = defaultMcpToolPolicy(
   const upper = name.toUpperCase();
   if (policy.composioBlockedTools.some((t) => t.toUpperCase() === upper)) {
     if (/^GMAIL_/i.test(name) && /(SEND|REPLY|FORWARD)/i.test(name)) {
-      return "Principal Gmail mail send is disabled for agents. Use mcp_joshu_connectors_nylas_send_message.";
+      return "Principal Gmail mail send is disabled for agents. Use mcp__joshu_connectors__nylas_send_message.";
     }
     return `Composio tool ${name} is blocked by Joshu MCP policy.`;
   }
@@ -68,7 +68,7 @@ export function composioToolBlockReason(toolName, policy = defaultMcpToolPolicy(
       return "Gmail draft updates are disabled for agents, because Composio can send the draft. To change a draft, create a new draft with GMAIL_CREATE_EMAIL_DRAFT.";
     }
     if (/^GMAIL_/i.test(name)) {
-      return "Principal Gmail mail send is disabled for agents. Use mcp_joshu_connectors_nylas_send_message.";
+      return "Principal Gmail mail send is disabled for agents. Use mcp__joshu_connectors__nylas_send_message.";
     }
     if (/DELETE|TRASH/i.test(name)) {
       return "Delete/trash actions are disabled for agents.";

@@ -298,7 +298,7 @@ const registry = (gmail = [], calendar = []) => ({
   assert.equal(old?.type, "required");
   assert.equal(old?.required, true);
   assert.equal(old?.mention, "Do X.");
-  // A setup tip needs no mention, and has none.
+  // A setup tip needs no mention (change setup-tip-mention: a setup tip may have one).
   const tip = parsePrompt({ ...base, type: "tip", why: "w", steps: ["a"], showWhen: "anyGoogleAccountConnected" });
   assert.equal(tip?.type, "tip");
   assert.equal(tip?.required, false);
@@ -324,7 +324,7 @@ const registry = (gmail = [], calendar = []) => ({
     tips.map((p) => p.id),
     ["tip-connect-work-account", "tip-voice-pin", "tip-first-phone-request", "tip-email-a-request"],
   );
-  for (const p of tips) assert.equal(p.mention, undefined);
+  for (const p of tips) assert.ok(p.mention, `${p.id} has a setup tip mention`);
   for (const p of prompts) assert.ok(!p.steps.some((step) => /card to done/i.test(step)), `${p.id} asks for no card move`);
   assert.equal(prompts.find((p) => p.id === "tip-email-a-request")?.completeWhen, "ownerEmailedBox");
   // The save-the-number tip is retired; its advice is now a step of the phone tip.
@@ -659,7 +659,7 @@ await withOwnerFiles(
     // The next day, web chat gets the mention again.
     assert.ok(await takeSetupMention(root, "jchat", nextDay));
   });
-  // Scenario "Setup done": no mention on any channel.
+  // Scenario "Setup done": required setup is done, so the mentions are setup tips only.
   await withOwnerFiles(
     {
       "nylas/profile.json": fullProfile,
@@ -667,10 +667,30 @@ await withOwnerFiles(
       "connectors-registry.json": registry(["sam@work.example"], ["sam@work.example"]),
     },
     async () => {
+      // Change setup-tip-mention, scenario "First reply after setup is done": one setup tip on the first channel.
+      assert.match((await takeSetupMention(root, "sms", morning)) ?? "", /keypad PIN/);
+      // Scenario "One setup tip a day": no other channel gets a mention the same day.
       for (const channel of ["jchat", "sms", "pstn_voice", "slack", "telegram", "email"]) {
-        assert.equal(await takeSetupMention(root, channel, morning), null, channel);
+        assert.equal(await takeSetupMention(root, channel, evening), null, channel);
       }
+      // Scenario "Each setup tip once": the next day names the next setup tip, not the PIN again.
+      const second = await takeSetupMention(root, "jchat", nextDay);
+      assert.match(second ?? "", /call me/);
+      assert.doesNotMatch(second ?? "", /keypad PIN/);
     },
+  );
+  // A setup tip that the owner already did is not mentioned, and a snoozed setup tip is skipped.
+  await withOwnerFiles(
+    {
+      "nylas/profile.json": fullProfile,
+      "telephone/settings.json": { ownerCaller: "+15551234567" },
+      "connectors-registry.json": registry(["sam@work.example"], ["sam@work.example"]),
+      "onboarding/prompt-state.json": {
+        schemaVersion: 1,
+        prompts: { "tip-voice-pin": { dismissedUntil: "2099-01-01T00:00:00Z" } },
+      },
+    },
+    async () => assert.match((await takeSetupMention(root, "telegram", morning)) ?? "", /call me/),
   );
   // A snoozed setup step is skipped: the mention names the next open required setup step.
   await withOwnerFiles(

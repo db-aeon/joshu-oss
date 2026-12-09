@@ -28,8 +28,13 @@ jobs:
           cache: npm
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          # Hermes v0.23 installs its core dependencies only on Python 3.14 (change hermes-v0234-upgrade).
+          python-version: "3.14"
       - run: npm ci
+      # The whiteboard media tests make thumbnails with ffmpeg, as a box does. Without ffmpeg
+      # the tests skip, so install it when the runner image does not have it.
+      - name: Install ffmpeg
+        run: command -v ffprobe || (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg)
       - name: Check out Hermes at the pinned ref
         run: |
           ref="$(node scripts/sync-vps-hermes-pin.mjs --print)"
@@ -37,12 +42,14 @@ jobs:
           git init -q "$dir"
           git -C "$dir" fetch -q --depth 1 https://github.com/NousResearch/hermes-agent.git "$ref"
           git -C "$dir" checkout -q FETCH_HEAD
-          # The venv is in the checkout, as on a box (test-kanban-bridge-onboarding.mjs looks there).
-          python -m venv "$dir/venv"
-          PIP_DISABLE_PIP_VERSION_CHECK=1 "$dir/venv/bin/pip" install -q -e "$dir"
+          # The environment is in the checkout, as on a box (test-kanban-bridge-onboarding.mjs
+          # looks there). Hermes installs from its uv.lock: pip cannot resolve it, because
+          # upstream lifts the PyNaCl cap of discord.py only in [tool.uv] override-dependencies.
+          python -m pip install -q uv
+          (cd "$dir" && UV_PYTHON="$(command -v python)" uv sync -q --frozen --no-dev)
           {
             echo "HERMES_DIR=$dir"
             echo "HERMES_AGENT_ROOT=$dir"
-            echo "HERMES_PYTHON=$dir/venv/bin/python"
+            echo "HERMES_PYTHON=$dir/.venv/bin/python"
           } >> "$GITHUB_ENV"
       - run: npm test

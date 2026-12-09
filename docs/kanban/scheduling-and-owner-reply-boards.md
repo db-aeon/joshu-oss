@@ -7,7 +7,7 @@
 The ingress task body already says what the ingress worker may do after filing:
 
 - `scheduling_eligible: true` (`allowed_actions: file,schedule`): the email is about scheduling and the companion is authorized on it. The worker may find or create a meeting task.
-- `owner_reply_eligible: true` (`allowed_actions: file,reply`): the owner wrote to the companion and asked it directly. The worker may find or create an owner-reply task.
+- `owner_reply_eligible: true` (`allowed_actions: file,reply`): the owner wrote to the companion and asked it directly. The worker may find or create an owner-reply task. Only a box with switch `JOSHU_OWNER_PROJECTS` off writes it. With the switch on, an email of the owner to the companion alone is a companion turn on platform `joshu_email` (see [Owner projects](../technical-reference/owner-projects.md)), and `POST /api/ea/owner-reply/tasks` answers 410 `owner_reply_retired`. The owner-reply tasks that were open before keep their handoff route.
 
 The ingress worker cannot create these tasks itself, because Hermes pins it to its own board. It calls `scheduling_create_meeting_task` or `owner_reply_create_task`, which check eligibility again and call the bridge.
 

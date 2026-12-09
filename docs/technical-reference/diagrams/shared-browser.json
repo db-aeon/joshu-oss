@@ -1,0 +1,744 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How the owner sees the shared browser and the worker browsers in the live view",
+    "output": ".archify/technical-reference/shared-browser.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/db-aeon/joshu.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "7124a4b24e9e3d0bc465e698a5697070970ce105"
+    }
+  },
+  "components": [
+    {
+      "id": "handoffPage",
+      "type": "frontend",
+      "label": "Browser handoff page",
+      "sublabel": "phone of the owner",
+      "pos": [
+        370,
+        50
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/handoff.js",
+          "line": 412,
+          "end_line": 424,
+          "label": "mounts the live view"
+        },
+        {
+          "path": "public/handoff.js",
+          "line": 324,
+          "end_line": 326,
+          "label": "heartbeat"
+        }
+      ]
+    },
+    {
+      "id": "jweb",
+      "type": "frontend",
+      "label": "jWeb",
+      "sublabel": "desktop pane of the owner",
+      "tag": "Paste, Copy, browser list",
+      "pos": [
+        370,
+        150
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/app.js",
+          "line": 240,
+          "end_line": 270,
+          "label": "browser list and its live view"
+        },
+        {
+          "path": "public/jweb-browser-list.js",
+          "line": 22,
+          "end_line": 100,
+          "label": "rows of the worker browsers"
+        },
+        {
+          "path": "public/jweb-clipboard.js",
+          "line": 26,
+          "end_line": 66,
+          "label": "Paste and Copy"
+        }
+      ]
+    },
+    {
+      "id": "screencastClient",
+      "type": "frontend",
+      "label": "Screencast client",
+      "sublabel": "draws frames, sends input",
+      "pos": [
+        40,
+        330
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/screencast-client.js",
+          "line": 12,
+          "end_line": 15,
+          "label": "connectScreencast"
+        },
+        {
+          "path": "public/screencast-client.js",
+          "line": 61,
+          "end_line": 65,
+          "label": "sends pointer events"
+        },
+        {
+          "path": "public/screencast-client.js",
+          "line": 157,
+          "end_line": 159,
+          "label": "opens the WebSocket"
+        }
+      ]
+    },
+    {
+      "id": "iframeClient",
+      "type": "frontend",
+      "label": "Iframe client",
+      "sublabel": "iframe of the live view URL",
+      "pos": [
+        700,
+        330
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "public/cloud-live-frame.js",
+          "line": 17,
+          "end_line": 29,
+          "label": "mounts the iframe"
+        },
+        {
+          "path": "public/cloud-live-frame.js",
+          "line": 64,
+          "end_line": 108,
+          "label": "polls, loads a new session"
+        },
+        {
+          "path": "public/cloud-live-frame.js",
+          "line": 92,
+          "end_line": 96,
+          "label": "the worker browser stopped"
+        }
+      ]
+    },
+    {
+      "id": "screencastHub",
+      "type": "backend",
+      "label": "Screencast hub",
+      "sublabel": "CDP screencast of one page",
+      "pos": [
+        40,
+        500
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/browserScreencast.ts",
+          "line": 169,
+          "end_line": 172,
+          "label": "screencast frames"
+        },
+        {
+          "path": "src/browserScreencast.ts",
+          "line": 211,
+          "end_line": 237,
+          "label": "CDP input events"
+        },
+        {
+          "path": "src/browserScreencast.ts",
+          "line": 275,
+          "end_line": 277,
+          "label": "Page.startScreencast"
+        }
+      ]
+    },
+    {
+      "id": "controlRoutes",
+      "type": "backend",
+      "label": "Control routes",
+      "sublabel": "paste, copy, and restart routes",
+      "pos": [
+        370,
+        500
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/server.ts",
+          "line": 1300,
+          "end_line": 1312,
+          "label": "insert-text route"
+        },
+        {
+          "path": "src/server.ts",
+          "line": 1344,
+          "end_line": 1351,
+          "label": "copy-selection route"
+        },
+        {
+          "path": "src/server.ts",
+          "line": 1043,
+          "end_line": 1060,
+          "label": "restart route: cloud branch, then local"
+        }
+      ]
+    },
+    {
+      "id": "sessionRoutes",
+      "type": "backend",
+      "label": "Browser routes",
+      "sublabel": "live-frame, ensure, address",
+      "pos": [
+        700,
+        500
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/server.ts",
+          "line": 1133,
+          "end_line": 1177,
+          "label": "live-frame route, one browser"
+        },
+        {
+          "path": "src/server.ts",
+          "line": 1097,
+          "end_line": 1113,
+          "label": "ensure route"
+        },
+        {
+          "path": "src/workerBrowserRoutes.ts",
+          "line": 115,
+          "end_line": 173,
+          "label": "address, close, run-ended, workers"
+        }
+      ]
+    },
+    {
+      "id": "lifecycle",
+      "type": "backend",
+      "label": "Browser lifecycle",
+      "sublabel": "shared browser, worker browsers",
+      "tag": "idle stop, restart notice",
+      "pos": [
+        700,
+        650
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/cloudBrowser.ts",
+          "line": 539,
+          "end_line": 554,
+          "label": "shared browser: idle stop, renew"
+        },
+        {
+          "path": "src/workerBrowsers.ts",
+          "line": 274,
+          "end_line": 294,
+          "label": "one browser for each name"
+        },
+        {
+          "path": "src/workerBrowsers.ts",
+          "line": 448,
+          "end_line": 478,
+          "label": "worker browsers: idle stop, end of work"
+        }
+      ]
+    },
+    {
+      "id": "handoffStore",
+      "type": "database",
+      "label": "Browser handoff store",
+      "sublabel": "browser handoff records",
+      "pos": [
+        370,
+        650
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/browserHandoff/store.ts",
+          "line": 108,
+          "end_line": 113,
+          "label": "hold of a pending handoff"
+        },
+        {
+          "path": "src/browserHandoff/store.ts",
+          "line": 180,
+          "end_line": 186,
+          "label": "pending handoff of one browser"
+        },
+        {
+          "path": "src/browserHandoff/store.ts",
+          "line": 389,
+          "end_line": 404,
+          "label": "stamps the stop on records"
+        }
+      ]
+    },
+    {
+      "id": "activePage",
+      "type": "backend",
+      "label": "Active page module",
+      "sublabel": "follows sign-in popups",
+      "pos": [
+        370,
+        790
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/cloudBrowserActivePage.ts",
+          "line": 136,
+          "end_line": 141,
+          "label": "a page opens or closes"
+        },
+        {
+          "path": "src/cloudBrowserActivePage.ts",
+          "line": 173,
+          "end_line": 174,
+          "label": "Target.activateTarget"
+        }
+      ]
+    },
+    {
+      "id": "localChromium",
+      "type": "backend",
+      "label": "Local Chromium",
+      "sublabel": "in the stack container",
+      "pos": [
+        40,
+        950
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "browser/chromium/supervisor.mjs",
+          "line": 181,
+          "end_line": 198,
+          "label": "starts Chromium"
+        }
+      ]
+    },
+    {
+      "id": "cloudSession",
+      "type": "cloud",
+      "label": "Browser Use Cloud",
+      "sublabel": "shared browser, worker browsers",
+      "pos": [
+        700,
+        950
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": "src/cloudBrowser.ts",
+          "line": 277,
+          "end_line": 285,
+          "label": "ensure, stop: control plane"
+        },
+        {
+          "path": "src/cloudBrowser.ts",
+          "line": 231,
+          "end_line": 240,
+          "label": "live view URL, ui query"
+        },
+        {
+          "path": "src/workerBrowsers.ts",
+          "line": 193,
+          "end_line": 233,
+          "label": "start of a worker browser"
+        }
+      ]
+    },
+    {
+      "id": "hermesTools",
+      "type": "backend",
+      "label": "Hermes browser tools",
+      "sublabel": "companion and workers call them",
+      "pos": [
+        970,
+        790
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-runtime-guard/browser_guard.py",
+          "line": 39,
+          "end_line": 39,
+          "label": "the three browser tools"
+        }
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "joshu-runtime-guard",
+      "sublabel": "hooks and browser provider",
+      "pos": [
+        970,
+        650
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "sources": [
+        {
+          "path": ".hermes/plugins/joshu-runtime-guard/browser_guard.py",
+          "line": 312,
+          "end_line": 326,
+          "label": "pre_tool_call: session name"
+        },
+        {
+          "path": ".hermes/plugins/joshu-runtime-guard/browser_guard.py",
+          "line": 240,
+          "end_line": 262,
+          "label": "reads the address of a browser"
+        },
+        {
+          "path": ".hermes/plugins/joshu-runtime-guard/browser_guard.py",
+          "line": 276,
+          "end_line": 290,
+          "label": "end of a run"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Owner",
+      "wraps": [
+        "handoffPage",
+        "jweb"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Live view clients",
+      "wraps": [
+        "screencastClient",
+        "iframeClient"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Joshu server",
+      "wraps": [
+        "screencastHub",
+        "controlRoutes",
+        "sessionRoutes",
+        "lifecycle",
+        "handoffStore",
+        "activePage"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Two backends",
+      "wraps": [
+        "localChromium",
+        "cloudSession"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Hermes",
+      "wraps": [
+        "hermesTools",
+        "guard"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "handoff-screencast",
+      "from": "handoffPage",
+      "to": "screencastClient",
+      "label": "mounts",
+      "fromSide": "left",
+      "toSide": "top"
+    },
+    {
+      "id": "jweb-screencast",
+      "from": "jweb",
+      "to": "screencastClient",
+      "label": "mounts",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "jweb-iframe",
+      "from": "jweb",
+      "to": "iframeClient",
+      "label": "mounts, with chrome=1",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "handoff-iframe",
+      "from": "handoffPage",
+      "to": "iframeClient",
+      "label": "mounts, page only",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "jweb-control",
+      "from": "jweb",
+      "to": "controlRoutes",
+      "label": "Paste, Copy, Restart browser",
+      "labelAt": [
+        380,
+        455
+      ]
+    },
+    {
+      "id": "hub-frames",
+      "from": "screencastHub",
+      "to": "screencastClient",
+      "label": "frames over a WebSocket",
+      "variant": "emphasis"
+    },
+    {
+      "id": "client-input",
+      "from": "screencastClient",
+      "to": "screencastHub",
+      "label": "clicks, wheel, keys"
+    },
+    {
+      "id": "hub-chromium",
+      "from": "screencastHub",
+      "to": "localChromium",
+      "label": "CDP screencast and input"
+    },
+    {
+      "id": "iframe-poll",
+      "from": "iframeClient",
+      "to": "sessionRoutes",
+      "label": "polls GET /api/browser/live-frame"
+    },
+    {
+      "id": "routes-lifecycle",
+      "from": "sessionRoutes",
+      "to": "lifecycle",
+      "label": "touches, wakes the browser"
+    },
+    {
+      "id": "lifecycle-session",
+      "from": "lifecycle",
+      "to": "cloudSession",
+      "label": "ensure, stop, keep (control plane)"
+    },
+    {
+      "id": "session-iframe",
+      "from": "cloudSession",
+      "to": "iframeClient",
+      "label": "live view of one browser",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          1190,
+          982
+        ],
+        [
+          1190,
+          362
+        ]
+      ],
+      "labelAt": [
+        1030,
+        352
+      ]
+    },
+    {
+      "id": "control-lifecycle",
+      "from": "controlRoutes",
+      "to": "lifecycle",
+      "label": "Restart browser",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "control-chromium",
+      "from": "controlRoutes",
+      "to": "localChromium",
+      "label": "Paste, Copy, restart",
+      "fromSide": "left",
+      "toSide": "right",
+      "via": [
+        [
+          275,
+          532
+        ],
+        [
+          275,
+          982
+        ]
+      ]
+    },
+    {
+      "id": "control-session",
+      "from": "controlRoutes",
+      "to": "cloudSession",
+      "label": "Paste, Copy (shared browser)",
+      "fromSide": "left",
+      "toSide": "bottom",
+      "via": [
+        [
+          345,
+          532
+        ],
+        [
+          345,
+          1054
+        ],
+        [
+          790,
+          1054
+        ]
+      ],
+      "labelAt": [
+        560,
+        1044
+      ]
+    },
+    {
+      "id": "lifecycle-store",
+      "from": "lifecycle",
+      "to": "handoffStore",
+      "label": "holds the browser?"
+    },
+    {
+      "id": "active-session",
+      "from": "activePage",
+      "to": "cloudSession",
+      "label": "Target.activateTarget",
+      "fromSide": "bottom",
+      "toSide": "left",
+      "via": [
+        [
+          460,
+          982
+        ]
+      ]
+    },
+    {
+      "id": "tools-guard",
+      "from": "hermesTools",
+      "to": "guard",
+      "label": "each call"
+    },
+    {
+      "id": "guard-ensure",
+      "from": "guard",
+      "to": "sessionRoutes",
+      "label": "ensure, address, close",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "right",
+      "via": [
+        [
+          1060,
+          532
+        ]
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Routes of the Joshu server",
+      "items": [
+        "GET /api/browser/live-frame returns the live view URL of one browser",
+        "POST /api/browser/ensure wakes the browser of the caller for a Hermes browser tool",
+        "GET /api/browser/address gives the browser provider the CDP relay of a browser",
+        "GET /api/browser/workers lists the worker browsers for the browser list of jWeb"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Two backends, two live view clients",
+      "items": [
+        "Local Chromium: the screencast of one page goes over a WebSocket",
+        "Browser Use Cloud: the iframe loads the live view from Browser Use",
+        "jWeb asks for the browser chrome, the browser handoff page gets the page only"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Worker browsers on Browser Use Cloud",
+      "items": [
+        "A conversation with the owner uses the shared browser",
+        "Each worker and each run of a Hermes cron job gets its own browser, with the logins of the owner",
+        "The hook replaces the session name, and the provider gives Hermes the address",
+        "A box runs four worker browsers at most"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Lifetime of a browser on Browser Use Cloud",
+      "items": [
+        "A tick every 30 seconds renews the shared browser and runs the idle stop",
+        "A worker browser stops at the end of its work, or after 5 minutes without a call",
+        "A pending browser handoff holds its browser",
+        "After a stop, the next ensure returns the restart notice of that browser once"
+      ]
+    }
+  ]
+}

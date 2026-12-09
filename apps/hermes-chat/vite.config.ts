@@ -1,3 +1,4 @@
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -21,5 +22,16 @@ export default defineConfig({
       "@joshu/app-agent": path.resolve(appRoot, "../../packages/app-agent/src"),
     },
   },
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  // Local development against a local box (change jchat-full-chat, D13): HTTP and the jChat relay socket.
+  server: {
+    port: 3003,
+    proxy: {
+      "/joshu": {
+        target: process.env.JCHAT_DEV_BOX || "http://127.0.0.1:18081",
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
 });

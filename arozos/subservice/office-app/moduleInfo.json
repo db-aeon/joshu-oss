@@ -1,0 +1,15 @@
+{
+  "Name": "Office",
+  "Desc": "Open and edit Word, Excel, PowerPoint, CSV, and Markdown files (ONLYOFFICE Docs Community)",
+  "Group": "Joshu Apps",
+  "IconPath": "img/joshu/office.png",
+  "Version": "0.1.0",
+  "StartDir": "office-app/index.html",
+  "SupportFW": true,
+  "LaunchFWDir": "office-app/index.html",
+  "SupportEmb": false,
+  "LaunchEmb": "",
+  "InitFWSize": [1200, 860],
+  "InitEmbSize": [1100, 800],
+  "SupportedExt": [".docx", ".xlsx", ".pptx", ".csv", ".md"]
+}

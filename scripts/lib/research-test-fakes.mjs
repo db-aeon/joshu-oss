@@ -118,7 +118,7 @@ export function fakeModel(opts = {}) {
   const requests = [];
   const fetchImpl = async (_url, init) => {
     const body = JSON.parse(init.body);
-    const title = init.headers["X-Title"] ?? "";
+    const title = init.headers["X-Joshu-Call"] ?? "";
     const system = body.messages[0].content;
     const user = body.messages[1].content;
     requests.push({ title, body });

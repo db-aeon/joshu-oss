@@ -5,8 +5,12 @@ Each provider posts the prompt, the options, and an optional provider endpoint t
 with capability `image.generate` or `video.generate`, waits for the result, saves the file on the
 Desktop of the owner, and returns its path. The box holds no fal.ai key for this.
 
-The gateway sync of the Joshu API turns this plugin and the provider `joshu` on and off with the
-toolset of the content router (`mcp-joshu-router`). This module writes nothing to stdout.
+The plugin also has the tool `media_make` (`tools.py`), which posts to the same route for a
+picture, a video, or an audio file, with or without a whiteboard.
+
+The gateway sync of the Joshu API turns this plugin, the provider `joshu`, and the toolset
+`joshu-media` on and off with the toolset of the content router (`mcp-joshu-router`). This module
+writes nothing to stdout.
 """
 
 from __future__ import annotations
@@ -216,6 +220,9 @@ class JoshuVideoGenProvider(VideoGenProvider):
 
 
 def register(ctx) -> None:
-    """Plugin entry point: register the image provider and the video provider `joshu`."""
+    """Plugin entry point: the image provider and the video provider `joshu`, and tool `media_make`."""
+    from .tools import register_tools
+
     ctx.register_image_gen_provider(JoshuImageGenProvider())
     ctx.register_video_gen_provider(JoshuVideoGenProvider())
+    register_tools(ctx)

@@ -26,6 +26,8 @@ const EXCLUDED = {
   "test:excalidraw-cwm-backend":
     "broken: decision proposals apply at once instead of REQUIRE_CONFIRMATION (issue #93)",
   "test:filesystem-brain": "needs a box: an ArozOS user and JOSHU_FILES_ROOT",
+  "test:owner-projects-acceptance":
+    "needs a box with JOSHU_OWNER_PROJECTS=1 and a model (change owner-projects, tasks 10.1 and 10.2); run it in the box container",
 };
 
 const BUILD_PREFIX = "npm run build && ";

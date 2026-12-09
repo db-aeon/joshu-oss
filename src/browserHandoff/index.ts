@@ -2,6 +2,7 @@ export {
   registerBrowserHandoffRoutes,
   browserHandoffLockStub,
   browserHandoffViewerAllowed,
+  browserOfHandoffViewer,
   getPendingHandoffPinUrl,
 } from "./routes.js";
 export {

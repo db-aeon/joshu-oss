@@ -111,16 +111,29 @@ def redact(value):
     return value
 
 
+HERMES_YAML_TO_JSON = """
+import json, sys
+with open(sys.argv[1]) as handle:
+    try:
+        import yaml
+        data = yaml.safe_load(handle)
+    except ImportError:
+        from ruamel.yaml import YAML
+        data = YAML(typ="safe", pure=True).load(handle)
+json.dump(data or {}, sys.stdout, default=str)
+"""
+
+
 def load_yaml(path):
-    # The python3 of the stack has no PyYAML (issue #124). The Hermes venv has it, so the
-    # probe asks that Python to turn the file into JSON.
+    # The python3 of the stack has no PyYAML (issue #124), so the probe asks the Python of the
+    # Hermes venv to turn the file into JSON. Hermes v0.23.5 and later has ruamel.yaml in its
+    # venv and no PyYAML (issue #377), so that script reads the file with either library.
     try:
         import yaml
     except ImportError:
         import subprocess
         python = os.environ.get("JOSHU_HERMES_PYTHON") or "/opt/hermes-agent/venv/bin/python"
-        script = "import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])) or {}, sys.stdout, default=str)"
-        done = subprocess.run([python, "-c", script, path], capture_output=True, text=True, timeout=30, check=True)
+        done = subprocess.run([python, "-c", HERMES_YAML_TO_JSON, path], capture_output=True, text=True, timeout=30, check=True)
         return json.loads(done.stdout)
     with open(path) as handle:
         return yaml.safe_load(handle) or {}

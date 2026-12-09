@@ -19,7 +19,7 @@ When multiple Gmail accounts are connected, use `account_email` / `account_key` 
 ## 1. gbrain (first)
 
 ```text
-mcp_gbrain_query
+mcp__gbrain__query
   query: <user question + keywords>
   source_id: "__all__"
   limit: 10–20
@@ -39,8 +39,8 @@ Example: “email from Alice about budget” → gbrain query → `connectors/ma
 Joshu already polls Gmail + Nylas every **10 minutes** (`src/connectors/scheduler.ts`). Do not sync on every recall.
 
 ```text
-mcp_joshu_connectors_connectors_status   # accounts, mirror counts, connectedAccountId
-mcp_joshu_connectors_connectors_sync_now
+mcp__joshu_connectors__connectors_status   # accounts, mirror counts, connectedAccountId
+mcp__joshu_connectors__connectors_sync_now
   provider: "gmail" | "nylas" | "all"
   limit: 40–100       # optional
 ```
@@ -56,12 +56,12 @@ Then **repeat step 1**. Optional: `GET /joshu/api/connectors/mail/gmail/mirror` 
 ## 4. Live Gmail search (when steps 1 to 3 miss)
 
 ```text
-mcp_joshu_connectors_gmail_search_live
+mcp__joshu_connectors__gmail_search_live
   q: "to:owner+alias@example.com newer_than:1d"   # Gmail search query
   connectedAccountId: "ca_..."                     # optional; omit = every owner Gmail account
 ```
 
-It searches Gmail itself, in each owner Gmail account, with spam and trash. Each hit has `messageId`, `threadId`, `connectedAccountId`, `accountEmail`, `from`, `subject`, `date`, `snippet`, and `labels`. Read the full body of a hit with `mcp_joshu_connectors_gmail_get_message` (`messageId` and `connectedAccountId` of the hit). Do not run more syncs for an email that the mail sync skips.
+It searches Gmail itself, in each owner Gmail account, with spam and trash. Each hit has `messageId`, `threadId`, `connectedAccountId`, `accountEmail`, `from`, `subject`, `date`, `snippet`, and `labels`. Read the full body of a hit with `mcp__joshu_connectors__gmail_get_message` (`messageId` and `connectedAccountId` of the hit). Do not run more syncs for an email that the mail sync skips.
 
 Do not search the owner's Gmail with the Composio Tool Router (`COMPOSIO_MULTI_EXECUTE_TOOL` with `GMAIL_FETCH_EMAILS`), because the Tool Router can't choose the owner Gmail account.
 
@@ -72,13 +72,13 @@ These are for **actions** or refreshing one message — not the first hop for �
 | Mailbox | Get detail | Send / reply |
 |---------|------------|--------------|
 | Principal Gmail | `gmail_get_message` (`GET .../gmail/messages/:id?connectedAccountId=`) | **Agent blocked** — owner jMail only (`X-Joshu-Mail-Client: jmail`) |
-| Agent (Nylas) | `GET .../nylas/messages/:id` or `nylas_get_message` | **`mcp_joshu_connectors_nylas_send_message`** only (Hermes) — not raw REST |
+| Agent (Nylas) | `GET .../nylas/messages/:id` or `nylas_get_message` | **`mcp__joshu_connectors__nylas_send_message`** only (Hermes) — not raw REST |
 
 ## Agent send (outbound)
 
 | Step | Tool / route |
 |------|----------------|
-| Send from agent mailbox | **`mcp_joshu_connectors_nylas_send_message`** |
+| Send from agent mailbox | **`mcp__joshu_connectors__nylas_send_message`** |
 | Profile (TZ, owner work email) | `nylas_get_profile` |
 
 When action guard is enabled, owner approves by **SMS** (Y/N) before delivery. The REST route `POST /joshu/api/nylas/messages/send` runs the **same gate** — do not call it from `execute_code`, `curl`, or terminal.
@@ -95,7 +95,7 @@ When action guard is enabled, owner approves by **SMS** (Y/N) before delivery. T
 | Agent message by id | `nylas_get_message` | `GET /joshu/api/nylas/messages/:id` |
 | Agent profile (TZ, emails) | `nylas_get_profile` | `GET /joshu/api/nylas/profile` |
 | Agent calendar (read only) | `nylas_list_events`, `nylas_get_event` | `GET …/nylas/events` — **writes blocked** |
-| Owner calendar create / move | `mcp_joshu_connectors_google_calendar_create_event` / `…_update_event` | Joshu connectors MCP (picks the calendar account) — see **`ea-scheduling`** |
+| Owner calendar create / move | `mcp__joshu_connectors__google_calendar_create_event` / `…_update_event` | Joshu connectors MCP (picks the calendar account) — see **`ea-scheduling`** |
 | Principal Gmail live search | `gmail_search_live` | `GET /joshu/api/connectors/mail/gmail/live-search?q=` (owner desktop session or localhost only) |
 | Principal Gmail message | `gmail_get_message` | `GET /joshu/api/connectors/mail/gmail/messages/:id?connectedAccountId=` |
 | Principal Gmail attachment | `gmail_fetch_attachment` | `POST /joshu/api/connectors/mail/gmail/attachments/fetch` — saves to `Projects/<slug>/attachments/` |

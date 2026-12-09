@@ -16,6 +16,7 @@ import { defaultDiagnosticsDeps, runDiagnostics } from "./diagnostics.js";
 import { evaluateSnapshotCredStatus, type SnapshotCredStatus } from "./snapshotCreds.js";
 import { releaseEnvRemovals, releaseEnvUpdates } from "./releaseEnv.js";
 import { finishReleaseUpdate } from "./releaseFinish.js";
+import { waitUntilReady } from "./healthWait.js";
 import { getRuntimeDrift } from "./runtimeDrift.js";
 import { runHeartbeatLoop } from "./heartbeat.js";
 import { assertCommandSupported, IN_PLACE_RESTART_COMMANDS, singleContainerMode } from "./singleContainer.js";
@@ -54,7 +55,10 @@ const UPDATE_STACK_SERVICES = env("JOSHU_UPDATE_SERVICES", "joshu-stack,instance
   .filter(Boolean);
 /** Services safe to force-recreate during an in-flight update (never include instance-agent). */
 const UPDATE_RECREATE_SERVICES = UPDATE_STACK_SERVICES.filter((s) => s !== "instance-agent");
-const HEALTH_WAIT_MS = Number(env("INSTANCE_AGENT_HEALTH_WAIT_MS", "600000"));
+// 25 minutes, as the sandbox update of scripts/lib/agent37-box.mjs: the first start on a new Hermes
+// pin saves the Hermes upgrade backup and migrates the Hermes and Hindsight databases (change
+// hermes-v0234-upgrade).
+const HEALTH_WAIT_MS = Number(env("INSTANCE_AGENT_HEALTH_WAIT_MS", "1500000"));
 const HEALTH_POLL_MS = Number(env("INSTANCE_AGENT_HEALTH_POLL_MS", "5000"));
 /** After recreate, Hermes MCP boot can exceed 5 min — allow core OK before Hermes within this window. */
 const HERMES_GRACE_MS = Number(env("INSTANCE_AGENT_HERMES_GRACE_MS", "180000"));
@@ -107,6 +111,7 @@ function verifySignature(
 }
 
 const UNREACHABLE_HEALTH = {
+  reachable: false,
   healthy: false,
   readyForUpdate: false,
   releaseVersion: env("JOSHU_RELEASE_VERSION", "0.0.0-dev"),
@@ -114,6 +119,8 @@ const UNREACHABLE_HEALTH = {
 };
 
 async function fetchJoshuHealth(): Promise<{
+  /** False when the health route gave no reply that the agent could read. */
+  reachable: boolean;
   healthy: boolean;
   readyForUpdate: boolean;
   releaseVersion: string;
@@ -131,6 +138,8 @@ async function fetchJoshuHealth(): Promise<{
       uptimeSec?: number;
     };
     return {
+      // A body with no release is not a health reply (for example an error page of a proxy).
+      reachable: typeof body.releaseVersion === "string",
       uptimeSec: typeof body.uptimeSec === "number" ? body.uptimeSec : undefined,
       healthy: Boolean(body.healthy) && res.ok,
       readyForUpdate: body.readyForUpdate !== false,
@@ -577,45 +586,21 @@ async function setUpdateInProgress(inProgress: boolean): Promise<void> {
 }
 
 async function waitForHealthyAfterUpdate(expectedVersion: string, graceStartedAt: number): Promise<void> {
-  const deadline = Date.now() + HEALTH_WAIT_MS;
-  while (Date.now() < deadline) {
-    const health = await fetchJoshuHealth();
-    const dist = health.components.dist as { ok?: boolean; status?: string; version?: string } | undefined;
-    const distOk = dist?.ok !== false || dist?.version === expectedVersion;
-    const releaseMatches =
-      health.releaseVersion === expectedVersion || dist?.version === expectedVersion;
-    const hermes = health.components.hermes as { ok?: boolean } | undefined;
-    const hermesOk = hermes?.ok !== false;
-    const withinHermesGrace = Date.now() < graceStartedAt + HERMES_GRACE_MS;
-    const camofoxOk = (health.components.camofox as { ok?: boolean } | undefined)?.ok !== false;
-    const connectorsOk =
-      (health.components.connectorsMcp as { ok?: boolean } | undefined)?.ok !== false;
+  await waitUntilReady(expectedVersion, graceStartedAt, {
+    fetchHealth: fetchJoshuHealth,
+    waitMs: HEALTH_WAIT_MS,
+    pollMs: HEALTH_POLL_MS,
+    hermesGraceMs: HERMES_GRACE_MS,
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    log: (message) => console.info(`[instance-agent] ${message}`),
+  });
+}
 
-    if (releaseMatches && distOk && camofoxOk && connectorsOk && (hermesOk || withinHermesGrace)) {
-      if (!hermesOk) {
-        console.info("[instance-agent] post-update core OK; Hermes still warming (grace period)");
-      } else {
-        console.info("[instance-agent] post-update health OK");
-      }
-      return;
-    }
-
-    if (!releaseMatches) {
-      console.info(
-        `[instance-agent] waiting for releaseVersion (got ${health.releaseVersion}, expected ${expectedVersion})...`,
-      );
-    } else if (!distOk) {
-      console.info(
-        `[instance-agent] waiting for dist provenance (status=${dist?.status ?? "unknown"}, version=${dist?.version ?? "?"})...`,
-      );
-    } else if (!hermesOk && !withinHermesGrace) {
-      console.info("[instance-agent] waiting for Hermes after grace period...");
-    } else {
-      console.info("[instance-agent] waiting for healthy stack...");
-    }
-    await new Promise((r) => setTimeout(r, HEALTH_POLL_MS));
-  }
-  throw new Error(`stack not healthy within ${HEALTH_WAIT_MS / 1000}s after update`);
+/** The release in instance.env, which the stack reports after a restart with no release change. */
+async function currentReleaseVersion(): Promise<string> {
+  const fileEnv = await readEnvFileKeys();
+  return fileEnv.JOSHU_RELEASE_VERSION?.trim() || env("JOSHU_RELEASE_VERSION", "0.0.0-dev");
 }
 
 async function applyCompanionIdentitySync(payload: Record<string, unknown>): Promise<void> {
@@ -984,6 +969,10 @@ async function executeCommand(cmd: Command): Promise<Record<string, unknown> | v
       } else {
         await runCompose(["restart"]);
       }
+      // The stack is down for some minutes after its restart. Acknowledge only when it answers again.
+      if (services.length === 0 || services.includes("joshu-stack")) {
+        await waitForHealthyAfterUpdate(await currentReleaseVersion(), Date.now());
+      }
       break;
     }
     case "sync_companion_identity":
@@ -1013,12 +1002,18 @@ async function executeCommand(cmd: Command): Promise<Record<string, unknown> | v
       }
       await carryOverStackState(["joshu-stack"]);
       await runCompose(["up", "-d", "--force-recreate", "joshu-stack"]);
-      const fileEnv = await readEnvFileKeys();
-      const version = fileEnv.JOSHU_RELEASE_VERSION?.trim() || env("JOSHU_RELEASE_VERSION", "0.0.0-dev");
-      await waitForHealthyAfterUpdate(version, Date.now());
+      // The voice service must get the new secrets also when the stack does not come back in
+      // time, so recreate it before the wait decides the result of the command.
+      let stackError: unknown;
+      try {
+        await waitForHealthyAfterUpdate(await currentReleaseVersion(), Date.now());
+      } catch (err) {
+        stackError = err;
+      }
       if (await voiceRealtimeS2sEnabled()) {
         await recreateVoiceRealtime();
       }
+      if (stackError) throw stackError;
       break;
     }
     case "deprovision":
@@ -1115,9 +1110,7 @@ async function resumePendingRestart(): Promise<void> {
   const outcome = await finishPendingRestart(
     restartDeps,
     async () => {
-      const fileEnv = await readEnvFileKeys();
-      const version = fileEnv.JOSHU_RELEASE_VERSION?.trim() || env("JOSHU_RELEASE_VERSION", "0.0.0-dev");
-      await waitForHealthyAfterUpdate(version, Date.now());
+      await waitForHealthyAfterUpdate(await currentReleaseVersion(), Date.now());
     },
     { waitMs: HEALTH_WAIT_MS },
   );

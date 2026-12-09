@@ -7,6 +7,9 @@
  *   `sourcePath`) needs an authorized thread.
  * - After the send, the outsider send record remembers each send to an outsider, and each
  *   owner-OK question on a thread that is not authorized.
+ * - An owner-OK question (`ownerOkQuestion`) is checked at send time: the ingress card that
+ *   asked for it can be out of date, so the thread may be authorized by now, or another
+ *   worker may have asked already.
  */
 import {
   readMailMirrorFrontmatter,
@@ -17,10 +20,20 @@ import {
   appendOutsiderSend,
   appendOwnerOkQuestion,
   ensureOutsiderSendRecordStarted,
+  ownerOkQuestionSent,
+  readOutsiderSendRecord,
 } from "../ea/outsiderSendRecord.js";
 
+/** Refusal of an owner-OK question that is no longer needed (spec mail-agent-authorization). */
+export const OWNER_OK_NOT_NEEDED = "owner_ok_not_needed";
+
 export type CompanionSendAuthorization =
-  | { allowed: false; reason: string }
+  | {
+      allowed: false;
+      reason: string;
+      /** Set when an owner-OK question was refused because it is no longer needed. */
+      ownerOkNotNeeded?: true;
+    }
   | {
       allowed: true;
       /** Recipients that are not addresses of the owner. Empty for mail to the owner only. */
@@ -37,6 +50,8 @@ export async function authorizeCompanionSend(input: {
   sourcePath?: string;
   /** The owner wrote the email in jMail; the owner needs no authorization. */
   ownerSentFromJmail: boolean;
+  /** The ea-mail-ingress worker marks its owner-OK question so that it is checked at send time. */
+  ownerOkQuestion?: boolean;
 }): Promise<CompanionSendAuthorization> {
   const ownerEmails = resolveOwnerEmails(input.projectRoot);
   const outsiderRecipients = input.recipients
@@ -52,7 +67,11 @@ export async function authorizeCompanionSend(input: {
     replyToMessageId: input.replyToMessageId,
     sourcePath: input.sourcePath,
   });
-  if (auth?.agent_authorized) return { allowed: true, outsiderRecipients };
+  const ownerOkQuestion = Boolean(input.ownerOkQuestion) && outsiderRecipients.length === 0;
+  if (auth?.agent_authorized) {
+    if (ownerOkQuestion) return { allowed: false, reason: auth.reason, ownerOkNotNeeded: true };
+    return { allowed: true, outsiderRecipients };
+  }
   if (outsiderRecipients.length > 0) {
     return { allowed: false, reason: auth?.reason ?? "not_copied_or_delegated" };
   }
@@ -60,6 +79,9 @@ export async function authorizeCompanionSend(input: {
     input.sourcePath && input.filesRoot
       ? (await readMailMirrorFrontmatter(input.filesRoot, input.sourcePath))?.thread_id
       : undefined;
+  if (ownerOkQuestion && ownerOkQuestionSent(readOutsiderSendRecord(input.filesRoot), ownerOkQuestionThreadId)) {
+    return { allowed: false, reason: "owner_ok_question_already_sent", ownerOkNotNeeded: true };
+  }
   return { allowed: true, outsiderRecipients, ...(ownerOkQuestionThreadId ? { ownerOkQuestionThreadId } : {}) };
 }
 
@@ -71,6 +93,8 @@ export async function recordCompanionSend(input: {
   replyToMessageId?: string;
   sourcePath?: string;
   subject: string;
+  /** The task of the owner whose worker sent the email, when the sender is such a worker. */
+  ownerTaskId?: string;
 }): Promise<void> {
   const { filesRoot, sendAuth } = input;
   if (!filesRoot || !sendAuth.allowed) return;
@@ -85,6 +109,7 @@ export async function recordCompanionSend(input: {
         replyToMessageId: input.replyToMessageId,
         subject: input.subject,
         recipients: sendAuth.outsiderRecipients,
+        ...(input.ownerTaskId ? { ownerTaskId: input.ownerTaskId } : {}),
       });
     } else if (sendAuth.ownerOkQuestionThreadId) {
       appendOwnerOkQuestion(filesRoot, sendAuth.ownerOkQuestionThreadId);

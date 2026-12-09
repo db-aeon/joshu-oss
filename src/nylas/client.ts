@@ -5,7 +5,10 @@ import type { NylasAgentRecord } from "./store.js";
 import { normalizeRfcMessageId, parseRfcMessageIdFromHeaders, type MailHeader } from "../connectors/rfcMessageId.js";
 import type { MailRecipient } from "./recipients.js";
 import {
+  attachmentBytes,
   attachmentWireFromBuffer,
+  RELAY_MAX_ATTACHMENT_BYTES,
+  relayTooLargeError,
   type NylasSendAttachment,
   type NylasSendAttachmentWire,
 } from "./attachments.js";
@@ -16,6 +19,14 @@ function assertNylasReady(): void {
 
 function useRelay(): boolean {
   return resolveNylasMode() === "relay";
+}
+
+/**
+ * The most attachment bytes that one `sendMessage` can carry in the Nylas mode of this box: the
+ * limit of the relay in relay mode, and no limit of the box in direct mode.
+ */
+export function sendAttachmentLimitBytes(): number {
+  return useRelay() ? RELAY_MAX_ATTACHMENT_BYTES : Number.POSITIVE_INFINITY;
 }
 
 /** Direct-mode SDK client only — null in relay / off. */
@@ -105,6 +116,9 @@ export async function sendMessage(
   const nylasAttachments = mapNylasAttachments(opts.attachments);
 
   if (useRelay()) {
+    const bytes = attachmentBytes(opts.attachments);
+    // A larger request gets HTTP 413 from Vercel before the relay runs, with no useful reason.
+    if (bytes > RELAY_MAX_ATTACHMENT_BYTES) throw new Error(relayTooLargeError(bytes));
     const wireAttachments: NylasSendAttachmentWire[] | undefined = opts.attachments?.length
       ? opts.attachments.map(attachmentWireFromBuffer)
       : undefined;
