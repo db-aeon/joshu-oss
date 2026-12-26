@@ -143,13 +143,16 @@ export function registerRecurringRoutes(router: Router, deps: RecurringRouteDeps
       if (deps.channels) return { status: 200, body: { ok: true, channels: await deps.channels() } };
       const senders = rt.runDeps().senders;
       const text = ownerTextChannelFor(deps.projectRoot);
-      const [slack, telegram] = await Promise.all([senders.origin("slack"), senders.origin("telegram")]);
+      const { previewOwnerRoute } = await import("../../ownerChannel/outbox/index.js");
+      // Slack and Telegram only when the owner has talked to the companion there (design decision D7).
+      const chatSetUp = async (channel: "slack" | "telegram"): Promise<boolean> =>
+        (await previewOwnerRoute(deps.projectRoot, { kind: "result", title: "", text: "", preferChannel: channel })) === channel;
+      const [slack, telegram] = await Promise.all([chatSetUp("slack"), chatSetUp("telegram")]);
       const channels: Record<ReportChannel, boolean> = {
         email: senders.profileEmails().length > 0,
         sms: text === "sms",
-        // Slack and Telegram only when the owner has talked to the companion there (design decision D7).
-        slack: Boolean(slack),
-        telegram: Boolean(telegram),
+        slack,
+        telegram,
       };
       return { status: 200, body: { ok: true, channels } };
     }),

@@ -168,19 +168,21 @@ The API accepts only localhost requests. It grants CORS only to
 Joshu server on `:8788`. The frontend override is
 `VITE_JOSHU_CWM_API_BASE`; the normal base is resolved automatically.
 
-## Authority policy and explicit review
+## Authority policy
 
-Transactions take the strongest class of any included operation:
+Everything that the companion adds in a session applies at once, with a stored
+inverse, and no change waits for an Accept of the owner
+(`packages/whiteboard-cwm/src/policy.ts`). A transaction takes the strongest class
+of its operations:
 
 | Class | Examples | Disposition |
 |-------|----------|-------------|
 | `EPHEMERAL` | focus | Apply immediately; not durable semantic authority. |
-| `MECHANICAL` | note/open_question upsert, region, relation, binding, opening brief | Apply immediately with stored inverse where material state changes. |
-| `COMMITMENT` | `decision` upsert or deletion of a decision | Stage as a pending chip; require human Accept. |
+| `MECHANICAL` | upsert or removal of a note, a question, or a decision; region, relation, binding, opening brief | Apply immediately with stored inverse where material state changes. |
+| `ORGANIZATIONAL`, `EPISTEMIC`, `COMMITMENT` | none in a new transaction | Only an older event log has these classes. |
 
-Pending decisions appear as **chips next to their source**. **Accept** confirms
-the decision into the Move-forward list and materializes/checkpoints the scene.
-**Dismiss** removes the chip without changing accepted semantics.
+An older event log can hold a pending decision. Its **chip** still works: **Accept**
+confirms the decision into the Move-forward list, and **Dismiss** removes the chip.
 
 ## Embedded agent, actions, skill, and Start Session
 
@@ -192,8 +194,8 @@ The agent can call only:
 
 - `recallToBoard(query, limit?)` — retrieve and apply up to six note cards;
 - `stageOpening(brief, sources?)` — apply an opening brief and source notes;
-- `proposeTransaction(transaction)` — upsert notes/questions immediately, or
-  stage decisions as pending chips;
+- `proposeTransaction(transaction)` — upsert notes, questions, and decisions,
+  which apply immediately;
 - `showFocus(focus)` — update ephemeral semantic focus;
 - `focusRegion(regionId)` — navigate to an existing region;
 - `openBoard(path)` — open another eligible relative board.
@@ -202,15 +204,14 @@ The bridge does not expose raw Excalidraw mutation, scene binding, removal,
 confirmation, acceptance, or dismissal. When the board window is open, Hermes
 must not fall back to `write_file` / `patch` / the diagram `excalidraw` skill:
 those edit the file on disk while the live canvas does not auto-reload. Board
-mutations go through `app_gui_action`. Notes and open questions apply
-immediately; decisions require human Accept. AI transactions cannot enter
-`COMMIT` mode.
+mutations go through `app_gui_action`. Notes, open questions, and decisions
+apply immediately. AI transactions cannot enter `COMMIT` mode.
 
 **Start Session** sends a programmatic prompt to the embedded agent. The skill
 instructs it to inspect the current bounded GUI snapshot, optionally retrieve a
 small grounding packet, preserve tensions and open questions, offer two or
-three possible starts, and call `stageOpening`. Notes land on the board;
-decisions wait as pending chips.
+three possible starts, and call `stageOpening`. Notes and decisions land on the
+board.
 
 ## Bounded agent snapshot
 
@@ -305,10 +306,9 @@ to the board with a `joshu://` URI.
    under `Planning/`; or open an existing durable `.excalidraw` board under
    `joshu's files`.
 2. Confirm the Curatorial workspace status is **ready**.
-3. Draw freely; ask Joshu to add notes or open questions. Decisions appear as
-   pending chips next to their source.
-4. Accept or dismiss pending decision chips. Accepted decisions land in the
-   Move-forward sidebar list.
+3. Draw freely; ask Joshu to add notes, open questions, or decisions. They apply
+   at once.
+4. Read the decisions in the Move-forward sidebar list.
 5. Create soft regions for navigation and focus.
 6. Use **Joshu Pointer** while speaking to ground “this,” “these,” or a sweep;
    confirm low-confidence highlighting before consequential proposals.

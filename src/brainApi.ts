@@ -6,7 +6,7 @@
 
 import { execFile as execFileCb } from "node:child_process";
 import type { NextFunction, Request, Response, Router } from "express";
-import { appendFileSync, mkdirSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -605,6 +605,13 @@ export async function probeGbrainHealth(): Promise<{
   }
 
   if (mcp.reachable) {
+    return { ok: false };
+  }
+
+  // The start script of the MCP bridge made this lock file, so this box runs the bridge, and
+  // the bridge is down because a restart runs. gbrain lets one process open the brain, so the
+  // CLI probe would compete with the gbrain serve of the new bridge. Report down instead.
+  if (existsSync(path.join(defaultGbrainHome(), "gbrain-mcp-http.start.lock"))) {
     return { ok: false };
   }
 

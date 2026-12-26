@@ -33,6 +33,7 @@ import {
   type OpenTarget,
 } from "../../shared/fileOpen.js";
 import { fetchFilesContext, readMarkdown, writeMarkdown } from "./filesClient.js";
+import { noteArozPath, resolveImageUrl } from "./imageUrl.js";
 
 const SNAPSHOT_MARKDOWN_CAP = 16_000;
 const EMPTY_DOCUMENT = "# Untitled\n\n";
@@ -355,7 +356,7 @@ function App() {
     }),
     replaceDocument: (md: string) => {
       editorRef.current?.replaceAll(md);
-      setMarkdown(md);
+      setMarkdown(editorRef.current?.getMarkdown() ?? md);
       setStatus("Document replaced by agent");
     },
     insertMarkdown: (md: string, inline?: boolean) => {
@@ -473,6 +474,7 @@ function App() {
             ref={editorRef}
             documentKey={documentKey}
             defaultValue={defaultValue}
+            resolveImageUrl={(src) => resolveImageUrl(src, target && noteArozPath(target, filesCtx))}
             onMarkdownUpdated={setMarkdown}
             onReady={handleEditorReady}
           />

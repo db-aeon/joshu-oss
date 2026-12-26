@@ -3,7 +3,7 @@
 # Agent-created skills in ~/.hermes/skills/ are never auto-disabled (Hermes learning loop).
 # Optional extras: JOSHU_HERMES_SKILLS_ENABLED=name1,name2
 # Regenerate after Hermes pin bump: npm run hermes:sync-skills-policy
-# Bundled discovered: 210 | Enabled: 33 | Computed disabled: 181
+# Bundled discovered: 210 | Enabled: 34 | Computed disabled: 181
 enabled:
   - diagram-design
   - docx
@@ -33,6 +33,7 @@ enabled:
   - mcporter
   - microsoft-office
   - powerpoint
+  - public-apps
   - realtime-goal
   - research-report
   - team-standup

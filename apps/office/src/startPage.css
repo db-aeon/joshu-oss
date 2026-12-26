@@ -1,0 +1,94 @@
+/* The Office start page (change office-new-files): new files on top, then the files of the Desktop. */
+
+#start {
+  --doc: var(--ui-accent); --doc-tint: var(--ui-accent-tint);
+  --sheet: var(--ui-ok); --sheet-tint: var(--ui-ok-tint);
+  --slides: color-mix(in oklab, var(--ui-err), var(--ui-warn)); --slides-tint: color-mix(in oklab, var(--ui-err-tint), var(--ui-warn-tint));
+  display: none; height: 100%; overflow-y: auto; scrollbar-gutter: stable;
+  font: var(--ui-weight-regular) var(--ui-text-md) / var(--ui-leading-ui) var(--ui-font-sans);
+}
+#start > * { box-sizing: border-box; max-width: 920px; margin: 0 auto; padding: 0 var(--ui-space-8); }
+#start button, #start input { font: inherit; color: inherit; }
+#start button:focus-visible, #start input:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
+#start [hidden] { display: none; }
+
+#start .tile {
+  display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--ui-radius-sm);
+  color: var(--ui-muted); background: var(--ui-sunken);
+}
+#start .tile svg { width: 60%; height: 60%; }
+#start .tile[data-look="document"] { color: var(--doc); background: var(--doc-tint); }
+#start .tile[data-look="spreadsheet"] { color: var(--sheet); background: var(--sheet-tint); }
+#start .tile[data-look="presentation"] { color: var(--slides); background: var(--slides-tint); }
+
+/* A new file */
+#start .new { padding-top: var(--ui-space-8); }
+#start h1 { margin: 0 0 var(--ui-space-4); font-size: var(--ui-text-xl); font-weight: var(--ui-weight-strong); line-height: var(--ui-leading-tight); }
+#start .kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ui-space-3); }
+#start .kinds button {
+  display: flex; align-items: center; gap: var(--ui-space-4); min-width: 0; padding: var(--ui-space-5) var(--ui-space-4);
+  border: 1px solid var(--ui-border); border-radius: var(--ui-radius-lg); background: var(--ui-surface);
+  font-size: var(--ui-text-base); font-weight: var(--ui-weight-medium); text-align: left; cursor: pointer;
+}
+#start .kinds button:hover { border-color: var(--ui-border-strong); background: var(--ui-hover); }
+#start .kinds button:disabled { cursor: default; opacity: 0.55; }
+#start .kinds .tile { width: 44px; height: 44px; border-radius: var(--ui-radius-md); }
+#start .status { min-height: 20px; margin: var(--ui-space-2) 0 0; color: var(--ui-muted); }
+#start .status[role="alert"] { color: var(--ui-err); }
+#start .phone { margin: 0; color: var(--ui-muted); }
+
+/* Search and kind: they stay in view while the list scrolls. */
+#start .find {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--ui-space-3);
+  padding-top: var(--ui-space-3); padding-bottom: var(--ui-space-3); background: var(--ui-canvas);
+}
+#start .search { position: relative; flex: 1; min-width: 0; }
+#start .search svg { position: absolute; top: 50%; left: 10px; width: 16px; height: 16px; color: var(--ui-faint); transform: translateY(-50%); pointer-events: none; }
+#start .search input {
+  box-sizing: border-box; width: 100%; height: var(--ui-control-lg); padding: 0 var(--ui-space-3) 0 34px;
+  border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); background: var(--ui-surface);
+}
+#start .search input::placeholder { color: var(--ui-faint); opacity: 1; }
+#start .filter { box-sizing: border-box; display: flex; flex: none; align-items: center; gap: 2px; min-width: 0; height: var(--ui-control-lg); margin: 0; padding: 3px; border: 0; border-radius: var(--ui-radius-md); background: var(--ui-sunken); }
+#start .filter label { position: relative; cursor: pointer; }
+#start .filter input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+#start .filter span { display: block; padding: 7px var(--ui-space-3); border-radius: var(--ui-radius-sm); color: var(--ui-muted); font-size: var(--ui-text-sm); font-weight: var(--ui-weight-medium); white-space: nowrap; }
+#start .filter label:hover span { color: var(--ui-ink); }
+#start .filter input:checked + span { background: var(--ui-surface); color: var(--ui-ink); box-shadow: var(--ui-shadow-1); }
+#start .filter input:focus-visible + span { box-shadow: var(--ui-focus-ring); }
+
+:root[data-theme="dark"] #start .filter input:checked + span { background: var(--ui-border); }
+
+/* The files */
+#start .list { padding-bottom: var(--ui-space-8); }
+#start ul { margin: 0 calc(-1 * var(--ui-space-3)); padding: 0; list-style: none; }
+#start .file {
+  display: grid; grid-template-columns: 28px minmax(0, 5fr) minmax(0, 4fr) 150px; align-items: center; gap: var(--ui-space-3);
+  width: 100%; min-height: 44px; padding: var(--ui-space-1-5) var(--ui-space-3); border: 0; border-radius: var(--ui-radius-md);
+  background: none; text-align: left; cursor: pointer;
+}
+#start .file:hover { background: var(--ui-hover); }
+#start .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#start .file .name { font-weight: var(--ui-weight-medium); }
+#start .file .folder, #start .file time { color: var(--ui-muted); font-size: var(--ui-text-sm); }
+#start .file time { text-align: right; white-space: nowrap; }
+#start .empty { margin: 0; padding: var(--ui-space-8) 0; color: var(--ui-muted); text-align: center; }
+#start .empty button { margin-left: var(--ui-space-2); padding: 4px 10px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-surface); color: var(--ui-ink); cursor: pointer; }
+
+@media (max-width: 760px) {
+  #start .find { flex-wrap: wrap; }
+  #start .search { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  #start > * { padding-left: var(--ui-space-4); padding-right: var(--ui-space-4); }
+  #start .new { padding-top: var(--ui-space-5); }
+  #start .kinds { gap: var(--ui-space-2); }
+  #start .kinds button { flex-direction: column; gap: var(--ui-space-2); padding: var(--ui-space-3) var(--ui-space-2); font-size: var(--ui-text-sm); text-align: center; }
+  #start .filter { width: 100%; gap: 0; }
+  #start .filter label { flex: auto; text-align: center; }
+  #start .filter span { padding-left: 2px; padding-right: 2px; }
+  #start .file { grid-template-columns: 28px minmax(0, 1fr) auto; row-gap: 0; padding-top: var(--ui-space-2); padding-bottom: var(--ui-space-2); }
+  #start .file .tile { grid-row: span 2; }
+  #start .file .name { grid-column: 2 / -1; }
+  #start .file .folder { grid-column: 2; }
+}

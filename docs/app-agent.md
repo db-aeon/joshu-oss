@@ -6,6 +6,10 @@ Build **Copilot-style desktop apps** on Joshu: embedded chat, live GUI context, 
 
 **Reference app:** [jMail](jmail-arozos-app.md) — first implementation of the [embedded app cookbook](#embedded-app-cookbook-any-domain--not-mail-specific).
 
+**For a new chat panel,** use the chat of jChat instead (`packages/jchat`), as the [Office panel](office-arozos-app.md) does. It has step cards, stop, edit, files, and the box UI design language. This package is the chat of jMail, jNotes, and jWhiteboard, which have not moved yet. See [How an app uses the chat](technical-reference/jchat.md#theory-of-operation).
+
+**When the companion needs a real answer from the app,** make a tool of your own that waits for the open window, as `office_read` and `office_suggest` do. `app_gui_action` answers before the browser runs the action, so the companion does not learn the result. See [Working with the companion](technical-reference/office-editor.md#working-with-the-companion).
+
 ---
 
 ## Developer guide — add an agent to your app

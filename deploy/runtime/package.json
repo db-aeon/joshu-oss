@@ -9,6 +9,7 @@
     "@joshu/box-state": "file:./packages/box-state",
     "@joshu/email-signature": "file:./packages/email-signature",
     "@joshu/hermes-gateway-client": "file:./packages/hermes-gateway-client",
+    "@joshu/public-app-service": "file:./packages/public-app-service",
     "@joshu/whiteboard-cwm": "file:./packages/whiteboard-cwm",
     "@js-temporal/polyfill": "^0.5.1",
     "@langfuse/otel": "^5.4.1",

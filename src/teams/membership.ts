@@ -52,8 +52,11 @@ export type TeamMembership = {
   pendingTexts?: PendingOwnerText[];
 };
 
-/** A text to the owner that waits for the next workday (change boss-mode-promise-fixes). */
-export type PendingOwnerText = { taskId: string; sms: string; emailSubject: string; emailBody: string; title: string; queuedAt: string };
+/**
+ * A text to the owner that waits for the next workday (change boss-mode-promise-fixes). Field `sms`
+ * keeps its name of older releases, because the text is in a file on the box.
+ */
+export type PendingOwnerText = { taskId: string; sms: string; title: string; queuedAt: string };
 
 export type MembershipState = { version: 1; teams: TeamMembership[] };
 

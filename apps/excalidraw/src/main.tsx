@@ -20,6 +20,7 @@ import {
   createWhiteboardAgentBridge,
   type WhiteboardGuiAgentApi,
 } from "./agent/bridge";
+import { getArozDesktop } from "../../shared/arozDesktop";
 import { createWhiteboardGuiActions } from "./agent/guiActions";
 import { WHITEBOARD_MANIFEST } from "./agent/whiteboardAppManifest";
 import { cwmApiClient } from "./cwm/apiClient";
@@ -60,17 +61,6 @@ type FilesContext = {
   linkScheme: string;
   joshuFilesDirName?: string;
   arozPathPrefix?: string;
-};
-
-type ArozDesktopWindow = Window & {
-  newFloatWindow?: (config: {
-    url: string;
-    width?: number;
-    height?: number;
-    appicon?: string;
-    title?: string;
-    parent?: string;
-  }) => void;
 };
 
 type ExcalidrawFile = {
@@ -226,18 +216,6 @@ function hasFileOpenHash(): boolean {
   }
 
   return hash.includes("filepath") && hash.includes("user:/");
-}
-
-/** Walk up iframes to the ArozOS desktop (newFloatWindow). */
-function getArozDesktop(): ArozDesktopWindow | null {
-  let w: Window | null = window;
-  for (let depth = 0; depth < 8 && w; depth += 1) {
-    const candidate = w as ArozDesktopWindow;
-    if (typeof candidate.newFloatWindow === "function") return candidate;
-    if (!w.parent || w.parent === w) break;
-    w = w.parent;
-  }
-  return null;
 }
 
 /** ?file=, #file=, or ArozOS desktop open hash [{filepath, filename}]. */

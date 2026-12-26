@@ -3,26 +3,21 @@ import type { Request, Response, Router } from "express";
 import { isDirectLocalhostRequest } from "../httpLocalhost.js";
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
 import { readAgentProfile } from "../nylas/profile.js";
-import { recordProactiveFeedback, parseFeedbackKeyword, parseTaskActionKeyword } from "./feedback.js";
-import { handleProactiveTaskAction } from "./replyRouter.js";
-import { resolveProactiveOwnerReply } from "./resolveOwnerReply.js";
 import {
   canSendNudge,
   ownerLocalDateString,
   readProactiveState,
+  recordNudgedTask,
   rolloverProactiveState,
   writeProactiveState,
 } from "./state.js";
-import { sweepProactiveCandidates, pickTopProactiveCandidate } from "./sweep.js";
 import { runProactiveTick, applySentNudge } from "./tick.js";
-import { deliverProactiveNudge } from "./delivery.js";
 import { prepareHygienePlan, readHygienePlan } from "./hygienePrepare.js";
 import { recordHygieneRun } from "./hygieneRecord.js";
 import { isOwnerAvailableForProactive } from "./meetingWindow.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import { ownerTasksService } from "../ownerTasks/index.js";
 import { deliverOwnerTaskNudge } from "./delivery.js";
-import { sweepOwnerTaskCandidates } from "./sweep.js";
+import { sweepOwnerTaskCandidates, type OwnerTaskSource } from "./sweep.js";
 import { changeNudgeSettings, nudgeSettingsOf, parseNudgeSettingsChange } from "./settings.js";
 
 function readBool(value: unknown): boolean {
@@ -41,7 +36,7 @@ function requireLocalhost(req: Request, res: Response): boolean {
 }
 
 /** Proactive Joshu REST — deterministic, no LLM on tick/sweep. Localhost-only. */
-export function registerProactiveRoutes(router: Router, opts: { projectRoot: string }): void {
+export function registerProactiveRoutes(router: Router, opts: { projectRoot: string; /** Tests pass a fake task service. */ ownerTasks?: OwnerTaskSource }): void {
   router.get("/api/proactive/status", (req: Request, res: Response) => {
     if (!requireLocalhost(req, res)) return;
     const profile = readAgentProfile(opts.projectRoot);
@@ -64,17 +59,9 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
     }
     const profile = readAgentProfile(opts.projectRoot);
     const tz = profile?.timezone?.trim();
-    const today = tz ? ownerLocalDateString(tz) : new Date().toISOString().slice(0, 10);
     const state = readProactiveState(opts.projectRoot, tz);
     try {
-      const candidates = isOwnerProjectsEnabled()
-        ? await sweepOwnerTaskCandidates({ tasks: ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state })
-        : await sweepProactiveCandidates({
-            filesRoot: paths.filesRoot,
-            projectRoot: opts.projectRoot,
-            state,
-            today,
-          });
+      const candidates = await sweepOwnerTaskCandidates({ tasks: opts.ownerTasks ?? ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state });
       res.json({ ok: true, count: candidates.length, candidates });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -113,27 +100,8 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
       return;
     }
     const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : "";
-    const ownerProjects = isOwnerProjectsEnabled();
-    const taskCandidates = ownerProjects
-      ? await sweepOwnerTaskCandidates({ tasks: ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state })
-      : null;
-    let candidate = taskCandidates
-      ? taskId
-        ? taskCandidates.find((c) => c.taskId === taskId)
-        : taskCandidates[0]
-      : taskId
-      ? (await sweepProactiveCandidates({
-          filesRoot: paths.filesRoot,
-          projectRoot: opts.projectRoot,
-          state,
-          today,
-        })).find((c) => c.taskId === taskId)
-      : await pickTopProactiveCandidate({
-          filesRoot: paths.filesRoot,
-          projectRoot: opts.projectRoot,
-          state,
-          today,
-        });
+    const candidates = await sweepOwnerTaskCandidates({ tasks: opts.ownerTasks ?? ownerTasksService(opts.projectRoot), filesRoot: paths.filesRoot, state });
+    const candidate = taskId ? candidates.find((c) => c.taskId === taskId) : candidates[0];
     if (!candidate) {
       res.status(404).json({ ok: false, error: "no_candidate" });
       return;
@@ -143,9 +111,12 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
       res.status(409).json({ ok: false, error: meeting.reason ?? "owner_in_meeting", busyUntil: meeting.busyUntil });
       return;
     }
-    const delivery: { delivered: boolean; channel?: string; routeChannel?: string; error?: string } = ownerProjects
-      ? await deliverOwnerTaskNudge({ candidate, projectRoot: opts.projectRoot })
-      : await deliverProactiveNudge({ candidate, projectRoot: opts.projectRoot });
+    const delivery = await deliverOwnerTaskNudge({ candidate, projectRoot: opts.projectRoot });
+    if (delivery.declined) {
+      writeProactiveState(recordNudgedTask(state, candidate.taskId), opts.projectRoot);
+      res.status(409).json({ ok: false, error: "nudge_declined", reason: delivery.declined });
+      return;
+    }
     if (!delivery.delivered) {
       res.status(502).json({ ok: false, error: delivery.error ?? "delivery_failed" });
       return;
@@ -158,35 +129,25 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
         title: candidate.title,
         blockReason: candidate.blockReason,
         sentAt: new Date().toISOString(),
-        channel: delivery.routeChannel ?? delivery.channel ?? "unknown",
+        channel: delivery.routeChannel ?? "unknown",
       },
-      today,
     );
-    if (ownerProjects) state = { ...state, feedbackPending: false };
     writeProactiveState(state, opts.projectRoot);
-    res.json({ ok: true, candidate, channel: ownerProjects ? (delivery.routeChannel ?? "outbox") : delivery.channel });
+    res.json({ ok: true, candidate, channel: delivery.routeChannel ?? "outbox" });
   });
 
   /**
    * Nudge settings in plain words (change owner-projects, task 8.2): the tool `nudge_settings` of
-   * the connectors MCP server posts here. Only while switch JOSHU_OWNER_PROJECTS is on.
+   * the connectors MCP server posts here.
    */
   router.get("/api/proactive/settings", (req: Request, res: Response) => {
     if (!requireLocalhost(req, res)) return;
-    if (!isOwnerProjectsEnabled()) {
-      res.status(404).json({ ok: false, error: "owner projects are off on this box" });
-      return;
-    }
     const tz = readAgentProfile(opts.projectRoot)?.timezone?.trim();
     res.json({ ok: true, settings: nudgeSettingsOf(readProactiveState(opts.projectRoot, tz)) });
   });
 
   router.post("/api/proactive/settings", (req: Request, res: Response) => {
     if (!requireLocalhost(req, res)) return;
-    if (!isOwnerProjectsEnabled()) {
-      res.status(404).json({ ok: false, error: "owner projects are off on this box" });
-      return;
-    }
     const change = parseNudgeSettingsChange(req.body);
     if (!change) {
       res.status(400).json({ ok: false, error: "say what to change: nudges (more or fewer), evenings (true or false), or weekends (true or false)" });
@@ -194,27 +155,6 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
     }
     const tz = readAgentProfile(opts.projectRoot)?.timezone?.trim();
     res.json({ ok: true, settings: changeNudgeSettings(opts.projectRoot, change, tz) });
-  });
-
-  router.post("/api/proactive/feedback", async (req: Request, res: Response) => {
-    if (!requireLocalhost(req, res)) return;
-    const body =
-      typeof req.body?.body === "string"
-        ? req.body.body
-        : typeof req.body?.text === "string"
-          ? req.body.text
-          : "";
-    if (!body.trim()) {
-      res.status(400).json({ ok: false, error: "body required" });
-      return;
-    }
-    const profile = readAgentProfile(opts.projectRoot);
-    const result = await recordProactiveFeedback(body, opts.projectRoot, profile?.timezone?.trim());
-    if (!result.ok) {
-      res.status(400).json(result);
-      return;
-    }
-    res.json(result);
   });
 
   router.get("/api/proactive/hygiene/status", (req: Request, res: Response) => {
@@ -284,55 +224,5 @@ export function registerProactiveRoutes(router: Router, opts: { projectRoot: str
       summary: typeof body.summary === "string" ? body.summary : undefined,
     });
     res.json({ ok: true, state });
-  });
-
-  router.post("/api/proactive/owner-reply", async (req: Request, res: Response) => {
-    if (!requireLocalhost(req, res)) return;
-    const paths = resolveJoshuFilesPaths(opts.projectRoot);
-    if (!paths?.filesRoot) {
-      res.status(503).json({ ok: false, error: "JOSHU_FILES_ROOT unavailable" });
-      return;
-    }
-    const body = typeof req.body?.body === "string" ? req.body.body : "";
-    if (!body.trim()) {
-      res.status(400).json({ ok: false, error: "body required" });
-      return;
-    }
-    if (parseFeedbackKeyword(body)) {
-      const profile = readAgentProfile(opts.projectRoot);
-      const fb = await recordProactiveFeedback(body, opts.projectRoot, profile?.timezone?.trim());
-      res.json({ ...fb, action: "feedback_keyword" });
-      return;
-    }
-    const taskAction = parseTaskActionKeyword(body);
-    if (taskAction) {
-      const result = await handleProactiveTaskAction({
-        action: taskAction,
-        body,
-        filesRoot: paths.filesRoot,
-        projectRoot: opts.projectRoot,
-        taskId: typeof req.body?.taskId === "string" ? req.body.taskId : undefined,
-        board: typeof req.body?.board === "string" ? req.body.board : undefined,
-      });
-      res.json(result);
-      return;
-    }
-    try {
-      const result = await resolveProactiveOwnerReply({
-        body,
-        filesRoot: paths.filesRoot,
-        projectRoot: opts.projectRoot,
-        sessionKey: `proactive:resolve:${typeof req.body?.taskId === "string" ? req.body.taskId : "api"}`,
-        taskId: typeof req.body?.taskId === "string" ? req.body.taskId : undefined,
-        board: typeof req.body?.board === "string" ? req.body.board : undefined,
-      });
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        action: "error",
-        reason: err instanceof Error ? err.message : String(err),
-      });
-    }
   });
 }

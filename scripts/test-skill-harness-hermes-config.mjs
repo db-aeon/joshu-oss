@@ -28,7 +28,7 @@ assert.deepEqual(syncSkillHarnessPlugin(config, toolsets), { changed: false, plu
 syncResearchPlugin(config, toolsets);
 assert.ok(config.plugins.enabled.includes(SKILL_HARNESS_PLUGIN), "the research sync keeps the skill harness");
 
-assert.equal(syncInteractivePlatformKanbanToolsets(config, true), true);
+assert.equal(syncInteractivePlatformKanbanToolsets(config), true);
 assert.ok(config.platform_toolsets.api_server.includes(SKILL_HARNESS_PLUGIN), "jChat turns get run_skill");
-assert.equal(syncInteractivePlatformKanbanToolsets(config, true), false);
+assert.equal(syncInteractivePlatformKanbanToolsets(config), false);
 console.log("ok Hermes config: joshu-skill-harness enabled for the gateway, the workers, and jChat");

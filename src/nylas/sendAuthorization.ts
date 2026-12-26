@@ -9,7 +9,8 @@
  *   owner-OK question on a thread that is not authorized.
  * - An owner-OK question (`ownerOkQuestion`) is checked at send time: the ingress card that
  *   asked for it can be out of date, so the thread may be authorized by now, or another
- *   worker may have asked already.
+ *   worker may have asked already. The send route then claims the question for the whole matter
+ *   right before it sends (src/ea/ownerOkQuestionClaim.ts).
  */
 import {
   readMailMirrorFrontmatter,
@@ -23,6 +24,7 @@ import {
   ownerOkQuestionSent,
   readOutsiderSendRecord,
 } from "../ea/outsiderSendRecord.js";
+import { OWNER_OK_ALREADY_SENT } from "../ea/ownerOkQuestionClaim.js";
 
 /** Refusal of an owner-OK question that is no longer needed (spec mail-agent-authorization). */
 export const OWNER_OK_NOT_NEEDED = "owner_ok_not_needed";
@@ -40,6 +42,8 @@ export type CompanionSendAuthorization =
       outsiderRecipients: string[];
       /** Thread id of an owner-OK question: owner-only mail on a thread that is not authorized. */
       ownerOkQuestionThreadId?: string;
+      /** Set when the worker marked the email as an owner-OK question: the send needs a claim. */
+      needsOwnerOkClaim?: true;
     };
 
 export async function authorizeCompanionSend(input: {
@@ -80,9 +84,14 @@ export async function authorizeCompanionSend(input: {
       ? (await readMailMirrorFrontmatter(input.filesRoot, input.sourcePath))?.thread_id
       : undefined;
   if (ownerOkQuestion && ownerOkQuestionSent(readOutsiderSendRecord(input.filesRoot), ownerOkQuestionThreadId)) {
-    return { allowed: false, reason: "owner_ok_question_already_sent", ownerOkNotNeeded: true };
+    return { allowed: false, reason: OWNER_OK_ALREADY_SENT, ownerOkNotNeeded: true };
   }
-  return { allowed: true, outsiderRecipients, ...(ownerOkQuestionThreadId ? { ownerOkQuestionThreadId } : {}) };
+  return {
+    allowed: true,
+    outsiderRecipients,
+    ...(ownerOkQuestionThreadId ? { ownerOkQuestionThreadId } : {}),
+    ...(ownerOkQuestion && ownerOkQuestionThreadId ? { needsOwnerOkClaim: true as const } : {}),
+  };
 }
 
 /** Write the outsider send record after a send. A failure is logged, never thrown. */
@@ -95,6 +104,8 @@ export async function recordCompanionSend(input: {
   subject: string;
   /** The task of the owner whose worker sent the email, when the sender is such a worker. */
   ownerTaskId?: string;
+  /** Threads of the matter of a claimed owner-OK question. */
+  matterThreadIds?: string[];
 }): Promise<void> {
   const { filesRoot, sendAuth } = input;
   if (!filesRoot || !sendAuth.allowed) return;
@@ -112,7 +123,11 @@ export async function recordCompanionSend(input: {
         ...(input.ownerTaskId ? { ownerTaskId: input.ownerTaskId } : {}),
       });
     } else if (sendAuth.ownerOkQuestionThreadId) {
-      appendOwnerOkQuestion(filesRoot, sendAuth.ownerOkQuestionThreadId);
+      appendOwnerOkQuestion(filesRoot, {
+        threadId: sendAuth.ownerOkQuestionThreadId,
+        sourcePath: input.sourcePath,
+        matterThreadIds: input.matterThreadIds,
+      });
     } else {
       ensureOutsiderSendRecordStarted(filesRoot);
     }

@@ -32,7 +32,6 @@ await mkdir(path.join(temp, "aroz", "files", "users", "owner", "Desktop", "joshu
 const { InlineJobs, registerInlineJobRoutes } = await import("../src/realtimeGoals/inlineJobs.ts");
 const { RealtimeGoalBroker } = await import("../src/realtimeGoals/broker.ts");
 const { routeRealtimeGoalMessage, voiceQueueConfidenceThreshold } = await import("../src/realtimeGoals/router.ts");
-const { smsInterimAfterMs } = await import("../src/twilioSmsGateway.ts");
 const { setSmsTransportForTests } = await import("../src/twilioSmsSend.ts");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -225,12 +224,6 @@ try {
   );
   const window = Date.parse(goal.releaseAt) - Date.parse(goal.createdAt);
   assert.ok(window <= 10_100 && window >= 9_900, `commit window ${window}ms`);
-
-  // ---- SMS interim text timing ----
-  assert.equal(smsInterimAfterMs(), 25_000);
-  process.env.JOSHU_SMS_INTERIM_SECONDS = "0";
-  assert.ok(smsInterimAfterMs() > 10 * 24 * 3600_000, "0 turns it off");
-  delete process.env.JOSHU_SMS_INTERIM_SECONDS;
 
   console.log("test-inline-jobs: ok");
 } finally {

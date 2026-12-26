@@ -59,7 +59,6 @@ export {
   normalizeProjectSlug,
 } from "./mailTypes.js";
 export {
-  queueOwnerReplyTask,
   listOwnerReplyTasks,
   handoffOwnerReplyTask,
   queueOwnerReplyTaskHandler,

@@ -6,7 +6,7 @@
 #   arozos/tango-icons-joshu/  Joshu icons in the Tango style that Tango lacks (the PDF icon)
 #
 # Output (the theme script copies both folders to the box at each start):
-#   arozos/desktop-icons/  -> web/img/desktop/  (file types, system_icon)
+#   arozos/desktop-icons/  -> web/img/desktop/  (file types, system_icon, app_icon)
 #   arozos/icons/          -> web/img/joshu/     (app icons and wallpaper folders)
 #
 # Usage: bash scripts/build-arozos-desktop-file-icons.sh   (needs ffmpeg)
@@ -122,12 +122,14 @@ copy_icon_small "system_icon/shared.png" "status/network-transmit-receive.png"
 copy_joshu_module_icon "browser.png" "apps/internet-web-browser.png"
 copy_joshu_module_icon "boss-mode.png" "apps/system-users.png"
 copy_joshu_module_icon "research.png" "apps/internet-news-reader.png"
+copy_joshu_module_icon "apps.png" "categories/applications-other.png"
 copy_joshu_module_icon "chat.png" "apps/internet-group-chat.png"
 copy_joshu_module_icon "whiteboard.png" "mimetypes/x-office-drawing.png"
 copy_joshu_module_icon "notes.png" "apps/accessories-text-editor.png"
 copy_joshu_module_icon "terminal.png" "apps/utilities-terminal.png"
 copy_joshu_module_icon "office.png" "categories/applications-office.png"
 copy_joshu_module_icon "mail.png" "apps/internet-mail.png"
+copy_joshu_module_icon "html-viewer.png" "mimetypes/text-html.png"
 copy_joshu_module_icon "file-manager.png" "apps/system-file-manager.png"
 copy_joshu_module_icon "system-setting.png" "categories/preferences-system.png"
 copy_joshu_module_icon "trash.png" "places/user-trash.png"
@@ -138,5 +140,21 @@ copy_joshu_module_icon "connectors.png" "status/network-transmit-receive.png"
 copy_joshu_module_icon "icon-test.png" "status/dialog-information.png"
 copy_joshu_module_icon "folder.png" "places/folder.png"
 copy_joshu_module_icon "folder-open.png" "status/folder-open.png"
+
+# --- the icons of public apps on the desktop, one for each icon of appIcons.ts ---
+# 115 of 192 pixels is the share of the app icons above (480 of 800), so all desktop icons look equally big.
+# 192 pixels are enough for the largest icon size (82 pixels) on a screen with two pixels for each one.
+APP_ICON_LIST="${ROOT_DIR}/packages/public-app-service/src/shared/appIcons.ts"
+APP_ICON_CANVAS=192
+APP_ICON_GLYPH=115
+rm -rf "${OUT}/app_icon"
+mkdir -p "${OUT}/app_icon"
+while read -r id folder; do
+  ffmpeg -nostdin -y -loglevel error -i "$(tango_src "${folder}/${id}.png")" \
+    -vf "scale=${APP_ICON_GLYPH}:${APP_ICON_GLYPH}:flags=lanczos,pad=${APP_ICON_CANVAS}:${APP_ICON_CANVAS}:(ow-iw)/2:(oh-ih)/2:color=0x00000000" \
+    -compression_level 9 -pred mixed \
+    "${OUT}/app_icon/${id}.png"
+  echo "[build-arozos-desktop-file-icons] app_icon/${id}.png <- ${folder}/${id}.png"
+done < <(sed -nE 's/^  "([a-z0-9-]+)": \{ folder: "([a-z]+)".*/\1 \2/p' "${APP_ICON_LIST}")
 
 echo "[build-arozos-desktop-file-icons] done -> ${OUT} + ${JOSHU_ICONS}"

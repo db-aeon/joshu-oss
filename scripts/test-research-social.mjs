@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { dayOf } from "../src/contentRouter/recipe.ts";
-import { availableSocialSources, goalsOfSources, searchSocial, socialGoalKinds } from "../src/research/social/sources.ts";
+import { availableSocialSources, goalsOfSources, searchSocial, shortSocialQuery, socialGoalKinds } from "../src/research/social/sources.ts";
 import { collectSocialPool, periodStart, POOL_POSTS_PER_SOURCE } from "../src/research/social/pool.ts";
 import { socialSourcesHealth } from "../src/research/social/health.ts";
 import { sourceListHtml } from "../src/research/template.ts";
@@ -158,6 +158,36 @@ async function testSocialPool() {
   console.log("ok social pool: the strongest posts of each goal, extra goal with odds, no model call");
 }
 
+/** Issue #245: a short topic query, and at most three named terms as exact phrases. */
+async function testShortQueryAndNames() {
+  const long = "insurance claims AI Clara Analytics Lawdify";
+  for (const [query, named, want] of [
+    [long, ["Clara Analytics", "Lawdify"], "insurance claims AI"],
+    [long, ["insurance claims AI", "Clara Analytics", "Lawdify"], "insurance claims AI"],
+    [long, [], "insurance claims AI Clara"],
+    ["insurance claims AI", ["insurance claims AI"], "insurance claims AI"],
+    ["CLARA Analytics claims AI", ["CLARA Analytics"], "CLARA Analytics claims AI"],
+    ["AI for insurance claims, Clara Analytics, and Lawdify", ["clara analytics", "lawdify"], "AI for insurance claims"],
+    ["One Very Long Company Name", ["One Very Long Company Name"], "One Very Long Company"],
+    ["  humanoid   robots ", ["C++"], "humanoid robots"],
+  ]) assert.equal(shortSocialQuery(query, named), want, query);
+
+  const router = fakeRouter();
+  const odds = { id: "goal:prediction market odds", kind: "prediction market odds", label: "Odds", query: "2028 primaries", prefer: "Polymarket" };
+  const names = ["humanoid robots", "Figure AI", "1X", "Unitree", "Optimus"];
+  const llm = { fetchImpl: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(learnAnswer(body.messages[0].content, body.messages[1].content)) } }] }) };
+  }, apiKey: "k", model: "m" };
+  const pool = await collectSocialPool("humanoid robots", "2026-10-30", Date.now() + 10_000, { client: router.client, home: home(), llm, goals: [...GOALS, odds], names });
+  const youtube = router.calls.filter((c) => c.endpoint === "scrapecreators.x.v1-youtube-search").map((c) => c.params.query);
+  assert.deepEqual(youtube, ["humanoid robots", '"Figure AI"', '"1X"', '"Unitree"'], "the topic once, then three names");
+  assert.equal(router.calls.length, 5 * 4 + 1, "the goal of a hint searches no names");
+  assert.equal(pool.sources.length, 6, "one source row for each goal");
+  assert.equal(new Set(pool.posts.map((p) => p.url)).size, pool.posts.length, "each post once");
+  console.log("ok short social query, and three names as exact phrases for each default goal");
+}
+
 function testHealth() {
   // The provision file of a real box must not leak into the test.
   process.env.JOSHU_COMPOSE_ENV_FILE = "/nonexistent/instance.env";
@@ -190,6 +220,7 @@ try {
   await testFailures();
   await testUsageWalletEmpty();
   await testSocialPool();
+  await testShortQueryAndNames();
 } finally {
   for (const h of homes) fs.rmSync(h, { recursive: true, force: true });
 }

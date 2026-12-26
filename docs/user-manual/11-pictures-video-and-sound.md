@@ -71,4 +71,4 @@ On your own box, your companion needs a router API key to make files. Save the k
 - A picture can be at most 25 MB and a video at most 200 MB. A larger file does not arrive, and your companion tells you.
 - A text message cannot carry a file, so in a text message you get a link that opens each file on the whiteboard, after you sign in to your desktop.
 
-Next: [Help](12-help.md).
+Next: [Public apps](12-public-apps.md).

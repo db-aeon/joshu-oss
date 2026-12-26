@@ -49,6 +49,7 @@ PATTERNS=(
   'db@project-aeon'
   'patrick@joshu'
   'dbenyamin@gmail'
+  '/Users/danbenyamin'
   'docs/Joshu-SOP/'
   'apps/control-plane/'
 )

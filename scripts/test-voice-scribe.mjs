@@ -12,7 +12,6 @@ import express from "express";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "voice-scribe-"));
 const savedEnv = { ...process.env };
 process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(tmp, "state");
-process.env.JOSHU_OWNER_PROJECTS = "1";
 process.env.HERMES_API_KEY = "svc-key";
 
 const {
@@ -218,15 +217,6 @@ await check("route: a talk without an owner turn is recorded but runs no pass", 
   assert.equal(res.status, 202);
   await waitFor(() => passDone.some((d) => d.callId === "CA-2"), "pass done");
   assert.equal(runs.length, 1);
-});
-
-await check("route: 404 while the switch is off", async () => {
-  process.env.JOSHU_OWNER_PROJECTS = "0";
-  try {
-    assert.equal((await post({ ...talk, callId: "CA-3" })).status, 404);
-  } finally {
-    process.env.JOSHU_OWNER_PROJECTS = "1";
-  }
 });
 
 server.close();

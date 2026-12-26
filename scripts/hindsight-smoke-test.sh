@@ -22,8 +22,8 @@ if [[ -n "${HINDSIGHT_PYTHON:-}" ]]; then
   python_bin="${HINDSIGHT_PYTHON}"
 elif [[ -n "${HERMES_BIN:-}" && -x "$(dirname "${HERMES_BIN}")/python" ]]; then
   python_bin="$(dirname "${HERMES_BIN}")/python"
-elif [[ -x "/Users/danbenyamin/Documents/dev/hermes-agent/venv/bin/python" ]]; then
-  python_bin="/Users/danbenyamin/Documents/dev/hermes-agent/venv/bin/python"
+elif [[ -x "${HOME}/.hermes/hermes-agent/venv/bin/python" ]]; then
+  python_bin="${HOME}/.hermes/hermes-agent/venv/bin/python"
 else
   python_bin="python3"
 fi

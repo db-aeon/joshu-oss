@@ -4,7 +4,7 @@ description: Daily handoff — prep yesterday carryover, interactive morning rev
 metadata:
   hermes:
     category: executive-assistant
-    version: "1.3.1"
+    version: "1.3.2"
 ---
 
 # EA Morning Review (daily handoff)
@@ -83,7 +83,7 @@ When the owner engages in **jChat** or **replies on the agent mailbox thread** (
 
 Keep the session **short** (5–10 min). One question batch at a time if async.
 
-**Email:** substantive owner replies on the pointer thread are routed through **`ea-owner-reply`** like any other owner→agent mail. When you handle one (via owner-reply worker or jChat), parse DONE/KEEP lines from the new text and update `Planning/daily-review-*.md` the same as above, then ack in-thread.
+**Email:** an owner reply on the pointer thread is a companion turn, like any other email of the owner to the companion alone. When you handle one (by email or in jChat), parse DONE/KEEP lines from the new text and update `Planning/daily-review-*.md` the same as above, then ack in-thread.
 
 ## Email (morning pointer)
 

@@ -6,11 +6,16 @@ import React, { useMemo, useState } from "react";
 import { formatSessionWhen } from "@joshu/jchat-ui";
 import { Ellipsis, Pencil, Plus, Trash2, X } from "lucide-react";
 
-import { Button } from "./components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
-import { Input } from "./components/ui/input";
-import { Spinner } from "./components/ui/spinner";
-import { cn } from "./lib/utils";
+import {
+  Button,
+  cn,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Input,
+  Spinner,
+} from "@joshu/jchat";
 
 export type ChatListItem = {
   id: string;
@@ -19,6 +24,8 @@ export type ChatListItem = {
   startedAt: number | null;
   running: boolean;
   messageCount?: number;
+  /** The file of a chat in the panel of a desktop app, for example "brief.docx". */
+  file?: string;
 };
 
 type Props = {
@@ -26,6 +33,8 @@ type Props = {
   activeId: string | null;
   loading: boolean;
   error: string;
+  /** Reads the list again after a read that failed. */
+  onRetry: () => void;
   onNewChat: () => void;
   onOpen: (id: string) => void;
   onRename: (id: string, title: string) => Promise<void>;
@@ -38,7 +47,7 @@ function whenLabel(item: ChatListItem): string {
   return seconds ? formatSessionWhen(seconds) : "";
 }
 
-export function Sidebar({ items, activeId, loading, error, onNewChat, onOpen, onRename, onDelete, onClose }: Props) {
+export function Sidebar({ items, activeId, loading, error, onRetry, onNewChat, onOpen, onRename, onDelete, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
@@ -50,7 +59,7 @@ export function Sidebar({ items, activeId, loading, error, onNewChat, onOpen, on
     // unless it is the open chat.
     const used = items.filter((item) => item.id === activeId || item.running || (item.messageCount ?? 1) > 0);
     const q = query.trim().toLowerCase();
-    return q ? used.filter((item) => (item.title || "New chat").toLowerCase().includes(q)) : used;
+    return q ? used.filter((item) => `${item.title || "New chat"} ${item.file ?? ""}`.toLowerCase().includes(q)) : used;
   }, [items, query, activeId]);
 
   const submitRename = async () => {
@@ -101,7 +110,14 @@ export function Sidebar({ items, activeId, loading, error, onNewChat, onOpen, on
       {rowError ? <div className={cn(note, "text-err")}>{rowError}</div> : null}
       <nav className="-mx-1 flex min-h-0 flex-col gap-px overflow-y-auto px-1">
         {loading && items.length === 0 ? <div className={cn(note, "text-muted-foreground")}>Loading your chats…</div> : null}
-        {error ? <div className={cn(note, "text-err")}>{error}</div> : null}
+        {error ? (
+          <div role="alert" className={cn(note, "flex flex-wrap items-center gap-x-2 text-err")}>
+            <span>{error}</span>
+            <Button variant="link" size="sm" className="h-auto p-0 text-sm max-[760px]:min-h-11 max-[760px]:px-2" onClick={onRetry}>
+              Try again
+            </Button>
+          </div>
+        ) : null}
         {!loading && !error && shown.length === 0 ? (
           <div className={cn(note, "text-muted-foreground")}>{query ? "No chat has that in its title." : "Your chats appear here."}</div>
         ) : null}
@@ -163,7 +179,10 @@ export function Sidebar({ items, activeId, loading, error, onNewChat, onOpen, on
                     working…
                   </span>
                 ) : (
-                  <span className="text-xs text-muted-foreground">{whenLabel(item)}</span>
+                  <span className="flex w-full gap-2 text-xs text-muted-foreground">
+                    {item.file ? <span className="min-w-0 truncate">{item.file}</span> : null}
+                    <span className="shrink-0">{whenLabel(item)}</span>
+                  </span>
                 )}
               </button>
               <DropdownMenu modal={false} open={menuFor === item.id} onOpenChange={(open) => setMenuFor(open ? item.id : null)}>

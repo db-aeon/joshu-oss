@@ -87,14 +87,31 @@ function resolveGbrainBin() {
 /** Same folder as HERMES_SCRATCH_DIR in src/joshuFilesPaths.ts. */
 const HERMES_SCRATCH_DIR = "/tmp/joshu-scratch";
 
-function resolveWorkspaceScope(filesPaths) {
+/**
+ * The folder of the public apps. Same rule as publicAppsRoot in
+ * packages/public-app-service/src/shared/paths.ts, written out here because this script runs
+ * from the boot scripts folder without the package.
+ */
+function publicAppsRoot() {
+  const explicit = env("JOSHU_PUBLIC_APPS_ROOT");
+  if (explicit) return path.resolve(explicit);
+  const dataRoot = env("JOSHU_DATA_ROOT");
+  if (dataRoot) return path.join(path.resolve(dataRoot), "public-apps");
+  const stateDir = env("JOSHU_STATE_DIR") || path.join(repoRoot, ".joshu");
+  return path.join(path.resolve(stateDir), "public-apps", "apps");
+}
+
+function resolveWorkspaceScope(filesPaths, hermesHome) {
   if (!filesPaths) return null;
   return {
     terminalCwd: env("JOSHU_HERMES_TERMINAL_CWD") || filesPaths.desktopRoot,
-    // Same default as src/joshuFilesPaths.ts: the Desktop and the scratch folder.
+    // Same default as resolveJoshuHermesWorkspaceScope in src/joshuFilesPaths.ts: the Desktop, the
+    // two scratch folders, and the folder of the public apps (change public-apps, design.md, D7).
     writeSafeRoot:
       env("JOSHU_HERMES_WRITE_SAFE_ROOT") ||
-      [filesPaths.desktopRoot, HERMES_SCRATCH_DIR].join(path.delimiter),
+      [filesPaths.desktopRoot, HERMES_SCRATCH_DIR, path.join(hermesHome, "cache", "scratch"), publicAppsRoot()].join(
+        path.delimiter,
+      ),
   };
 }
 
@@ -164,7 +181,7 @@ function main() {
   }
 
   const filesPaths = resolveFilesPaths();
-  const workspaceScope = resolveWorkspaceScope(filesPaths);
+  const workspaceScope = resolveWorkspaceScope(filesPaths, hermesHome);
 
   const gbrainMcpUrl = `${env("GBRAIN_MCP_HTTP_URL", "http://127.0.0.1:8794").replace(/\/+$/, "")}/mcp`;
 

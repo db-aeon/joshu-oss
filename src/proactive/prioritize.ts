@@ -141,14 +141,6 @@ export function rankCandidate(
   };
 }
 
-/** Apply setup-debt or other rank adjustments after base scoring. */
-export function applyRankBoost(candidate: ProactiveCandidate, boost: number): ProactiveCandidate {
-  return {
-    ...candidate,
-    rankScore: candidate.rankScore + boost,
-  };
-}
-
 export function sortCandidates(candidates: ProactiveCandidate[]): ProactiveCandidate[] {
   return [...candidates].sort((a, b) => a.rankScore - b.rankScore);
 }

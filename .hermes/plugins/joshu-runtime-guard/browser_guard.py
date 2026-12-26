@@ -32,7 +32,8 @@ action ``save_login`` is refused, because only the owner saves a login. The acti
 touches no page and runs as it is.
 
 A ``transform_tool_result`` hook replaces the upstream bot check advice, which suggests a
-proxy setting, with the advice for the shared browser of the box.
+proxy setting, with the advice for the shared browser of the box. When the browser refused a file
+path of the box, the hook adds a note that names the helper ``upload_file``.
 """
 
 from __future__ import annotations
@@ -383,9 +384,22 @@ def bot_check_advice(title: str = "") -> str:
     return lead + advice + no_fetch
 
 
+# What Browser Use Cloud answers to ``DOM.setFileInputFiles`` with a file path of the box.
+FILE_PATH_REFUSED = "Files must exist in the downloads directory"
+UPLOAD_NOTE = (
+    "The browser runs on another computer and cannot read the files of the box. In browser_exec, "
+    "call upload_file(target, path), which sends the bytes of the file through the page. target is "
+    "a CSS selector, or the backendDOMNodeId of the file input when it is in a shadow root or a "
+    "frame of the same site. Pick the file input whose accept attribute fits the file. Do not download the file in "
+    "the browser and do not switch to another browser: the form and the login are in this one."
+)
+
+
 def transform_tool_result(tool_name: str = "", result: Any = None, **_kwargs):
-    """Replace the upstream proxy and bot check warnings of a browser tool result."""
-    if tool_name not in BROWSER_TOOLS or not isinstance(result, str) or "warning" not in result:
+    """Replace the upstream proxy and bot check warnings of a browser tool result, and add the upload note."""
+    if tool_name not in BROWSER_TOOLS or not isinstance(result, str):
+        return None
+    if "warning" not in result and FILE_PATH_REFUSED not in result:
         return None
     try:
         data = json.loads(result)
@@ -396,5 +410,8 @@ def transform_tool_result(tool_name: str = "", result: Any = None, **_kwargs):
     changed = data.pop("stealth_warning", None) is not None
     if "bot_detection_warning" in data:
         data["bot_detection_warning"] = bot_check_advice(str(data.get("title") or ""))
+        changed = True
+    if FILE_PATH_REFUSED in result:
+        data["upload_note"] = UPLOAD_NOTE
         changed = True
     return json.dumps(data) if changed else None

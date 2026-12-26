@@ -163,7 +163,7 @@ try {
     bootstrapped.workspace.id,
   );
 
-  // Notes apply immediately; decisions are staged until explicitly confirmed.
+  // Notes, questions, and decisions of a session apply at once (packages/whiteboard-cwm/src/policy.ts).
   const appliedNote = await service.propose({
     path: boardRelativePath,
     headSequence: 0,
@@ -175,43 +175,68 @@ try {
   assert.equal(appliedNote.workspace.objects["note-a"].body, "Body note-a");
   assert.equal(appliedNote.workspace.headSequence, 1);
 
-  const proposedDecision = await service.propose({
-    path: boardRelativePath,
-    headSequence: 1,
-    operations: [operationFor("decision-a", "decision")],
+  const appliedDecision = await service.propose({
+    path: createdRelativePath,
+    headSequence: 0,
+    operations: [operationFor("decision-now", "decision")],
     rationale: "Move forward",
   });
-  assert.equal(proposedDecision.authority.disposition, "REQUIRE_CONFIRMATION");
-  assert.equal(proposedDecision.proposal.status, "PENDING");
-  assert.equal(proposedDecision.workspace.objects["decision-a"], undefined);
-  assert.equal(proposedDecision.workspace.headSequence, 2);
+  assert.equal(appliedDecision.authority.disposition, "APPLY_REVERSIBLY");
+  assert.equal(appliedDecision.proposal, undefined);
+  assert.equal(appliedDecision.workspace.objects["decision-now"].body, "Body decision-now");
 
+  // An older event log can hold a decision that waits for the owner. The owner can still confirm or reject it.
+  const stageOldProposal = async (id, headSequence) => {
+    const proposalId = `old-proposal-${id}`;
+    const committed = await store.mutate(boardRelativePath, headSequence, (loaded) => ({
+      event: {
+        id: `old-event-${id}`,
+        workspaceId: loaded.workspace.id,
+        sequence: headSequence + 1,
+        kind: "PROPOSAL_CREATED",
+        actor: "AI",
+        actionClass: "COMMITMENT",
+        occurredAt: timestamp,
+        operations: [],
+        proposal: {
+          id: proposalId,
+          workspaceId: loaded.workspace.id,
+          proposedBy: "AI",
+          actionClass: "COMMITMENT",
+          operations: [operationFor(id, "decision")],
+          status: "PENDING",
+          createdAt: timestamp,
+        },
+      },
+    }));
+    assert.equal(committed.workspace.proposals[proposalId].status, "PENDING");
+    assert.equal(committed.workspace.objects[id], undefined);
+    return proposalId;
+  };
+
+  const oldDecision = await stageOldProposal("decision-a", 1);
   const confirmedDecision = await service.confirm({
     path: boardRelativePath,
     headSequence: 2,
-    proposalId: proposedDecision.proposal.id,
+    proposalId: oldDecision,
   });
   assert.equal(confirmedDecision.workspace.objects["decision-a"].body, "Body decision-a");
   assert.equal(confirmedDecision.workspace.objects["decision-a"].phase, "accepted");
   assert.equal(
-    confirmedDecision.workspace.proposals[proposedDecision.proposal.id].status,
+    confirmedDecision.workspace.proposals[oldDecision].status,
     "CONFIRMED",
   );
   assert.equal(confirmedDecision.workspace.headSequence, 3);
 
-  const proposedB = await service.propose({
-    path: boardRelativePath,
-    headSequence: 3,
-    operations: [operationFor("decision-b", "decision")],
-  });
+  const oldDecisionB = await stageOldProposal("decision-b", 3);
   const rejectedB = await service.reject({
     path: boardRelativePath,
     headSequence: 4,
-    proposalId: proposedB.proposal.id,
+    proposalId: oldDecisionB,
     reason: "Not enough support",
   });
   assert.equal(rejectedB.workspace.objects["decision-b"], undefined);
-  assert.equal(rejectedB.workspace.proposals[proposedB.proposal.id].status, "REJECTED");
+  assert.equal(rejectedB.workspace.proposals[oldDecisionB].status, "REJECTED");
   assert.equal(rejectedB.workspace.headSequence, 5);
 
   await assert.rejects(

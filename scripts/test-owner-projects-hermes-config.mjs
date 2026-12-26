@@ -1,9 +1,9 @@
 #!/usr/bin/env npx tsx
 /**
- * Tests: the Hermes config of change owner-projects (tasks 4.1, 4.5, and 4.6) for both values of
- * switch JOSHU_OWNER_PROJECTS. On: plugin joshu-owner-projects replaces joshu-realtime-goals in the
- * plugin list and the toolsets, and the gateway settings of design decision 8 are written. Off:
- * nothing new is written, and a rollback removes the two platforms of the plugin. A second sync
+ * Tests: the Hermes config of owner projects (change owner-projects, tasks 4.1, 4.5, and 4.6). Plugin
+ * joshu-owner-projects replaces joshu-realtime-goals in the plugin list and the toolsets, and the
+ * gateway settings of design decision 8 are written, also on a config of a box that had the switch
+ * off in release 0.1.70, and for every value of the old switch JOSHU_OWNER_PROJECTS. A second sync
  * changes nothing, so config.yaml keeps its bytes and Hermes restarts no platform adapter.
  *
  * Usage: npx tsx scripts/test-owner-projects-hermes-config.mjs
@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 
-delete process.env.JOSHU_OWNER_PROJECTS;
+// A value that a box can still have from release 0.1.70. It must change nothing.
+process.env.JOSHU_OWNER_PROJECTS = "0";
 const {
   OWNER_PROJECTS_PLUGIN,
   REALTIME_GOALS_PLUGIN,
@@ -25,9 +26,7 @@ const {
 } = await import("../src/hermesApi.ts");
 const { readManagedHermesConfig, writeMergedHermesConfig } = await import("../src/hermesConfigSplit.ts");
 
-const clone = (value) => JSON.parse(JSON.stringify(value));
-
-/** A config as release 0.1.68 writes it (realtime goals on). */
+/** A config as releases up to 0.1.70 write it with the switch off (realtime goals on). */
 function boxConfig() {
   return {
     plugins: { enabled: ["joshu-desktop", "joshu-realtime-goals", "joshu-research"] },
@@ -46,45 +45,25 @@ function boxConfig() {
 
 // ── 4.6 plugin list and toolsets ──────────────────────────────────────────────────────────────
 {
-  // Switch off: nothing changes.
+  // joshu-realtime-goals leaves every list, joshu-owner-projects is enabled.
   const config = boxConfig();
   const toolsets = [...config.toolsets];
-  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets, false), { changed: false, pluginsChanged: false });
-  assert.deepEqual(config, boxConfig());
-  assert.deepEqual(toolsets, boxConfig().toolsets);
-  assert.equal(syncInteractivePlatformKanbanToolsets(config, false), true, "the usual pins are added");
-  assert.ok(config.platform_toolsets.api_server.includes(REALTIME_GOALS_PLUGIN));
-  assert.equal(syncInteractivePlatformKanbanToolsets(config, false), false);
-}
-{
-  // Switch on: joshu-realtime-goals leaves every list, joshu-owner-projects is enabled.
-  const config = boxConfig();
-  const toolsets = [...config.toolsets];
-  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets, true), { changed: true, pluginsChanged: true });
+  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets), { changed: true, pluginsChanged: true });
   assert.deepEqual(config.plugins.enabled, ["joshu-desktop", "joshu-research", OWNER_PROJECTS_PLUGIN]);
   assert.deepEqual(toolsets, ["mcp-gbrain", "kanban", "joshu-research"]);
   assert.deepEqual(config.platform_toolsets.slack, ["hermes-slack"]);
   assert.ok(!config.platform_toolsets.api_server.includes(REALTIME_GOALS_PLUGIN));
-  syncInteractivePlatformKanbanToolsets(config, true);
+  syncInteractivePlatformKanbanToolsets(config);
   assert.ok(!config.platform_toolsets.api_server.includes(REALTIME_GOALS_PLUGIN), "the pin list no longer adds it");
-  assert.equal(syncInteractivePlatformKanbanToolsets(config, true), false);
-  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets, true), { changed: false, pluginsChanged: false });
-  // Rollback: the switch goes off again; the new plugin leaves the list.
-  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets, false), { changed: true, pluginsChanged: true });
-  assert.ok(!config.plugins.enabled.includes(OWNER_PROJECTS_PLUGIN));
+  assert.equal(syncInteractivePlatformKanbanToolsets(config), false);
+  assert.deepEqual(syncOwnerProjectsPlugins(config, toolsets), { changed: false, pluginsChanged: false });
 }
 
 // ── 4.5 gateway settings ──────────────────────────────────────────────────────────────────────
 const homes = { joshu_sms: "+15550001111", slack: "UOWNER", telegram: "4242" };
 {
-  // Switch off on a box that never had it on: nothing is written.
   const config = boxConfig();
-  assert.equal(syncOwnerProjectsGatewaySettings(config, { enabled: false }), false);
-  assert.deepEqual(config, boxConfig());
-}
-{
-  const config = boxConfig();
-  assert.equal(syncOwnerProjectsGatewaySettings(config, { enabled: true, homeChannels: homes }), true);
+  assert.equal(syncOwnerProjectsGatewaySettings(config, { homeChannels: homes }), true);
   assert.equal(config.display.busy_input_mode, "queue");
   assert.equal(config.display.tool_progress, "off", "other display keys stay");
   assert.equal(config.streaming.enabled, true);
@@ -113,41 +92,31 @@ const homes = { joshu_sms: "+15550001111", slack: "UOWNER", telegram: "4242" };
   // A second sync changes nothing, and the YAML bytes stay the same.
   const yaml = YAML.stringify(config);
   const again = YAML.parse(yaml);
-  assert.equal(syncOwnerProjectsGatewaySettings(again, { enabled: true, homeChannels: homes }), false);
+  assert.equal(syncOwnerProjectsGatewaySettings(again, { homeChannels: homes }), false);
   assert.equal(YAML.stringify(again), yaml);
 
   // No owner ids known: no home channel for those, the owner inbox still gets one.
   const bare = boxConfig();
-  syncOwnerProjectsGatewaySettings(bare, { enabled: true, homeChannels: {} });
+  syncOwnerProjectsGatewaySettings(bare, { homeChannels: {} });
   assert.equal(bare.platforms.joshu_sms.home_channel, undefined);
   assert.equal(bare.platforms.slack.home_channel, undefined);
   assert.equal(bare.platforms.joshu_inbox.home_channel.chat_id, "owner");
-
-  // Rollback: the switch goes off. The plugin platforms leave; the rest stays as written.
-  const rolled = clone(config);
-  assert.equal(syncOwnerProjectsGatewaySettings(rolled, { enabled: false }), true);
-  assert.equal(rolled.platforms.joshu_sms, undefined);
-  assert.equal(rolled.platforms.joshu_inbox, undefined);
-  assert.equal(rolled.platforms.joshu_email, undefined);
-  assert.equal(rolled.display.platforms.joshu_sms, undefined);
-  assert.equal(rolled.display.platforms.slack.streaming, false);
-  assert.equal(syncOwnerProjectsGatewaySettings(rolled, { enabled: false }), false);
 }
 
 // ── an unchanged sync writes no file (Hermes v0.23.5 restarts a platform adapter on a change) ──
 {
   const home = mkdtempSync(path.join(os.tmpdir(), "owner-projects-hermes-home-"));
   const first = boxConfig();
-  syncOwnerProjectsPlugins(first, first.toolsets, true);
-  syncOwnerProjectsGatewaySettings(first, { enabled: true, homeChannels: homes });
+  syncOwnerProjectsPlugins(first, first.toolsets);
+  syncOwnerProjectsGatewaySettings(first, { homeChannels: homes });
   assert.equal(await writeMergedHermesConfig(home, first), true);
   const file = path.join(home, "config.yaml");
   const bytes = readFileSync(file, "utf8");
   const mtime = statSync(file).mtimeMs;
   const { managed } = await readManagedHermesConfig(home);
   const toolsets = Array.isArray(managed.toolsets) ? managed.toolsets : [];
-  assert.deepEqual(syncOwnerProjectsPlugins(managed, toolsets, true), { changed: false, pluginsChanged: false });
-  assert.equal(syncOwnerProjectsGatewaySettings(managed, { enabled: true, homeChannels: homes }), false);
+  assert.deepEqual(syncOwnerProjectsPlugins(managed, toolsets), { changed: false, pluginsChanged: false });
+  assert.equal(syncOwnerProjectsGatewaySettings(managed, { homeChannels: homes }), false);
   assert.equal(await writeMergedHermesConfig(home, managed), false, "no write for an unchanged config");
   assert.equal(readFileSync(file, "utf8"), bytes);
   assert.equal(statSync(file).mtimeMs, mtime);

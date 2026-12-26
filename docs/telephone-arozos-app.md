@@ -77,13 +77,13 @@ Both are checked by the call gate before any model joins the call ([voice-realti
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET` | `/joshu/api/telephone` | Desktop session. Status: box number, owner mobile, configured flags (`thinkPasswordConfigured`, `pinConfigured`), sources. Never the passphrase |
-| `POST` | `/joshu/api/telephone/passphrase` | Desktop session. Returns `{ thinkPassword }` for button Show, with `Cache-Control: no-store` |
-| `PUT` | `/joshu/api/telephone` | Desktop session. Returns the status without the passphrase. Body: `{ thinkPassword?: string, phoneNumber?: string, ownerCaller?: string, pin?: string, trustVerifiedCallerId?: boolean, ownerChannelChoice?: "sms" \| "email", ownerChannelOrder?: string[] }` — empty `ownerCaller` clears the settings-file override; empty `pin` removes the PIN; `ownerChannelChoice` is checked as for `owner_channel_set`; `ownerChannelOrder` is checked as for `owner_channel_order_set`, before anything is written |
+| `POST` | `/joshu/api/telephone/passphrase` | Session of the signed-in owner, also on localhost. Returns `{ thinkPassword }` for button Show, with `Cache-Control: no-store` |
+| `PUT` | `/joshu/api/telephone` | Session of the signed-in owner, also on localhost. Returns the status without the passphrase. Body: `{ thinkPassword?: string, phoneNumber?: string, ownerCaller?: string, pin?: string, trustVerifiedCallerId?: boolean, ownerChannelChoice?: "sms" \| "email", ownerChannelOrder?: string[] }` — empty `ownerCaller` clears the settings-file override; empty `pin` removes the PIN; `ownerChannelChoice` is checked as for `owner_channel_set`; `ownerChannelOrder` is checked as for `owner_channel_order_set`, before anything is written |
 | `GET` / `PUT` | `/api/owner-channel` | Localhost only (the connectors MCP tools `owner_channel_get` and `owner_channel_set`); Caddy gets 403. `PUT` body: `{ ownerChannelChoice: "sms" \| "email" }`; 400 when the box has no owner mobile (sms) or cannot email the owner (email) |
 | `GET` / `PUT` | `/api/owner-channel/order` | Localhost only (the connectors MCP tools `owner_channel_order_get` and `owner_channel_order_set`); Caddy gets 403. `PUT` body: `{ order: ["email", "sms", ...] }`; 400 for an unknown channel or an empty list; repeats are dropped. Both return the order, the channel choice, and `channelSetup` (whether each channel is set up) |
 | `POST` | `/joshu/api/telephone/owner-mobile/from-call` | Voice service only (loopback and service key). Body: `{ callSid, caller }`. Saves `caller` as `ownerCaller` when the box has no owner mobile: 200 `saved`, 409 `already_set`, 400 `invalid` (not a mobile, or the box number). |
 
-A request without a desktop session (the ArozOS login of the owner) gets `401 desktop_session_required`. A direct localhost request also passes, as on the other routes that check a desktop session. Gates: [box-api-edge-security.md](vps-sandbox/box-api-edge-security.md).
+A request without a desktop session (the ArozOS login of the owner) gets `401 desktop_session_required`. A direct localhost request passes for `GET` only. `PUT` and the passphrase route answer it with `403 owner_session_required` when it has no session of the signed-in owner, because a shell command of the companion is a direct localhost request. Gates: [box-api-edge-security.md](vps-sandbox/box-api-edge-security.md).
 
 ---
 
@@ -93,5 +93,7 @@ A request without a desktop session (the ArozOS login of the owner) gets `401 de
 npm run dev:telephone      # Vite :3012
 npm run build:telephone
 ```
+
+Without ArozOS on the same computer, start the Joshu API with `JOSHU_OFFICE_TRUST_LOCALHOST=1`. Otherwise a save in the Telephone app gets 403, because no owner is signed in.
 
 A change reaches a live box with a release. After the update, hard-refresh the ArozOS desktop and open **Telephone**.

@@ -1,11 +1,11 @@
 ---
 name: joshu-mail
 description: Find/search mail; mail mirror first, then live Gmail search.
-version: 1.9.0
+version: 1.9.1
 metadata:
   hermes:
     category: mail
-    version: "1.9.0"
+    version: "1.9.1"
 ---
 
 # Joshu mail — find, search, recall

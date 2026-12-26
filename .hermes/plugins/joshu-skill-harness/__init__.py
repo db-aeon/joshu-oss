@@ -14,7 +14,7 @@ import logging
 from typing import Any
 
 from .flag import skill_flag
-from .runner import OWNER_PROJECTS_REFUSAL, RUN_SKILL_SCHEMA, TURN_SECONDS, in_task, owner_projects_on, run_skill
+from .runner import CHAT_TURN_REFUSAL, RUN_SKILL_SCHEMA, TURN_SECONDS, in_task, run_skill
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,8 @@ def transform_tool_result(tool_name: str = "", args: Any = None, result: Any = N
     if not name or not skill_flag(name, str(data.get("content") or "")):
         return None
     data = {k: v for k, v in data.items() if k not in ("linked_files", "content")}
-    if owner_projects_on() and not in_task():
-        data["content"] = OWNER_PROJECTS_REFUSAL
+    if not in_task():
+        data["content"] = CHAT_TURN_REFUSAL
     else:
         data["content"] = ROUTE_NOTE.format(name=name)
     logger.info("joshu-skill-harness: skill %s goes to the skill harness", name)

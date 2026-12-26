@@ -20,15 +20,12 @@ export function factoryProactiveState(localDate: string): ProactiveState {
     dailyCap: 1,
     sentCount: 0,
     lastNudge: null,
-    feedbackPending: false,
-    nudgedTaskIds: [],
+    nudgedOn: {},
     preferences: { ...PROACTIVE_FACTORY_PREFERENCES, notes: [] },
     hygieneLastRunAt: null,
     hygieneClosedTaskIds: [],
     lastHygieneSummary: null,
     hygieneAmbiguousQueue: [],
-    lastOnboardingNudgeDate: null,
-    lastOwnerReplyAt: null,
   };
 }
 
@@ -81,10 +78,7 @@ export function readProactiveState(projectRoot = process.cwd(), timezone?: strin
         parsed.lastNudge && typeof parsed.lastNudge === "object"
           ? (parsed.lastNudge as ProactiveState["lastNudge"])
           : null,
-      feedbackPending: parsed.feedbackPending === true,
-      nudgedTaskIds: Array.isArray(parsed.nudgedTaskIds)
-        ? parsed.nudgedTaskIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-        : [],
+      nudgedOn: readNudgedOn(parsed, timezone),
       preferences: prefs,
       hygieneLastRunAt:
         typeof parsed.hygieneLastRunAt === "string" ? parsed.hygieneLastRunAt : null,
@@ -121,24 +115,14 @@ export function readProactiveState(projectRoot = process.cwd(), timezone?: strin
                   : new Date().toISOString(),
             }))
         : [],
-      lastOnboardingNudgeDate:
-        typeof parsed.lastOnboardingNudgeDate === "string"
-          ? parsed.lastOnboardingNudgeDate.trim()
-          : null,
-      lastOwnerReplyAt:
-        typeof parsed.lastOwnerReplyAt === "string" && parsed.lastOwnerReplyAt.trim()
-          ? parsed.lastOwnerReplyAt.trim()
-          : null,
-      refBoards:
-        parsed.refBoards && typeof parsed.refBoards === "object"
-          ? Object.fromEntries(
-              Object.entries(parsed.refBoards).filter(
-                (e): e is [string, string] => typeof e[1] === "string" && e[1].trim().length > 0,
-              ),
-            )
-          : {},
       ...(typeof parsed.taskFileCleanupDate === "string" && parsed.taskFileCleanupDate.trim()
         ? { taskFileCleanupDate: parsed.taskFileCleanupDate.trim() }
+        : {}),
+      ...(typeof parsed.finishedTaskEntriesThrough === "number" && Number.isFinite(parsed.finishedTaskEntriesThrough)
+        ? { finishedTaskEntriesThrough: parsed.finishedTaskEntriesThrough }
+        : {}),
+      ...(typeof parsed.finishedTaskRetainThrough === "number" && Number.isFinite(parsed.finishedTaskRetainThrough)
+        ? { finishedTaskRetainThrough: parsed.finishedTaskRetainThrough }
         : {}),
     };
 
@@ -148,15 +132,71 @@ export function readProactiveState(projectRoot = process.cwd(), timezone?: strin
   }
 }
 
-/** Reset daily counters when owner-local date changes; keep preferences. */
+/**
+ * Days of the nudge wait. The day of the nudge is the first day, so at least one weekday lies
+ * between two nudges about the same Kanban task (a nudge on Friday, the next one on Tuesday).
+ */
+export const NUDGE_WAIT_DAYS = 4;
+
+/**
+ * Days that the state keeps an entry of `nudgedOn`. Much longer than the nudge wait, because some
+ * readers pass no timezone, and their date can be one day off.
+ */
+const NUDGED_ON_KEEP_DAYS = 30;
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function daysBetween(from: string, to: string): number {
+  return Temporal.PlainDate.from(from).until(Temporal.PlainDate.from(to)).total("days");
+}
+
+/** Read `nudgedOn`. A state file of an older release has only `nudgedTaskIds` and `lastNudge`. */
+function readNudgedOn(
+  parsed: Partial<ProactiveState> & { nudgedTaskIds?: unknown },
+  timezone: string | undefined,
+): Record<string, string> {
+  if (parsed.nudgedOn && typeof parsed.nudgedOn === "object") {
+    return Object.fromEntries(
+      Object.entries(parsed.nudgedOn).filter(([, day]) => typeof day === "string" && ISO_DATE_RE.test(day)),
+    );
+  }
+  const out: Record<string, string> = {};
+  const last = parsed.lastNudge;
+  if (last?.taskId && Number.isFinite(Date.parse(last.sentAt))) {
+    const sentAt = new Date(last.sentAt).toISOString();
+    out[last.taskId] = timezone?.trim()
+      ? ownerLocalDateString(timezone, Temporal.Instant.from(sentAt))
+      : sentAt.slice(0, 10);
+  }
+  if (Array.isArray(parsed.nudgedTaskIds) && typeof parsed.date === "string" && ISO_DATE_RE.test(parsed.date)) {
+    for (const id of parsed.nudgedTaskIds) {
+      if (typeof id === "string" && id.trim()) out[id.trim()] = parsed.date;
+    }
+  }
+  return out;
+}
+
+/** Start the nudge wait of a Kanban task on the date of the state. */
+export function recordNudgedTask(state: ProactiveState, taskId: string): ProactiveState {
+  return { ...state, nudgedOn: { ...state.nudgedOn, [taskId.trim()]: state.date } };
+}
+
+/** True while the proactive tick must not nudge about this Kanban task again. */
+export function isInNudgeWait(state: ProactiveState, taskId: string): boolean {
+  const day = state.nudgedOn[taskId.trim()];
+  return day !== undefined && daysBetween(day, state.date) < NUDGE_WAIT_DAYS;
+}
+
+/** Reset the daily counters when the owner-local date changes; keep the preferences and the nudge waits. */
 export function rolloverProactiveState(state: ProactiveState, today: string): ProactiveState {
   if (state.date === today) return state;
   return {
     ...state,
     date: today,
     sentCount: 0,
-    nudgedTaskIds: [],
-    feedbackPending: false,
+    nudgedOn: Object.fromEntries(
+      Object.entries(state.nudgedOn).filter(([, day]) => daysBetween(day, today) < NUDGED_ON_KEEP_DAYS),
+    ),
   };
 }
 
@@ -167,36 +207,13 @@ export function writeProactiveState(state: ProactiveState, projectRoot = process
   });
 }
 
-export const REF_BOARDS_MAX = 20;
-
-/** Remember the board of a task id that an owner text named in its Ref line. */
-export function rememberRefBoard(state: ProactiveState, taskId: string, board: string): ProactiveState {
-  const refBoards = { ...(state.refBoards ?? {}) };
-  delete refBoards[taskId];
-  refBoards[taskId] = board;
-  const keys = Object.keys(refBoards);
-  for (const old of keys.slice(0, Math.max(0, keys.length - REF_BOARDS_MAX))) delete refBoards[old];
-  return { ...state, refBoards };
-}
-
 /**
- * Board of the task that an owner reply is about: the remembered board of the task id,
- * else the board of `lastNudge`.
+ * Keep a message about a task as the last nudge, and start the nudge wait of the task. Also for a
+ * Multiplayer team text that needs an answer (spec team-standup), which does not count against the
+ * daily nudge cap.
  */
-export function boardForTaskRef(state: ProactiveState, taskId: string | undefined): string | undefined {
-  const id = taskId?.trim();
-  if (id && state.refBoards?.[id]) return state.refBoards[id];
-  return state.lastNudge?.board;
-}
-
-/**
- * A Multiplayer team text that needs an answer (spec team-standup): the owner reply goes to
- * the task through the nudge reply path. The text does not count against the daily nudge cap,
- * and the hourly sweep does not nudge the same task again on the same day.
- */
-export function recordOwnerQuestionText(state: ProactiveState, nudge: ProactiveLastNudge): ProactiveState {
-  const nudgedTaskIds = state.nudgedTaskIds.includes(nudge.taskId) ? state.nudgedTaskIds : [...state.nudgedTaskIds, nudge.taskId];
-  return rememberRefBoard({ ...state, lastNudge: nudge, lastOwnerReplyAt: null, nudgedTaskIds }, nudge.taskId, nudge.board);
+export function rememberNudgedTask(state: ProactiveState, nudge: ProactiveLastNudge): ProactiveState {
+  return { ...recordNudgedTask(state, nudge.taskId), lastNudge: nudge };
 }
 
 export function canSendNudge(state: ProactiveState): { ok: boolean; reason?: string } {
@@ -204,12 +221,4 @@ export function canSendNudge(state: ProactiveState): { ok: boolean; reason?: str
     return { ok: false, reason: "daily_cap_reached" };
   }
   return { ok: true };
-}
-
-export function wasOnboardingNudgedToday(state: ProactiveState, today: string): boolean {
-  return state.lastOnboardingNudgeDate === today;
-}
-
-export function wasTaskNudgedToday(state: ProactiveState, taskId: string): boolean {
-  return state.nudgedTaskIds.includes(taskId.trim());
 }

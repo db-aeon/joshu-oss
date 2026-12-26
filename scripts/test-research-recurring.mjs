@@ -124,6 +124,7 @@ async function testPlan() {
   assert.match(requests[0].messages[1].content, /Notes of the owner: CLARA Analytics, not Hippo/);
   // The search terms (change research-keyword-expansion).
   assert.match(requests[0].messages[0].content, /named_terms: each company, product, person, or concept that the owner names/);
+  assert.match(requests[0].messages[0].content, /social_query: two to four words, never more/);
   assert.match(requests[0].messages[0].content, /expanded_terms: the search terms that the owner most likely wants/);
   assert.equal(fallback.namedTerms, undefined, "the fallback plan has no search terms, so the next run fills them in");
   const named = ["CLARA Analytics", " clara  analytics ", "", ...Array.from({ length: 6 }, (_, i) => `Named ${i}`)];
@@ -273,6 +274,12 @@ async function testOldIds() {
       assert.equal(run.sources.find((s) => s.name === id)?.state, "returned items", id);
       assert.ok(run.items.some((i) => i.source === id), `${id} items`);
     }
+
+    // A saved lane plan with a long social query: the run searches the short one, and no names (issue #245).
+    const longRouter = fakeRouter();
+    const longLane = { ...saved.lanes[0], plan: { ...saved.lanes[0].plan, socialQuery: "insurance claims AI Clara Analytics Lawdify", namedTerms: ["Clara Analytics", "Lawdify"] } };
+    await collectRun([{ lane: longLane, sources, period }], Date.now() + 10_000, { exa, sourceSearch: null, social: { client: longRouter.client, home } });
+    assert.deepEqual(longRouter.calls.map((c) => c.params.query), Array(3).fill("insurance claims AI"));
 
     // A `goal:` source and the extra goals of a lane plan.
     assert.deepEqual(parseSources(["web", "goal:Prediction  market odds"]), ["web", "goal:prediction market odds"]);

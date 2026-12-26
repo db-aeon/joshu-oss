@@ -1,10 +1,10 @@
 ---
 name: ea-mail-track
-description: Mail tracks and filing rules: link, match, reconcile.
+description: "Mail tracks and filing rules: link, match, reconcile."
 metadata:
   hermes:
     category: executive-assistant
-    version: "1.1.0"
+    version: "1.1.2"
   joshu:
     split_from: ea-playbook
 ---
@@ -122,7 +122,7 @@ When `mail_handoff_track_task` adds an email to a **blocked** track, Joshu unblo
    - **The email settles the matter** → `kanban_complete` with a one-line summary that cites the email.
    - **The owner must decide or act** → `kanban_block(reason="awaiting owner — <decision or action>", kind="needs_input")`. Name the decision or the action, for example "awaiting owner — send Riley the referral link". The owner gets a proactive nudge only for tasks with `kind="needs_input"`.
    - **The track waits on an external party** → `kanban_block(reason="awaiting reply: <who and what>")` without `kind`.
-   - **Never** pass `kind="dependency"` on a `mail_track` card. `dependency` means that the card waits on another task. A track has no parent task, so the card goes back to `ready` and a new worker starts again and again. For an outside party, use a block without `kind`.
+   - **Never** pass `kind="dependency"` on a `mail_track` card. `dependency` means that the card waits on another task, and a track has no parent task. For an outside party, use a block without `kind`.
 4. `agent_authorized: false` / `allowed_actions: file` limits only outgoing email. A worker without authorization still reads, files, completes, and blocks.
 
 **Handoff from the owner.** When the `from:` of the newest `mail_handoff:` block is the owner, the owner answered the thread from owner Gmail, and the companion was not a recipient. Joshu made this handoff without mail ingress. The owner already acted, so do not block again with the same owner question. Read what the owner wrote: when the owner settled the matter, complete the track; when the owner now waits on the other party, block with `awaiting reply: <who and what>` without `kind`. When the newest message of the mail mirror is an email that the companion sent, block again as before.
@@ -132,11 +132,11 @@ When `mail_handoff_track_task` adds an email to a **blocked** track, Joshu unblo
 Workers on **`project-<slug>`** boards (including **`kind: mail_track`** cards and auto-decomposed children) **must not**:
 
 - Call **`nylas_send_message`** to negotiate meetings or offer calendar slots
-- Call **`nylas_send_message`** to answer owner asks (that is **`ea-owner-reply`**)
+- Call **`nylas_send_message`** to answer owner asks (a companion turn or a task of the owner does that)
 - Call **`google_calendar_find_free_slots`** for counterparty scheduling
 - Create parallel "Schedule … call" work that duplicates **`ea-scheduling`**
 
-**Scheduling execution lives only on board `ea-scheduling`.** **Owner replies live only on `ea-owner-reply`.** Project workers file docs, update `todo.md` / journal, and **`mail_*` track** state. If scheduling is needed, ingress should already have spawned **`scheduling_create_meeting_task`** (or owner review path C). If the owner asked the companion by email, a companion turn answers it (owner projects on), or ingress spawned **`owner_reply_create_task`** (path D, owner projects off). If you discover missing owner-reply on a project card, **`owner_reply_list_tasks`** by `thread_id` — hand off; do **not** send from the project board.
+**Scheduling execution lives only on board `ea-scheduling`.** Project workers file docs, update `todo.md` / journal, and **`mail_*` track** state. If scheduling is needed, ingress should already have spawned **`scheduling_create_meeting_task`** (or owner review path C). If the owner asked the companion by email, a companion turn answers it. Do **not** send that answer from the project board.
 
 If a project card title looks like scheduling but **`ea-scheduling`** already has an open/blocked meeting for that thread → **`kanban_complete`** with metadata `duplicate_of: <meeting task_id>` and a comment — do not compete with the meeting worker.
 
@@ -153,6 +153,6 @@ If **`connectors_status`**, **`mail_*`**, **`scheduling_*`**, or **`owner_reply_
 
 The dispatcher will retry after Joshu/MCP recovers (supervisor + gateway reload).
 
-Use **`mail_*` MCP** for project tracks. Use **`scheduling_*` MCP** for meeting tasks on `ea-scheduling`. Use **`owner_reply_*` MCP** for owner→agent deliverable replies on `ea-owner-reply`.
+Use **`mail_*` MCP** for project tracks. Use **`scheduling_*` MCP** for meeting tasks on `ea-scheduling`. Board `ea-owner-reply` holds older cards only; hand off later mail of such a card with `owner_reply_handoff_task`.
 
 **Do not** load `ea-project-kanban` on mail ingress — that skill is for user-initiated multi-step / HITL campaigns only.

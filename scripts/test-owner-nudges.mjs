@@ -1,6 +1,6 @@
 #!/usr/bin/env npx tsx
 /**
- * Unit tests: nudges with switch JOSHU_OWNER_PROJECTS on (change owner-projects, capability
+ * Unit tests: nudges (change owner-projects, capability
  * owner-nudge, tasks 8.1, 8.2, the nudge part of 6.4, and the morning cleanup of task 2.6).
  * Fake task service, fake owner outbox, fake Hermes compose. No network.
  *
@@ -14,6 +14,7 @@ import path from "node:path";
 import express from "express";
 import { Temporal } from "@js-temporal/polyfill";
 
+import { cancelHandoff, createHandoff, handoffUrlForRecord } from "../src/browserHandoff/store.js";
 import { buildComposeUserPrompt, setProactiveHermesRunner, stripRefLines } from "../src/proactive/composeMessage.js";
 import { setOwnerOutboxForTests } from "../src/proactive/ownerOutbox.js";
 import { registerProactiveRoutes } from "../src/proactive/routes.js";
@@ -77,6 +78,9 @@ function fakeTasks(list) {
     out.cleanups += 1;
     return { removed: [] };
   };
+  out.writeFinishedTaskEntries = async () => ({ written: [], failed: [], through: null, boards: [] });
+  out.saveFinishedTaskEntries = async () => ({ saved: [], error: null, through: null });
+  out.archiveQuietProjectBoards = async () => ({ archived: [], failed: [] });
   return out;
 }
 
@@ -84,7 +88,7 @@ const emptyRecord = { recent: async () => [] };
 
 /** Environment for a tick: no calendar check, no AROZ_DATA override, and an empty Hermes home. */
 async function withTickEnv(box, fn) {
-  const keys = ["AROZ_DATA", "JOSHU_AROZ_USER", "JOSHU_STATE_DIR", "HERMES_HOME", "COMPOSIO_API_KEY", "JOSHU_OWNER_PROJECTS"];
+  const keys = ["AROZ_DATA", "JOSHU_AROZ_USER", "JOSHU_STATE_DIR", "HERMES_HOME", "COMPOSIO_API_KEY"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   for (const k of keys) delete process.env[k];
   process.env.HERMES_HOME = path.join(box.root, "hermes-empty");
@@ -122,7 +126,6 @@ const todayLA = Temporal.Now.zonedDateTimeISO("America/Los_Angeles").toPlainDate
 const noonLA = todayLA.toZonedDateTime({ timeZone: "America/Los_Angeles", plainTime: "12:00" }).toInstant();
 const tickOpts = (box, tasks, extra = {}) => ({
   projectRoot: box.root,
-  ownerProjects: true,
   ownerTasks: tasks,
   messageRecord: emptyRecord,
   now: noonLA,
@@ -182,9 +185,9 @@ test("a nudge about the open question of a task goes through the owner outbox wi
     assert.doesNotMatch(composes[0], /Append final line exactly/);
     const state = JSON.parse(fs.readFileSync(box.stateFile, "utf8"));
     assert.equal(state.sentCount, 1);
-    assert.equal(state.feedbackPending, false, "no reply words: an owner text is never read as nudge feedback");
+    assert.equal("feedbackPending" in state, false, "no reply words: an owner text is never read as nudge feedback");
     assert.equal(state.lastNudge.channel, "sms");
-    assert.ok(state.nudgedTaskIds.includes("t_aa000001"));
+    assert.equal(state.nudgedOn.t_aa000001, todayLA.toString());
     // The limit of the day holds: the next tick sends nothing.
     const again = await runProactiveTick(tickOpts(box, tasks));
     assert.equal(again.reason, "daily_cap_reached", JSON.stringify(again));
@@ -210,16 +213,13 @@ test("Nudge by email: the compose prompt asks for an outbound email and for the 
 
 test("Nudge by SMS and by chat: the compose names the channel, no reference line and no reply word", () => {
   const candidate = { taskId: "t_aa000001", board: "project-x", title: "Hotel", status: "blocked", blockReason: "Hilton or Hyatt?", rankScore: 1, rankSignals: {} };
-  const sms = buildComposeUserPrompt({ kind: "nudge", candidate, channel: "sms", ownerProjects: true });
+  const sms = buildComposeUserPrompt({ candidate, channel: "sms" });
   assert.match(sms, /^Compose an outbound SMS to the box owner/);
   assert.doesNotMatch(sms, /Ref: pj/);
   assert.doesNotMatch(sms, /Weave feedback/);
   assert.match(sms, /Do not add a reference line\. Do not ask the owner to reply with a fixed word/);
-  const chat = buildComposeUserPrompt({ kind: "nudge", candidate, channel: "chat", ownerProjects: true });
+  const chat = buildComposeUserPrompt({ candidate, channel: "chat" });
   assert.match(chat, /^Compose an outbound chat message to the box owner/);
-  // Switch off: the old prompt keeps its reference line (old path unchanged).
-  const old = buildComposeUserPrompt({ kind: "nudge", candidate, channel: "sms" });
-  assert.match(old, /Append final line exactly: Ref: pj\/t_aa000001/);
   assert.equal(stripRefLines("Hi.\nRef: pj/t_1\n"), "Hi.");
 });
 
@@ -240,6 +240,101 @@ test("a task whose question went to the owner in the past 12 hours gets no nudge
     const result = await runProactiveTick(tickOpts(box, fakeTasks([task({})]), { messageRecord: record }));
     assert.equal(result.reason, "no_candidates", JSON.stringify(result));
     assert.equal(outbox.length, 0);
+  });
+});
+
+/** A tick `days` after today at noon. */
+const tickOn = (box, tasks, days) =>
+  runProactiveTick(tickOpts(box, tasks, { now: todayLA.add({ days }).toZonedDateTime({ timeZone: "America/Los_Angeles", plainTime: "12:00" }).toInstant() }));
+
+test("Nudge wait: another task gets the next nudge, and one task alone comes back after 4 days", async () => {
+  const box = makeBox("wait");
+  await withTickEnv(box, async ({ outbox }) => {
+    const tasks = fakeTasks([
+      task({ taskId: "t_a", createdAt: new Date().toISOString() }),
+      task({ taskId: "t_b", createdAt: new Date(Date.now() - 90 * 3_600_000).toISOString() }),
+    ]);
+    const ids = [];
+    for (const day of [0, 1, 2, 3, 4]) {
+      const result = await tickOn(box, tasks, day);
+      ids.push(result.action === "sent" ? result.candidate.taskId : result.reason);
+    }
+    assert.deepEqual(ids, ["t_a", "t_b", "no_candidates", "no_candidates", "t_a"]);
+    assert.equal(outbox.length, 3);
+  });
+});
+
+test("Several nudges each day: one task gets one nudge", async () => {
+  const box = makeBox("cap3");
+  fs.writeFileSync(box.stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(box.stateFile, "utf8")), dailyCap: 3 }));
+  await withTickEnv(box, async ({ outbox }) => {
+    const tasks = fakeTasks([task({})]);
+    assert.equal((await tickOn(box, tasks, 0)).action, "sent");
+    assert.equal((await tickOn(box, tasks, 0)).reason, "no_candidates");
+    assert.equal(outbox.length, 1);
+  });
+});
+
+test("Declined nudges: at most 3 composes in one run, nothing goes out, and the next run takes the next task", async () => {
+  const box = makeBox("declined");
+  box.composeReply = "**NO_NUDGE: the party was on Tuesday**";
+  await withTickEnv(box, async ({ outbox, composes }) => {
+    const tasks = fakeTasks(["t_1", "t_2", "t_3", "t_4"].map((taskId, i) => task({ taskId, createdAt: new Date(Date.now() - i * 3_600_000).toISOString() })));
+    const result = await tickOn(box, tasks, 0);
+    assert.equal(result.action, "skipped", JSON.stringify(result));
+    assert.equal(result.reason, "nothing_to_ask");
+    assert.deepEqual(result.declined.map((d) => d.taskId), ["t_1", "t_2", "t_3"]);
+    assert.match(result.declined[0].reason, /^the party was on Tuesday/);
+    assert.equal(composes.length, 3);
+    assert.equal(outbox.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(box.stateFile, "utf8")).sentCount, 0);
+    box.composeReply = "Hi Pat, the Hilton or the Hyatt?";
+    const next = await tickOn(box, tasks, 0);
+    assert.equal(next.action, "sent");
+    assert.equal(next.candidate.taskId, "t_4");
+  });
+});
+
+test("Expired sign-in link: no link in the prompt, in the nudge, or in the fixed text", async () => {
+  const box = makeBox("link");
+  await withTickEnv(box, async ({ outbox, composes }) => {
+    const record = createHandoff(box.root, { pageUrl: "https://x.test", pageTitle: "X", instructions: "Sign in" });
+    const url = handoffUrlForRecord(record);
+    const tasks = fakeTasks([task({ question: `Sign in here: ${url} (good until 10:16 pm)` }), task({ taskId: "t_b", question: `Sign in: ${url}`, createdAt: "2026-01-01T00:00:00Z" })]);
+    assert.equal((await tickOn(box, tasks, 0)).action, "sent");
+    assert.ok(composes[0].includes(url), "the link of a pending browser handoff stays");
+    cancelHandoff(box.root, record.id);
+    assert.equal((await tickOn(box, tasks, 1)).candidate.taskId, "t_b");
+    assert.doesNotMatch(composes[1], /\/handoff\//);
+    assert.match(composes[1], /Open question: Sign in: \[link expired\]/);
+    assert.match(composes[1], /ask the owner to write back when they are ready/);
+    setProactiveHermesRunner(null);
+    assert.equal((await tickOn(box, tasks, 4)).action, "sent");
+    assert.equal(
+      outbox.at(-1).text,
+      'Hi Pat, "Hotel for the Chicago trip" waits on you, and the link that I sent for it has expired. Write me when you are ready, and I\'ll send a new one.',
+    );
+  });
+});
+
+test("A failed send after a declined nudge keeps the nudge wait of the declined task only", async () => {
+  const box = makeBox("declined-fail");
+  await withTickEnv(box, async () => {
+    setProactiveHermesRunner({
+      ensureGatewayReady: async () => {},
+      streamHermesChat: async (req) => ({ finalText: req.messages.at(-1).content.includes("Task one") ? "NO_NUDGE: over" : "Hi Pat." }),
+    });
+    setOwnerOutboxForTests(async () => ({ ok: false, error: "disk full" }), async () => "sms");
+    const tasks = fakeTasks([
+      task({ taskId: "t_a", title: "Task one", createdAt: new Date().toISOString() }),
+      task({ taskId: "t_b", title: "Task two", createdAt: new Date(Date.now() - 50 * 3_600_000).toISOString() }),
+    ]);
+    const result = await tickOn(box, tasks, 0);
+    assert.equal(result.action, "error", JSON.stringify(result));
+    assert.deepEqual(result.declined, [{ taskId: "t_a", reason: "over" }]);
+    const state = JSON.parse(fs.readFileSync(box.stateFile, "utf8"));
+    assert.deepEqual(Object.keys(state.nudgedOn), ["t_a"]);
+    assert.equal(state.sentCount, 0);
   });
 });
 
@@ -270,7 +365,7 @@ test("morning cleanup of task files: once each owner-local day, at or after 06:0
   assert.equal(next.taskFileCleanupDate, undefined, "a failed cleanup runs again at the next tick");
 });
 
-test("the tick runs the morning cleanup with the switch on once a day and keeps the date; the switch off runs none", async () => {
+test("the tick runs the morning cleanup once a day and keeps the date", async () => {
   const box = makeBox("cleanup");
   await withTickEnv(box, async () => {
     const tasks = fakeTasks([]);
@@ -278,12 +373,6 @@ test("the tick runs the morning cleanup with the switch on once a day and keeps 
     await runProactiveTick(tickOpts(box, tasks));
     assert.equal(tasks.cleanups, 1);
     assert.equal(JSON.parse(fs.readFileSync(box.stateFile, "utf8")).taskFileCleanupDate, todayLA.toString());
-    // Switch off: no cleanup and no task read.
-    const off = fakeTasks([task({})]);
-    off.listTasks = async () => assert.fail("the switch off reads no tasks");
-    const result = await runProactiveTick({ ...tickOpts(box, off), ownerProjects: false });
-    assert.equal(off.cleanups, 0);
-    assert.notEqual(result.action, "sent");
   });
 });
 
@@ -307,7 +396,7 @@ test("the plain-word nudge settings: more, fewer, evenings, weekends", () => {
 
 test("Fewer nudges: after \"Send me fewer nudges\" the settings allow at most one nudge each day", async () => {
   const box = makeBox("fewer");
-  const keys = ["AROZ_DATA", "JOSHU_AROZ_USER", "JOSHU_STATE_DIR", "JOSHU_OWNER_PROJECTS"];
+  const keys = ["AROZ_DATA", "JOSHU_AROZ_USER", "JOSHU_STATE_DIR"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   for (const k of keys) delete process.env[k];
   const state = { ...factoryProactiveState("2026-11-30"), dailyCap: 3, preferences: { ...factoryProactiveState("x").preferences, allowMorePerDay: true } };
@@ -323,8 +412,6 @@ test("Fewer nudges: after \"Send me fewer nudges\" the settings allow at most on
   const url = `http://127.0.0.1:${server.address().port}/joshu/api/proactive/settings`;
   const post = (body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
   try {
-    assert.equal((await post({ nudges: "fewer" })).status, 404, "the route is off with the switch off");
-    process.env.JOSHU_OWNER_PROJECTS = "on";
     // The companion read "Send me fewer nudges" and called nudge_settings with nudges fewer.
     const out = await post({ nudges: "fewer" });
     assert.equal(out.status, 200, JSON.stringify(out.body));
@@ -342,6 +429,33 @@ test("Fewer nudges: after \"Send me fewer nudges\" the settings allow at most on
     }
     fs.rmSync(box.root, { recursive: true, force: true });
   }
+});
+
+test("POST /api/proactive/nudge answers a declined nudge with 409 and starts the nudge wait", async () => {
+  const box = makeBox("declined-route");
+  box.composeReply = "NO_NUDGE: the party was on Tuesday";
+  await withTickEnv(box, async ({ outbox }) => {
+    const tasks = fakeTasks([task({ taskId: "t_a" })]);
+    const app = express();
+    const router = express.Router();
+    router.use(express.json());
+    registerProactiveRoutes(router, { projectRoot: box.root, ownerTasks: tasks });
+    app.use("/joshu", router);
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const post = async () => {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/joshu/api/proactive/nudge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      return { status: res.status, body: await res.json() };
+    };
+    try {
+      assert.deepEqual(await post(), { status: 409, body: { ok: false, error: "nudge_declined", reason: "the party was on Tuesday" } });
+      assert.equal((await post()).body.error, "no_candidate");
+      assert.equal(outbox.length, 0);
+    } finally {
+      server.close();
+    }
+  });
 });
 
 let failed = 0;

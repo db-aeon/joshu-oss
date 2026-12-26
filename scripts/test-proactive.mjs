@@ -1,47 +1,37 @@
 #!/usr/bin/env npx tsx
 /**
- * Unit tests: proactive Joshu (block reasons, working hours, feedback, state, stale dates).
+ * Unit tests: proactive Joshu (working hours, daily cap, state, stale dates, hygiene). The nudge itself
+ * is in scripts/test-owner-nudges.mjs.
  *
  * Usage: npm run test:proactive
  */
 import assert from "node:assert/strict";
 import { Temporal } from "@js-temporal/polyfill";
 
-import { parseProactiveTaskRef } from "../src/proactive/blockReason.js";
-import {
-  applyProactiveFeedbackKeyword,
-  parseFeedbackKeyword,
-  parseTaskActionKeyword,
-} from "../src/proactive/feedback.js";
 import {
   buildComposeUserPrompt,
-  ensureCadenceHintLine,
-  PROACTIVE_CADENCE_HINT,
   proactiveComposeSessionKey,
-  setProactiveHermesRunner,
 } from "../src/proactive/composeMessage.js";
-import { deliverProactiveNudge } from "../src/proactive/delivery.js";
-import { ownerTextChannelFor } from "../src/ownerTextChannel.js";
 import { isWithinProactiveWindow, parseMinutesSinceMidnight } from "../src/proactive/workingHours.js";
 import {
   canSendNudge,
   factoryProactiveState,
+  isInNudgeWait,
+  readProactiveState,
+  recordNudgedTask,
   rolloverProactiveState,
+  writeProactiveState,
 } from "../src/proactive/state.js";
-import { applySentNudge, runProactiveTick } from "../src/proactive/tick.js";
+import { applySentNudge, runMorningTaskFileCleanup, runProactiveTick } from "../src/proactive/tick.js";
 import { extractHardDates, isDateStaleForNudge } from "../src/proactive/stale.js";
 import { rankCandidate, isProjectActiveForNudge } from "../src/proactive/prioritize.js";
 import { extractSchedulingTaskIdsFromText } from "../src/proactive/schedulingHandoff.js";
 import { proactiveResolveSessionKey, buildProactiveResolveSystemMessage } from "../src/proactive/resolveOwnerReply.js";
-import {
-  shouldRouteOwnerReplyToProactiveResolve,
-  resolveProactiveFollowUpWindowMs,
-} from "../src/proactive/ownerReplyRouting.js";
 import { resolveSmsHermesTimeoutMs, SMS_HERMES_TIMEOUT_MS_DEFAULT } from "../src/twilioSmsConfig.js";
 import { normalizeKanbanCreatedAtMs } from "../src/proactive/crossBoardKanban.js";
-import { isOwnerQuestion, toProactiveCandidate } from "../src/proactive/sweep.js";
 import { sortHygieneCandidates } from "../src/proactive/hygienePrepare.js";
-import { pickTopStaleReviewCandidate, recordHygieneRun } from "../src/proactive/hygieneRecord.js";
+import { recordHygieneRun } from "../src/proactive/hygieneRecord.js";
+import { listKanbanBoardSlugs } from "../src/proactive/boards.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -53,19 +43,6 @@ const defaultPrefs = {
   offHoursAskedAt: null,
   notes: [],
 };
-
-// task ref parse
-{
-  assert.deepEqual(parseProactiveTaskRef("ok Ref: pj/t_abc123 thanks"), { taskId: "t_abc123" });
-  assert.equal(parseProactiveTaskRef("no ref here"), null);
-}
-
-// task action keywords
-{
-  assert.equal(parseTaskActionKeyword("DONE"), "DONE");
-  assert.equal(parseTaskActionKeyword("  close "), "CLOSE");
-  assert.equal(parseTaskActionKeyword("maybe keep"), null);
-}
 
 // working hours
 {
@@ -84,12 +61,7 @@ const defaultPrefs = {
 {
   let state = factoryProactiveState("2026-09-07");
   assert.equal(canSendNudge(state).ok, true);
-  state = applySentNudge(state, {
-    taskId: "t_x",
-    board: "ea-scheduling",
-    sentAt: new Date().toISOString(),
-    channel: "sms",
-  });
+  state = applySentNudge(state, { taskId: "t_x", sentAt: new Date().toISOString(), channel: "sms" });
   assert.equal(state.sentCount, 1);
   assert.equal(canSendNudge(state).ok, false);
 }
@@ -104,11 +76,50 @@ const defaultPrefs = {
   assert.equal(rolled.dailyCap, 1);
 }
 
-// feedback keywords (sync apply — no Hermes compose)
+// nudge wait (change nudge-repeat-wait, spec owner-nudge)
 {
-  const fb = applyProactiveFeedbackKeyword("MORE");
-  assert.equal(fb.ok, true);
-  assert.equal(fb.state?.preferences.allowMorePerDay, true);
+  // Scenario "The weekend does not make two nudges in a row": nudge on Friday 2026-12-11.
+  const friday = recordNudgedTask(factoryProactiveState("2026-12-11"), "t_a");
+  const waits = (day) => isInNudgeWait(rolloverProactiveState(friday, day), "t_a");
+  assert.equal(isInNudgeWait(friday, "t_a"), true, "the same day");
+  assert.equal(waits("2026-12-14"), true, "Monday");
+  assert.equal(waits("2026-12-15"), false, "Tuesday");
+  assert.equal(isInNudgeWait(friday, "t_b"), false);
+  // A reader without a timezone can be one day ahead: the entry of tomorrow still counts.
+  assert.equal(isInNudgeWait({ ...friday, date: "2026-12-10" }, "t_a"), true);
+  // The state keeps an entry for 30 days.
+  assert.ok("t_a" in rolloverProactiveState(friday, "2027-01-09").nudgedOn);
+  assert.deepEqual(rolloverProactiveState(friday, "2027-01-10").nudgedOn, {});
+}
+
+// Requirement "The nudge wait survives an update of the box": a state file of an older release.
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "proactive-nudge-update-"));
+  const stateDir = process.env.JOSHU_STATE_DIR;
+  delete process.env.JOSHU_STATE_DIR;
+  const file = path.join(root, ".joshu", "proactive", "state.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const { nudgedOn: _new, ...old } = factoryProactiveState("2026-12-10");
+  const now = Temporal.Now.zonedDateTimeISO("America/Los_Angeles").with({ hour: 21 });
+  const write = (extra) => fs.writeFileSync(file, JSON.stringify({ ...old, ...extra }));
+  try {
+    // 21:00 in Los Angeles is the next day in UTC: the owner-local date counts.
+    write({ date: now.subtract({ days: 5 }).toPlainDate().toString(), nudgedTaskIds: [], lastNudge: { taskId: "t_a", board: "project-x", sentAt: now.subtract({ days: 1 }).toInstant().toString(), channel: "sms" } });
+    const state = readProactiveState(root, "America/Los_Angeles");
+    assert.deepEqual(state.nudgedOn, { t_a: now.subtract({ days: 1 }).toPlainDate().toString() });
+    assert.equal(isInNudgeWait(state, "t_a"), true);
+    const day = now.subtract({ days: 2 }).toPlainDate().toString();
+    write({ date: day, nudgedTaskIds: ["t_b"], lastNudge: null });
+    assert.deepEqual(readProactiveState(root, "America/Los_Angeles").nudgedOn, { t_b: day });
+    // Broken values do not stop the read.
+    write({ nudgedOn: { t_c: 7, t_d: "soon" }, dailyCap: 3 });
+    const broken = readProactiveState(root, "America/Los_Angeles");
+    assert.deepEqual(broken.nudgedOn, {});
+    assert.equal(broken.dailyCap, 3);
+  } finally {
+    if (stateDir !== undefined) process.env.JOSHU_STATE_DIR = stateDir;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 
 // stale date extraction + nudge exclusion
@@ -194,7 +205,7 @@ const defaultPrefs = {
   assert.equal(sorted[0]?.task_id, "t_old");
 }
 
-// hygiene record + stale_review queue
+// hygiene record
 {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "proactive-hygiene-"));
   const state = recordHygieneRun(root, {
@@ -206,24 +217,7 @@ const defaultPrefs = {
   assert.ok(state.hygieneLastRunAt);
   assert.ok(state.hygieneClosedTaskIds?.includes("t_done"));
   assert.equal(state.hygieneAmbiguousQueue?.length, 1);
-  const stale = pickTopStaleReviewCandidate(state);
-  assert.equal(stale?.taskId, "t_maybe");
   fs.rmSync(root, { recursive: true, force: true });
-}
-
-// feedback keywords — short fuzzy replies
-{
-  assert.equal(parseFeedbackKeyword("MORE"), "MORE");
-  assert.equal(parseFeedbackKeyword("more please"), "MORE");
-  assert.equal(parseFeedbackKeyword("yeah useful"), "USEFUL");
-  assert.equal(parseFeedbackKeyword("Tell me more about the scheduling thread please"), null);
-}
-
-// cadence hint appended to nudges
-{
-  const withRef = ensureCadenceHintLine("Hey Sam — quick one.\nRef: pj/t_abc", "nudge");
-  assert.ok(withRef.includes(PROACTIVE_CADENCE_HINT));
-  assert.ok(withRef.indexOf(PROACTIVE_CADENCE_HINT) < withRef.indexOf("Ref:"));
 }
 
 // project about.md status gates hourly nudges
@@ -239,47 +233,6 @@ const defaultPrefs = {
   assert.equal(isProjectActiveForNudge(filesRoot, "missing-slug"), true);
   assert.equal(isProjectActiveForNudge(filesRoot, undefined), true);
   fs.rmSync(root, { recursive: true, force: true });
-}
-
-// proactive follow-up routing (second SMS after first resolve)
-{
-  const nudgeAt = "2026-09-14T16:00:32.710Z";
-  const replyAt = "2026-09-14T18:20:00.000Z";
-  const base = {
-    ...factoryProactiveState("2026-09-14"),
-    lastNudge: {
-      taskId: "t_b590a811",
-      board: "project-joshu-venture-investing",
-      sentAt: nudgeAt,
-      channel: "sms",
-    },
-    feedbackPending: false,
-    lastOwnerReplyAt: replyAt,
-  };
-  const nowInside = Date.parse(replyAt) + 30 * 60_000;
-  assert.equal(
-    shouldRouteOwnerReplyToProactiveResolve(base, "Nah, most of those are Spam really", {
-      nowMs: nowInside,
-    }),
-    true,
-    "follow-up within window should route to proactive resolve",
-  );
-  const windowMs = resolveProactiveFollowUpWindowMs();
-  const nowOutside = Date.parse(replyAt) + windowMs + 60_000;
-  assert.equal(
-    shouldRouteOwnerReplyToProactiveResolve(base, "random chat", { nowMs: nowOutside }),
-    false,
-    "unrelated text after follow-up window should not hijack proactive router",
-  );
-  assert.equal(
-    shouldRouteOwnerReplyToProactiveResolve(
-      { ...base, feedbackPending: true },
-      "first reply",
-      { nowMs: nowInside },
-    ),
-    true,
-    "feedbackPending still routes first reply",
-  );
 }
 
 // SMS Hermes timeout default bumped from 180s
@@ -327,7 +280,15 @@ const defaultPrefs = {
   delete process.env.JOSHU_AROZ_USER;
   process.env.HERMES_HOME = path.join(root, "hermes-empty");
   try {
-    const result = await runProactiveTick({ projectRoot: root });
+    // The tick reads only the tasks of the owner. This box has none.
+    const ownerTasks = {
+      listTasks: async () => ({ ok: true, status: 200, value: [] }),
+      cleanupTaskFiles: async () => ({ removed: [] }),
+      writeFinishedTaskEntries: async () => ({ written: [], failed: [], through: null, boards: [] }),
+      saveFinishedTaskEntries: async () => ({ saved: [], error: null, through: null }),
+      archiveQuietProjectBoards: async () => ({ archived: [], failed: [] }),
+    };
+    const result = await runProactiveTick({ projectRoot: root, ownerTasks });
     assert.equal(result.action, "skipped", JSON.stringify(result));
     assert.equal(result.reason, "no_candidates", JSON.stringify(result));
     const written = JSON.parse(fs.readFileSync(stateFile, "utf8"));
@@ -339,56 +300,6 @@ const defaultPrefs = {
     }
     fs.rmSync(root, { recursive: true, force: true });
   }
-}
-
-// Requirement "Block kind decides an owner question" (change proactive-clarify-hardening, spec owner-nudge).
-{
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "proactive-owner-question-"));
-  const filesRoot = path.join(root, "files");
-  fs.mkdirSync(filesRoot, { recursive: true });
-  const contactBody = `kind: mail_track
-project_slug: acme-partnerships
-mail_handoff:
-  message_id: eb6a9b0e
-  source_path: connectors/mail/nylas/threads/0e70.md
-  summary: "Confirms he wants the referral link Ava followed up about."`;
-  const contactTrack = {
-    task_id: "t_0c0ffee1",
-    title: "Riley Contact — billing card + referral interest",
-    status: "blocked",
-    body: contactBody,
-    block_reason: "awaiting owner — send Riley Contact the referral link and code",
-    block_kind: "needs_input",
-    created_at_ms: Date.now() - 3_600_000,
-  };
-
-  // Scenario "Block kind is needs_input", and requirement "Proactive sweep ignores the content of emails":
-  // the handoff summary contains "Confirms", and the mail mirror contains "confirmed".
-  fs.mkdirSync(path.join(filesRoot, "connectors/mail/nylas/threads"), { recursive: true });
-  fs.writeFileSync(path.join(filesRoot, "connectors/mail/nylas/threads/0e70.md"), "You are confirmed.\n");
-  const selected = await toProactiveCandidate(contactTrack, "project-acme-partnerships", filesRoot, root);
-  assert.equal(selected?.taskId, "t_0c0ffee1");
-
-  // Scenario "Generic block reason without a block kind".
-  const generic = { ...contactTrack, task_id: "t_generic", block_reason: "awaiting owner or external party", block_kind: null };
-  assert.equal(isOwnerQuestion(generic), false);
-  assert.equal(await toProactiveCandidate(generic, "project-other", filesRoot, root), null);
-
-  // Requirement "Realtime-goal broker owns its questions" — scenario "Owner question on board realtime-goals".
-  assert.equal(await toProactiveCandidate(contactTrack, "realtime-goals", filesRoot, root), null);
-
-  // Scenario "Block reason text does not match an owner pattern".
-  assert.equal(
-    isOwnerQuestion({ status: "blocked", block_kind: "needs_input", block_reason: "Chase drafted but cannot be sent from this worker" }),
-    true,
-  );
-
-  // Scenario "Other block kinds".
-  for (const kind of ["transient", "capability", "dependency"]) {
-    assert.equal(isOwnerQuestion({ status: "blocked", block_kind: kind }), false, kind);
-  }
-  assert.equal(isOwnerQuestion({ status: "ready", block_kind: "needs_input" }), false);
-  fs.rmSync(root, { recursive: true, force: true });
 }
 
 // proactive resolve asks for project-slug reconcile on project boards
@@ -406,91 +317,29 @@ mail_handoff:
   assert.equal(sched.content.includes("Project reconcile"), false);
 }
 
-// Change proactive-nudge-channel, spec owner-nudge: no compose without a route,
-// the compose names the channel, and each compose gets its own Hermes session.
+// Change proactive-nudge-channel, spec owner-nudge: the compose names the channel, and each compose gets
+// its own Hermes session.
 {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "proactive-channel-"));
-  const user = "owner@example.com";
-  const userDir = path.join(root, ".local", "arozos-data", "files", "users", user);
-  fs.mkdirSync(path.join(userDir, "Desktop", "joshu's files"), { recursive: true });
-  const nylasDir = path.join(userDir, ".joshu", "nylas");
-  fs.mkdirSync(nylasDir, { recursive: true });
-  fs.writeFileSync(path.join(nylasDir, "profile.json"), JSON.stringify({ timezone: "Asia/Taipei" }));
-  const envKeys = [
-    "AROZ_DATA",
-    "JOSHU_AROZ_USER",
-    "JOSHU_OWNER_EMAIL",
-    "TWILIO_AUTH_TOKEN",
-    "TWILIO_ACCOUNT_SID",
-    "TWILIO_PHONE_NUMBER",
-    "TWILIO_OWNER_CALLER",
-  ];
-  const env = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
-  for (const k of envKeys) delete process.env[k];
-  let hermesCalls = 0;
-  setProactiveHermesRunner({
-    ensureGatewayReady: async () => {},
-    streamHermesChat: async () => {
-      hermesCalls += 1;
-      return { finalText: "unused" };
-    },
-  });
   const candidate = {
     taskId: "t_dade00f1",
-    board: "ea-onboarding",
+    board: "project-x",
     title: "Connect your work calendar",
     status: "blocked",
-    blockReason: "awaiting owner",
+    blockReason: "Which calendar?",
     rankScore: 1,
     rankSignals: {},
   };
-  try {
-    // Scenario "Box without an owner mobile and without an email route".
-    assert.equal(ownerTextChannelFor(root), null);
-    const none = await deliverProactiveNudge({ candidate, projectRoot: root });
-    assert.deepEqual(none, { delivered: false, error: "no_delivery_channel" });
-    assert.equal(hermesCalls, 0);
+  // Scenario "Nudge by email".
+  const emailPrompt = buildComposeUserPrompt({ candidate, channel: "email" });
+  assert.match(emailPrompt, /^Compose an outbound email to the box owner/);
+  assert.match(emailPrompt, /Output ONLY the email body text\.$/);
+  assert.doesNotMatch(emailPrompt, /SMS body/);
 
-    // With a primary work email and a companion mailbox, the channel is email.
-    fs.writeFileSync(
-      path.join(nylasDir, "profile.json"),
-      JSON.stringify({ timezone: "Asia/Taipei", primaryWorkEmail: user }),
-    );
-    fs.writeFileSync(
-      path.join(nylasDir, "agent.json"),
-      JSON.stringify({ grantId: "g_1", email: "companion@example.com" }),
-    );
-    assert.equal(ownerTextChannelFor(root), "email");
-
-    // Scenario "Nudge by email".
-    const emailPrompt = buildComposeUserPrompt({ kind: "nudge", projectRoot: root, candidate, channel: "email" });
-    assert.match(emailPrompt, /^Compose an outbound email to the box owner/);
-    assert.match(emailPrompt, /Output ONLY the email body text\.$/);
-    assert.doesNotMatch(emailPrompt, /SMS body/);
-    assert.equal(
-      ensureCadenceHintLine("Hi.\nRef: pj/t_dade00f1", "nudge", "email"),
-      "Hi.\nRef: pj/t_dade00f1",
-    );
-
-    // Scenario "Nudge by SMS" keeps the SMS wording and the cadence hint.
-    const smsPrompt = buildComposeUserPrompt({ kind: "nudge", projectRoot: root, candidate, channel: "sms" });
-    assert.match(smsPrompt, /^Compose an outbound SMS to the box owner/);
-    assert.match(smsPrompt, /MORE\/LESS\/USEFUL/);
-    assert.ok(ensureCadenceHintLine("Hi.", "nudge", "sms").includes(PROACTIVE_CADENCE_HINT));
-
-    // Scenario "Two composes on the same day".
-    const first = proactiveComposeSessionKey({ kind: "nudge", candidate }, new Date("2026-10-14T01:00:00Z"));
-    const second = proactiveComposeSessionKey({ kind: "nudge", candidate }, new Date("2026-10-14T02:00:00Z"));
-    assert.notEqual(first, second);
-    assert.ok(first.includes("t_dade00f1"));
-  } finally {
-    setProactiveHermesRunner(null);
-    for (const [k, v] of Object.entries(env)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  // Scenario "Two composes on the same day".
+  const first = proactiveComposeSessionKey({ candidate }, new Date("2026-10-14T01:00:00Z"));
+  const second = proactiveComposeSessionKey({ candidate }, new Date("2026-10-14T02:00:00Z"));
+  assert.notEqual(first, second);
+  assert.ok(first.includes("t_dade00f1"));
 }
 
 // Spec project-files (change project-split-rule): the size check runs before the gates of
@@ -544,6 +393,145 @@ for (const bridgeKind of ["ok", "throws"]) {
     }
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+// Change box-history-cleanup: the list of Kanban boards leaves out the archive folder of Hermes
+// and each folder that an archived Kanban board leaves at its old slug.
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "joshu-boards-"));
+  const saved = process.env.HERMES_HOME;
+  process.env.HERMES_HOME = root;
+  try {
+    const boards = path.join(root, "kanban", "boards");
+    for (const name of ["project-live", "project-old", "_archived/project-old-1797000000", "ea-mail"]) {
+      fs.mkdirSync(path.join(boards, name), { recursive: true });
+    }
+    fs.writeFileSync(path.join(boards, "project-live", "board.json"), JSON.stringify({ slug: "project-live" }));
+    fs.writeFileSync(
+      path.join(boards, "project-old", "board.json"),
+      JSON.stringify({ slug: "project-old", archived: true }),
+    );
+    assert.deepEqual(listKanbanBoardSlugs(), ["ea-mail", "project-live"]);
+  } finally {
+    if (saved === undefined) delete process.env.HERMES_HOME;
+    else process.env.HERMES_HOME = saved;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Change box-history-cleanup: the time of the last finished task entry survives a write and a read
+// of the proactive state, and a state file without it reads as no time.
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "proactive-finished-through-"));
+  const stateDir = process.env.JOSHU_STATE_DIR;
+  delete process.env.JOSHU_STATE_DIR;
+  try {
+    const today = Temporal.Now.zonedDateTimeISO("America/Los_Angeles").toPlainDate().toString();
+    writeProactiveState(factoryProactiveState(today), root);
+    assert.equal(readProactiveState(root, "America/Los_Angeles").finishedTaskEntriesThrough, undefined);
+    writeProactiveState({ ...factoryProactiveState(today), finishedTaskEntriesThrough: 1797529367, finishedTaskRetainThrough: 1797500000 }, root);
+    const read = readProactiveState(root, "America/Los_Angeles");
+    assert.equal(read.finishedTaskEntriesThrough, 1797529367);
+    assert.equal(rolloverProactiveState(read, "2099-01-01").finishedTaskEntriesThrough, 1797529367, "a new day keeps it");
+    assert.equal(read.finishedTaskRetainThrough, 1797500000, "change finished-task-lessons: the time of the last save is kept");
+    assert.equal(rolloverProactiveState(read, "2099-01-01").finishedTaskRetainThrough, 1797500000);
+  } finally {
+    if (stateDir !== undefined) process.env.JOSHU_STATE_DIR = stateDir;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Changes box-history-cleanup and finished-task-lessons: the morning cleanup writes the finished
+// task entries, saves the new ones to Hindsight memory, stores both times, and then archives the
+// quiet project boards up to the older of the two times. A failed journal step keeps the old times
+// and stops the save and the archive; a failed save keeps its old time but the archive still runs;
+// a failed archive does not stop the cleanup.
+{
+  const tz = "America/Los_Angeles";
+  const morning = (day) => Temporal.Instant.from(`${day}T16:00:00Z`);
+  const boards = [{ board: "project-a", live: true }];
+  const fake = (opts = {}) => {
+    const calls = [];
+    return {
+      calls,
+      cleanupTaskFiles: async () => {
+        calls.push("cleanupTaskFiles");
+        return { removed: [] };
+      },
+      writeFinishedTaskEntries: async (args) => {
+        calls.push(["writeFinishedTaskEntries", args]);
+        if (opts.journalFails) throw new Error("bridge down");
+        return { written: ["t_1"], failed: [], through: opts.through ?? 1797529367, boards };
+      },
+      saveFinishedTaskEntries: async (args) => {
+        calls.push(["saveFinishedTaskEntries", args]);
+        if (opts.saveThrows) throw new Error("save step broke");
+        if (opts.saveFails) return { saved: [], error: "status 503", through: args.since };
+        return { saved: ["t_1"], error: null, through: opts.savedThrough ?? opts.through ?? 1797529367 };
+      },
+      archiveQuietProjectBoards: async (args) => {
+        calls.push(["archiveQuietProjectBoards", args]);
+        if (opts.archiveFails) throw new Error("archive down");
+        return { archived: ["project-a"], failed: [] };
+      },
+    };
+  };
+  const names = (f) => f.calls.map((c) => (Array.isArray(c) ? c[0] : c));
+
+  const ok = fake();
+  let state = await runMorningTaskFileCleanup(factoryProactiveState("2026-12-18"), ok, tz, "2026-12-18", morning("2026-12-18"));
+  assert.deepEqual(names(ok), ["cleanupTaskFiles", "writeFinishedTaskEntries", "saveFinishedTaskEntries", "archiveQuietProjectBoards"]);
+  assert.deepEqual(ok.calls[1][1], { since: null, timezone: tz }, "the first run asks for every finished task");
+  assert.deepEqual(ok.calls[2][1], { boards, since: null, timezone: tz }, "the save step reads the report of the journal step");
+  assert.deepEqual(ok.calls[3][1], { boards, through: 1797529367 });
+  assert.equal(state.finishedTaskEntriesThrough, 1797529367);
+  assert.equal(state.finishedTaskRetainThrough, 1797529367);
+  assert.equal(state.taskFileCleanupDate, "2026-12-18");
+  // Once each owner-local day.
+  state = await runMorningTaskFileCleanup(state, ok, tz, "2026-12-18", morning("2026-12-18"));
+  assert.equal(ok.calls.length, 4, "not twice on one day");
+  // The next day starts from the stored times.
+  const next = fake({ through: 1797600000 });
+  state = await runMorningTaskFileCleanup(state, next, tz, "2026-12-19", morning("2026-12-19"));
+  assert.equal(next.calls[1][1].since, 1797529367);
+  assert.equal(next.calls[2][1].since, 1797529367);
+  assert.equal(state.finishedTaskEntriesThrough, 1797600000);
+  assert.equal(state.finishedTaskRetainThrough, 1797600000);
+
+  // A failed save (Hindsight down): its time stays, the archive still runs, but only up to the
+  // time of the last save, so a project board with a finished task that is not saved stays.
+  const hindsightDown = fake({ through: 1797700000, saveFails: true });
+  state = await runMorningTaskFileCleanup(state, hindsightDown, tz, "2026-12-20", morning("2026-12-20"));
+  assert.deepEqual(names(hindsightDown).slice(-1), ["archiveQuietProjectBoards"]);
+  assert.equal(hindsightDown.calls[3][1].through, 1797600000, "the archive waits for the saves");
+  assert.equal(state.finishedTaskEntriesThrough, 1797700000);
+  assert.equal(state.finishedTaskRetainThrough, 1797600000);
+  // The next day the journal step reads from the older time, so the save step sees the tasks again.
+  const back = fake({ through: 1797700000 });
+  state = await runMorningTaskFileCleanup(state, back, tz, "2026-12-21", morning("2026-12-21"));
+  assert.equal(back.calls[1][1].since, 1797600000, "the journal step reads from the older time");
+  assert.equal(back.calls[2][1].since, 1797600000);
+  assert.equal(state.finishedTaskRetainThrough, 1797700000);
+  // A save step that throws is a failed save too.
+  const broken = fake({ through: 1797800000, saveThrows: true });
+  state = await runMorningTaskFileCleanup(state, broken, tz, "2026-12-22", morning("2026-12-22"));
+  assert.equal(state.finishedTaskRetainThrough, 1797700000);
+  assert.ok(names(broken).includes("archiveQuietProjectBoards"));
+
+  // A failed journal step: the old times stay, neither the save nor the archive runs, and the day is done.
+  const down = fake({ journalFails: true });
+  const after = await runMorningTaskFileCleanup(state, down, tz, "2026-12-23", morning("2026-12-23"));
+  assert.equal(after.finishedTaskEntriesThrough, 1797800000);
+  assert.equal(after.finishedTaskRetainThrough, 1797700000);
+  assert.deepEqual(names(down), ["cleanupTaskFiles", "writeFinishedTaskEntries"], "no save and no archive after a failed journal step");
+  assert.equal(after.taskFileCleanupDate, "2026-12-23");
+
+  // A failed archive: the new times are stored, and the day is done.
+  const archiveDown = fake({ archiveFails: true, through: 1797900000 });
+  const done = await runMorningTaskFileCleanup(after, archiveDown, tz, "2026-12-24", morning("2026-12-24"));
+  assert.equal(done.finishedTaskEntriesThrough, 1797900000);
+  assert.equal(done.finishedTaskRetainThrough, 1797900000);
+  assert.equal(done.taskFileCleanupDate, "2026-12-24");
 }
 
 console.log("proactive: all tests passed");

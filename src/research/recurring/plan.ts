@@ -9,7 +9,7 @@
 import { boxWebClient } from "../pipeline/you.js";
 import { sourceSearchClient } from "../pipeline/sourceSearch.js";
 import { asString, asStringArray, callJson, type JsonCallOpts } from "../pipeline/llm.js";
-import { checkExtraGoals, checkTerms, cleanHints, termRules } from "../pipeline/plan.js";
+import { checkExtraGoals, checkTerms, cleanHints, SOCIAL_QUERY_RULE, termRules } from "../pipeline/plan.js";
 import { availableSocialSources, type SocialDeps } from "../social/sources.js";
 import type { PlanCompany } from "../types.js";
 import { isResearchSourceId, RESEARCH_SOURCE_IDS, researchSourceLabel, type Lane, type LanePlan, type ResearchSourceId } from "./types.js";
@@ -59,7 +59,7 @@ Rules:
 - reason: one plain sentence for the owner on why these sources fit the topic. Empty when "Pick sources" is no.
 - web_queries: two web search queries for news and analysis on the topic. Short keywords, no dates.
 - news_query: one query for a news search. Short keywords, no dates.
-- social_query: two to four keywords that people use on Reddit, X, YouTube, TikTok, and Instagram for the topic.
+${SOCIAL_QUERY_RULE}
 - scholar_query: a query for a search of research papers when peer-reviewed studies cover the topic, else an empty string.
 - company: the company when the topic is about one public company, with its stock ticker and its exchange as Google Finance writes them. null otherwise.
 ${ABOUT_RULES}

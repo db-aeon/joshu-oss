@@ -51,24 +51,37 @@ type McpHealthBody = {
   ok?: boolean;
   ready?: boolean;
   joshu?: { ok?: boolean };
+  pid?: number;
 };
 
-/** True when the MCP HTTP server is ready to serve tools (not just process-alive). */
-export async function probeMcpHttpHealth(
-  healthUrl: string,
-  timeoutMs = 2_000,
-): Promise<boolean> {
+/**
+ * What one health probe of a local MCP server tells:
+ * - `ready`: the server answers and can serve tools.
+ * - `waiting`: the server runs, but the Joshu API did not answer the server in time.
+ * - `stopped`: nothing listens on the port.
+ * - `failing`: no answer in time, or the server says that it is not ok. A slow box looks the same.
+ */
+export type McpHealthState = "ready" | "waiting" | "stopped" | "failing";
+export type McpHealth = { state: McpHealthState; pid?: number };
+
+export async function readMcpHttpHealth(healthUrl: string, timeoutMs = 2_000): Promise<McpHealth> {
   try {
     const res = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return false;
     const json = (await res.json()) as McpHealthBody;
-    if (json.ok === false) return false;
-    if (json.ready === false) return false;
-    if (json.joshu?.ok === false) return false;
-    return true;
-  } catch {
-    return false;
+    const pid = typeof json.pid === "number" ? { pid: json.pid } : {};
+    // The connectors MCP answers 503 while the Joshu API is slow or down; the connectors MCP itself runs.
+    if (json.joshu?.ok === false) return { state: "waiting", ...pid };
+    if (!res.ok || json.ok === false || json.ready === false) return { state: "failing", ...pid };
+    return { state: "ready", ...pid };
+  } catch (err) {
+    const code = (err as { cause?: { code?: string } }).cause?.code;
+    return { state: code === "ECONNREFUSED" ? "stopped" : "failing" };
   }
+}
+
+/** True when the MCP HTTP server is ready to serve tools (not just process-alive). */
+export async function probeMcpHttpHealth(healthUrl: string, timeoutMs = 2_000): Promise<boolean> {
+  return (await readMcpHttpHealth(healthUrl, timeoutMs)).state === "ready";
 }
 
 export async function waitForMcpHttpHealth(

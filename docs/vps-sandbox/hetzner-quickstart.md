@@ -17,7 +17,7 @@ The steps use these example values. Replace them with yours.
 | --- | --- |
 | VPS public IP | `203.0.113.50` |
 | Hostname | `mybox.example.com` |
-| Release image | `ghcr.io/db-aeon/joshu-oss:0.1.68`, or a newer version (see [`deploy/RELEASE.json`](../../deploy/RELEASE.json)) |
+| Release image | `ghcr.io/db-aeon/joshu-oss:0.1.76`, or a newer version (see [`deploy/RELEASE.json`](../../deploy/RELEASE.json)) |
 
 Version 0.1.68 is the first public image that starts in single-container mode.
 
@@ -105,10 +105,10 @@ DigitalOcean Ubuntu often runs `unattended-upgrades` for a minute after the firs
 The box keeps all owner data, the instance config, and the service logs in one folder on the disk of the server, the data root. This guide uses `/srv/joshu`, which the container sees as `/data`. The template of the instance config is in the release image, so you read it from there:
 
 ```bash
-docker pull ghcr.io/db-aeon/joshu-oss:0.1.68
+docker pull ghcr.io/db-aeon/joshu-oss:0.1.76
 mkdir -p /srv/joshu/secrets
 chmod 700 /srv/joshu/secrets
-docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.76 \
   /opt/joshu/.image/host/deploy/.env.vps.example > /srv/joshu/secrets/instance.env
 chmod 600 /srv/joshu/secrets/instance.env
 nano /srv/joshu/secrets/instance.env
@@ -122,8 +122,8 @@ CUSTOMER_DOMAIN=mybox.example.com
 JOSHU_AROZ_USER=yourname
 
 # The version and the image that you run:
-JOSHU_RELEASE_VERSION=0.1.68
-JOSHU_IMAGE_REF=ghcr.io/db-aeon/joshu-oss:0.1.68
+JOSHU_RELEASE_VERSION=0.1.76
+JOSHU_IMAGE_REF=ghcr.io/db-aeon/joshu-oss:0.1.76
 
 # Joshu serves Hermes Admin under the hostname of the box (see "Hermes Admin" below):
 JOSHU_HERMES_DASHBOARD_DIRECT=false
@@ -137,7 +137,7 @@ Then fill in the internal secrets with the script of the image that the Compose 
 
 ```bash
 docker run --rm -v /srv/joshu/secrets:/etc/joshu --entrypoint bash \
-  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  ghcr.io/db-aeon/joshu-oss:0.1.76 \
   /opt/joshu/.image/host/deploy/scripts/ensure-instance-env-secrets.sh /etc/joshu/instance.env
 ```
 
@@ -152,7 +152,7 @@ docker run -d --name joshu --restart unless-stopped \
   -v /srv/joshu:/data \
   -e JOSHU_DATA_ROOT=/data \
   -p 127.0.0.1:8080:8080 \
-  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  ghcr.io/db-aeon/joshu-oss:0.1.76 \
   bash /opt/joshu/.image/scripts/vps-start.sh
 ```
 
@@ -256,7 +256,7 @@ To update the box, start a new container from the newer image with the same data
 
 ## Build the image from source
 
-To run an image that you build yourself, build it as [`deploy/README.md`](../../deploy/README.md), section "Build image", tells. Then use the name of your image in place of `ghcr.io/db-aeon/joshu-oss:0.1.68` in steps 5 and 6, and in `JOSHU_IMAGE_REF`. You need a clone of the repository only on the machine where you build the image.
+To run an image that you build yourself, build it as [`deploy/README.md`](../../deploy/README.md), section "Build image", tells. Then use the name of your image in place of `ghcr.io/db-aeon/joshu-oss:0.1.76` in steps 5 and 6, and in `JOSHU_IMAGE_REF`. You need a clone of the repository only on the machine where you build the image.
 
 ---
 
@@ -272,7 +272,7 @@ ls /srv/joshu/arozos/files/users/
 
 docker stop joshu
 docker run --rm -v /srv/joshu:/data --entrypoint /opt/joshu-tools/arozos-reset-password \
-  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  ghcr.io/db-aeon/joshu-oss:0.1.76 \
   -db /data/arozos/system/ao.db -user YOUR_USERNAME -password 'your-new-strong-password'
 docker start joshu
 ```

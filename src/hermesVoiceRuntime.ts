@@ -17,7 +17,7 @@ function envOr(name: string, fallback: string): string {
   return value && value.length > 0 ? value : fallback;
 }
 
-const HERMES_BIN = envOr("HERMES_BIN", "/Users/danbenyamin/Documents/dev/hermes-agent/venv/bin/hermes");
+const HERMES_BIN = envOr("HERMES_BIN", path.join(homedir(), ".hermes", "hermes-agent", "venv", "bin", "hermes"));
 
 export function getHermesAgentRoot(): string {
   const resolved = path.resolve(HERMES_BIN);

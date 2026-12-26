@@ -183,6 +183,16 @@ export function recipeList(reply: unknown, recipe: Pick<ShapeRecipe, "list">): u
   return Array.isArray(list) ? list : [];
 }
 
+/**
+ * True when the reply has the list of the recipe and that list is empty: the search found nothing.
+ * Other lists of the reply do not count, for example the Shorts and the shelves that a YouTube
+ * search returns next to its empty list of videos.
+ */
+export function recipeListEmpty(reply: unknown, recipe: Pick<ShapeRecipe, "list">): boolean {
+  const list = readPath(reply, recipe.list);
+  return Array.isArray(list) && list.length === 0;
+}
+
 /** Apply a recipe to a reply. Items with no url and no title are left out. */
 export function applyRecipe(reply: unknown, recipe: ShapeRecipe): RecipeItem[] {
   return recipeList(reply, recipe).flatMap((entry) => {

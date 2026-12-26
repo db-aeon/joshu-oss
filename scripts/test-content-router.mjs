@@ -4,8 +4,9 @@
  * its seed, the recipe reader, learning a route and a recipe, dropping a route, the check of the
  * recipe output, the default social goals of skill `joshu-content-router`, and the media route.
  * Also the route cache with no wait (change route-cache-no-wait): no "no route" record, one new
- * route in the same report after the third fault, and the query input of a learned route. No
- * network: fake fetch, fake router, fake model.
+ * route in the same report after the third fault, and the query input of a learned route. Also an
+ * empty reply and HTTP 404 of a working route, and the names of a goal (change
+ * router-empty-reply-and-social-query). No network: fake fetch, fake router, fake model.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -279,6 +280,112 @@ async function testRecipeCheck() {
     assert.equal(checkItems(dated, "2026-11-01", { ...profile, publishedAt: { path: "d", format: "iso" } }).ok, false);
     assert.equal(checkItems([{ ...dated[0], url: "" }], "2026-11-01", profile).ok, false);
     console.log("ok recipe check: a profile link fails, one new learning, then 'could not be read'");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Issue #246: a search that finds nothing is "returned no items" and no fault of the route. */
+async function testEmptyReply() {
+  const home = tempHermesHome();
+  const YT = "scrapecreators.x.v1-youtube-search";
+  const IG = "scrapecreators.x.v2-instagram-reels-search";
+  const youtube = { id: "youtube", kind: "YouTube videos", label: "YouTube", query: "insurance claims AI Clara Analytics Lawdify" };
+  const reels = { id: "instagram", kind: "Instagram reels", label: "Instagram", query: youtube.query };
+  // The lists of a YouTube search reply (docs of ScrapeCreators, 2026-12-18): no video, and Shorts and shelves.
+  const noVideos = {
+    success: true, credits_remaining: 1, videos: [], channels: [], playlists: [], lives: [],
+    shorts: [{ id: "s1", url: "https://www.youtube.com/watch?v=s1", title: "A Short" }],
+    shelves: [{ type: "shelf", title: "People also watched", items: [{ id: "v1", title: "Another video" }] }],
+  };
+  const failures = (kind) => store.readRoutes(home).routes[kind]?.failures;
+  try {
+    const model = learnModel({ recipe: { list: "videos", url: "url", title: "title" } });
+    const deps = { client: fakeRouter({ replies: { [YT]: () => noVideos } }).client, llm: model.llm, home, now: NOW };
+    const seedShape = store.readShapes(home).shapes[YT];
+    for (let i = 0; i < 3; i++) {
+      const r = await resolveGoal(youtube, SEARCH, { ...deps, now: () => new Date(NOW().getTime() + i * 3_600_000) });
+      assert.deepEqual([r.state.state, r.state.engineStatus, r.items.length], ["returned no items", "ok", 0]);
+    }
+    assert.equal(failures("youtube videos"), 0, "no fault of the route");
+    assert.equal(model.requests.length, 0, "no recipe model call for an empty reply");
+
+    // The first reply of a provider endpoint with no recipe is empty: the box does not keep a recipe that it could not check.
+    const shapes = store.readShapes(home);
+    delete shapes.shapes[YT];
+    store.writeJsonAtomic(path.join(store.contentCacheDir(home), "references", "shapes.json"), shapes);
+    assert.equal((await resolveGoal(youtube, SEARCH, deps)).state.state, "returned no items");
+    assert.equal(store.readShapes(home).shapes[YT], undefined);
+    assert.equal(failures("youtube videos"), 0);
+    store.saveShape(YT, seedShape, "t", home);
+
+    // Items that the recipe cannot read are still "could not be read".
+    const unreadable = fakeRouter({ replies: { [YT]: () => ({ videos: [{ name: "no link and no title" }] }) } });
+    const bad = await resolveGoal(youtube, SEARCH, { ...deps, client: unreadable.client });
+    assert.deepEqual([bad.state.state, bad.state.engineStatus], ["could not be reached", COULD_NOT_BE_READ]);
+    assert.equal(failures("youtube videos"), 1);
+
+    // HTTP 404 of the provider: no results when the route returned items in the last 14 days, else a fault.
+    const gone = (status) => fakeRouter({ fail: { [IG]: new RouterError("provider error", `the provider answered ${status}`, status) } }).client;
+    const success = (days) => store.updateRoute("instagram reels", (r) => ({ ...r, failures: 0, lastFailureAt: undefined, lastSuccessAt: days === null ? undefined : new Date(NOW().getTime() - days * 86_400_000).toISOString() }), home);
+    for (const [days, status, state, engine, count] of [
+      [2, 404, "returned no items", "ok", 0],
+      [2, 500, "could not be reached", "provider error", 1],
+      [2, 400, "could not be reached", "provider error", 1],
+      [15, 404, "could not be reached", "provider error", 1],
+      [null, 404, "could not be reached", "provider error", 1],
+    ]) {
+      success(days);
+      const before = store.readRoutes(home).routes["instagram reels"].lastSuccessAt;
+      const r = await resolveGoal(reels, SEARCH, { ...deps, client: gone(status) });
+      assert.deepEqual([r.state.state, r.state.engineStatus, failures("instagram reels")], [state, engine, count], `HTTP ${status}, last items ${days} days ago`);
+      assert.equal(store.readRoutes(home).routes["instagram reels"].lastSuccessAt, before, "a 404 is not a success, so the 14 days run on");
+    }
+    // The content router itself answers 404 for a provider endpoint that its catalog does not have.
+    success(2);
+    const unknown = await resolveGoal(reels, SEARCH, { ...deps, client: fakeRouter({ fail: { [IG]: "unknown endpoint" } }).client });
+    assert.deepEqual([unknown.state.engineStatus, failures("instagram reels")], ["unknown endpoint", 1]);
+    console.log("ok empty reply: an empty list of results and HTTP 404 of a working route give no items and no fault");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Issue #245: the names of a goal are searched as exact phrases on the same route. */
+async function testNames() {
+  const home = tempHermesHome();
+  const RD = "scrapecreators.reddit.search.posts";
+  const post = (id, title, extra = {}) => ({ permalink: `/r/x/${id}`, title, created_utc: Date.parse("2026-10-30T00:00:00Z") / 1000, score: 5, ...extra });
+  const byQuery = {
+    "insurance claims AI": [post("a", "AI reads insurance claims"), post("b", "Clara Analytics raises money")],
+    '"Clara Analytics"': [post("b", "Clara Analytics raises money"), post("c", "We tried it", { selftext: "#ClaraAnalytics works" }), post("d", "Ten data analytics tips")],
+    '"Lawdify"': [],
+  };
+  const goal = { id: "reddit", kind: "Reddit posts", label: "Reddit", query: "insurance claims AI", names: ["Clara Analytics", "Lawdify"] };
+  try {
+    const router = fakeRouter({ replies: { [RD]: (p) => ({ posts: byQuery[p.query] }) } });
+    const r = await resolveGoal(goal, SEARCH, { client: router.client, home, now: NOW });
+    assert.deepEqual(router.calls.map((c) => c.params.query), ["insurance claims AI", '"Clara Analytics"', '"Lawdify"']);
+    assert.deepEqual(r.items.map((i) => i.url.at(-1)), ["a", "b", "c"], "merged, each post once, and no post without the name");
+    assert.equal(r.state.state, "returned items");
+
+    // The topic query finds nothing and a name does: the source returned items, and the route has a success.
+    store.updateRoute("reddit posts", (e) => ({ ...e, lastSuccessAt: undefined }), home);
+    const onlyName = await resolveGoal({ ...goal, query: "nothing" }, SEARCH, { client: fakeRouter({ replies: { [RD]: (p) => ({ posts: byQuery[p.query] ?? [] }) } }).client, home, now: NOW });
+    assert.deepEqual([onlyName.state.state, onlyName.items.length], ["returned items", 2]);
+    assert.equal(store.readRoutes(home).routes["reddit posts"].lastSuccessAt, NOW().toISOString());
+
+    // A name whose call fails leaves out only its posts and is no fault of the route.
+    const flaky = fakeRouter({ replies: { [RD]: (p) => ({ posts: byQuery[p.query] }) }, fail: { [RD]: (calls) => (calls.length === 2 ? "timed out" : undefined) } });
+    const partial = await resolveGoal(goal, SEARCH, { client: flaky.client, home, now: NOW });
+    assert.deepEqual([partial.state.state, partial.items.length, flaky.calls.length], ["returned items", 2, 3]);
+    assert.equal(store.readRoutes(home).routes["reddit posts"].failures, 0);
+
+    // When the topic query fails, the box does not pay for the names.
+    const down = fakeRouter({ failAll: "usage wallet empty" });
+    await resolveGoal(goal, SEARCH, { client: down.client, home, now: NOW });
+    assert.equal(down.calls.length, 1);
+    console.log("ok names: exact phrases on the same route, merged posts, one source state");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -683,6 +790,8 @@ await testStore();
 testRecipeReader();
 await testLearning();
 await testRecipeCheck();
+await testEmptyReply();
+await testNames();
 testDefaultGoals();
 await testCostLimits();
 await testNoWait();

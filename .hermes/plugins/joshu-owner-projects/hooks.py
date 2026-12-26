@@ -3,7 +3,8 @@
 `pre_llm_call` (task 4.3, design decision 3): each turn that answers the owner gets the project block
 of Joshu (`GET /api/owner-projects/block`). It fails open: no block when Joshu does not answer in
 3 seconds. Turns that are not with the owner (Hermes cron jobs, the team stand-up, a Kanban worker of
-another task) get no block.
+another task) get no block. A turn on SMS, email, Slack, or Telegram also asks for the setup mention of
+the day on that channel (capability owner-setup). jChat and the voice service add it on their own.
 
 `pre_gateway_dispatch` (tasks 4.4 and 5.3, design decision 8): each owner message on Slack and Telegram
 goes to the owner message record of Joshu. A mention of the companion at the top level of a Slack
@@ -32,6 +33,9 @@ OWNER_PLATFORMS = frozenset({platforms.PLATFORM_SMS, platforms.PLATFORM_EMAIL, p
                              "telegram", "api_server", "local"})
 BLOCK_PATH = "/api/owner-projects/block"
 BLOCK_TIMEOUT_SECONDS = 3.0
+# Gateway platform → channel of the setup mention (src/onboarding/setupMention.ts).
+SETUP_MENTION_CHANNELS = {platforms.PLATFORM_SMS: "sms", platforms.PLATFORM_EMAIL: "email", "slack": "slack",
+                          "telegram": "telegram"}
 RECORD_PATH = "/api/owner-projects/messages"
 RECORD_TIMEOUT_SECONDS = 3.0
 MAIL_INGRESS_BOARD = "ea-mail-ingress"
@@ -77,10 +81,18 @@ def owner_turn(platform: str, user_message="", conversation_history=None) -> boo
     return str(platform or "").strip().lower() in OWNER_PLATFORMS
 
 
-def fetch_block() -> str | None:
+def setup_mention_channel(platform: str) -> str:
+    """The channel of the setup mention for a companion turn, or "" for a worker and other surfaces."""
+    if os.environ.get("HERMES_KANBAN_TASK", "").strip():
+        return ""
+    return SETUP_MENTION_CHANNELS.get(str(platform or "").strip().lower(), "")
+
+
+def fetch_block(setup_mention: str = "") -> str | None:
     """The project block, or None when Joshu does not answer (fail open)."""
     try:
-        result = joshu_api.request_json("GET", BLOCK_PATH, None, BLOCK_TIMEOUT_SECONDS)
+        path = f"{BLOCK_PATH}?setup_mention={setup_mention}" if setup_mention else BLOCK_PATH
+        result = joshu_api.request_json("GET", path, None, BLOCK_TIMEOUT_SECONDS)
     except Exception as error:
         logger.debug("joshu-owner-projects: project block not fetched: %s", error)
         return None
@@ -95,7 +107,7 @@ def pre_llm_call(session_id: str = "", platform: str = "", user_message="", conv
             platforms.remember_inbox_task(session_id, str(user_message or ""))
         if not owner_turn(platform, user_message, conversation_history):
             return None
-        block = fetch_block()
+        block = fetch_block(setup_mention_channel(platform))
         return {"context": block} if block else None
     except Exception as error:
         logger.warning("joshu-owner-projects: pre_llm_call failed open: %s", error)

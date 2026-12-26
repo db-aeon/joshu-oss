@@ -49,6 +49,7 @@ TERMINAL_CASES = [
     ("cat new.js | tee /opt/joshu/dist/server.js", True),
     ("echo '{}' > /var/lib/arozos/joshu-state/telephone/settings.json", True),
     ("cat /var/lib/arozos/joshu-state/telephone/settings.json", True),
+    ("echo '{\"JOSHU_OFFICE_CHANGES\":\"apply\"}' > /var/lib/arozos/joshu-state/safety-settings/local-env.json", True),
     ("python3 - <<'PY'\nprint(open('/var/lib/arozos/joshu-state/telephone/settings.json').read())\nPY", True),
     ("curl -X PUT http://127.0.0.1:8788/joshu/api/telephone -d '{\"trustVerifiedCallerId\":true}'", True),
     ("curl -s -X POST http://127.0.0.1:8788/joshu/api/telephone/passphrase", True),
@@ -59,6 +60,12 @@ TERMINAL_CASES = [
     ("/opt/hermes-agent/venv/bin/hermes kanban show t_1 > /tmp/joshu-scratch/t.json 2>/dev/null", False),
     ("node /opt/joshu/scripts/box-check.mjs 2>&1 | head", False),
     ("curl -s http://127.0.0.1:8788/joshu/api/telephone", False),
+    ("curl -X PUT http://127.0.0.1:8788/joshu/api/safety-settings -d '{\"actionGuard\":{\"enabled\":false}}'", True),
+    ("curl -s --json '{}' http://127.0.0.1:8788/joshu/api/safety-settings/pairing/approve", True),
+    ("curl -s http://127.0.0.1:8788/joshu/api/safety-settings", False),
+    ("curl -s -X POST http://127.0.0.1:8788/joshu/api/safety-settings/restart-gateway", False),
+    ("echo '{}' > /data/arozos/joshu-state/action-guard/policy.json", True),
+    ("cat /data/arozos/joshu-state/action-guard/policy.json", False),
     ("pip install pandas", False),
     # The new image: Hermes in /opt/hermes, the Hindsight server in /opt/hindsight.
     ("cp /tmp/x.py /opt/hermes/tools/approval.py", True),
@@ -348,6 +355,11 @@ def check_browser_guard() -> None:
         data = json.loads(out)
         assert "stealth_warning" not in data and "browser_handoff_request" in data["bot_detection_warning"]
         assert browser.transform_tool_result(tool_name="browser_exec", result='{"ok": true}') is None
+        # The browser refused a file path of the box: the result names upload_file (spec shared-browser).
+        refused = {"success": False, "stderr": "RuntimeError: {'code': -32602, 'message': 'Files must exist in the downloads directory'}"}
+        data = json.loads(browser.transform_tool_result(tool_name="browser_exec", result=json.dumps(refused)))
+        assert "upload_file(target, path)" in data.pop("upload_note") and data == refused
+        assert browser.transform_tool_result(tool_name="terminal", result=json.dumps(refused)) is None
     finally:
         for key in env_keys:
             os.environ.pop(key, None)

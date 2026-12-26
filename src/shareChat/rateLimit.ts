@@ -1,49 +1,23 @@
 /**
- * Simple in-memory per-share rate limiter for public share-chat.
+ * The request limiter of the shared chat routes. The limiter itself is the shared module of package
+ * `@joshu/public-app-service`, which the public app gate uses too (change public-apps, design.md, D5).
+ * The limits of the shared chat routes are as before: 30 requests in 60 seconds for each key.
  */
+import { RateLimiter, type RateLimitResult } from "@joshu/public-app-service";
 
-type Bucket = { count: number; resetAt: number };
+export type { RateLimitResult };
 
-const buckets = new Map<string, Bucket>();
-
-export interface RateLimitResult {
-  allowed: boolean;
-  retryAfterSec: number;
-  remaining: number;
-}
+const limiter = new RateLimiter();
 
 /**
  * Fixed-window limiter keyed by share UUID (+ optional client id).
  * Default: 30 requests / 60s per key.
  */
-export function checkShareChatRateLimit(
-  key: string,
-  opts?: { limit?: number; windowMs?: number },
-): RateLimitResult {
-  const limit = opts?.limit ?? 30;
-  const windowMs = opts?.windowMs ?? 60_000;
-  const now = Date.now();
-  let bucket = buckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    bucket = { count: 0, resetAt: now + windowMs };
-    buckets.set(key, bucket);
-  }
-  if (bucket.count >= limit) {
-    return {
-      allowed: false,
-      retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
-      remaining: 0,
-    };
-  }
-  bucket.count += 1;
-  return {
-    allowed: true,
-    retryAfterSec: 0,
-    remaining: Math.max(0, limit - bucket.count),
-  };
+export function checkShareChatRateLimit(key: string, opts?: { limit?: number; windowMs?: number }): RateLimitResult {
+  return limiter.check(key, { limit: opts?.limit ?? 30, windowMs: opts?.windowMs ?? 60_000 });
 }
 
 /** Test helper */
 export function resetShareChatRateLimits(): void {
-  buckets.clear();
+  limiter.reset();
 }

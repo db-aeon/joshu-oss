@@ -64,6 +64,10 @@ Live summary: approvals ("On, by SMS", "On, but no way to ask you", or "Off"), o
 
 Read-only status for Twilio owner SMS (Telephone owner mobile, or `TWILIO_OWNER_CALLER`). Approvals are sent by text; reply **Y** or **N**. See [`vps-sandbox/twilio-self-host.md`](vps-sandbox/twilio-self-host.md) and [`telephone-arozos-app.md`](telephone-arozos-app.md).
 
+### Changes in Office
+
+One setting for all Word, Excel, and PowerPoint files that are open in the [Office app](office-arozos-app.md): **Ask me each time** (default), **Make changes without asking**, or **Don't suggest changes**. Saved as `JOSHU_OFFICE_CHANGES` (`ask`, `apply`, `off`) in `local-env.json`, and an open Office window follows at once. The Office panel changes the same setting. Like each change of the Safety settings, a change of this field needs the signed-in owner.
+
 ### Hard policy
 
 | Control | Description |
@@ -172,7 +176,7 @@ Each setting shows where the effective value comes from:
 | `/joshu/api/safety-settings/test-approval` | POST | Send test approval notification |
 | `/joshu/api/hermes/gateway` | GET | Gateway running / auto-start status |
 
-All routes under `/joshu/api/safety-settings` need the ArozOS desktop session of the owner (`verifyArozosDesktopSession`) or a direct localhost request. Other requests get `401`. See [`vps-sandbox/box-api-edge-security.md`](vps-sandbox/box-api-edge-security.md).
+A read under `/joshu/api/safety-settings` needs the ArozOS desktop session of the owner or a direct localhost request (`verifyArozosDesktopSession`). Other requests get `401`. A change (each route that is not `GET`) needs the signed-in owner, also on localhost (`verifySignedInDesktopOwner`), because a command of the companion is a direct localhost request. Without the session, a change gets `403`. The one exception is `POST /joshu/api/safety-settings/restart-gateway`, which changes no setting. See [`vps-sandbox/box-api-edge-security.md`](vps-sandbox/box-api-edge-security.md).
 
 Implementation: [`src/safetySettings/store.ts`](../src/safetySettings/store.ts), [`src/safetySettings/routes.ts`](../src/safetySettings/routes.ts), [`src/slackConnect/`](../src/slackConnect/).
 

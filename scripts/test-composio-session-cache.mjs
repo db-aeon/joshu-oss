@@ -5,6 +5,8 @@
  * when they change, and only a "session not found" error makes a new session (a 409 or a 429
  * does not). A box made about 7,400 sessions in 20 hours on 2026-10-20 without these rules.
  * Each box also has a read session (read-only tools, workbench on) that follows the same rules.
+ * The sessions use the auth config of the account that the owner connected, also when the default
+ * auth config of the box is another one.
  *
  * Usage: npm run test:composio-session-cache
  */
@@ -25,7 +27,9 @@ delete process.env.JOSHU_COMPOSIO_SLACKBOT_AUTH_CONFIG_ID;
 delete process.env.JOSHU_ACTION_GUARD_ENABLED;
 
 const { setComposioClientForTest } = await import("../src/connectors/composio/client.ts");
-const { getOrCreateComposioSession, resetComposioSessionCache } = await import("../src/composioApi.ts");
+const { getOrCreateComposioSession, invalidateComposioToolkitCache, listConnectedApps, resetComposioSessionCache } =
+  await import("../src/composioApi.ts");
+const { sessionAuthConfigs } = await import("../src/composioAuthConfigs.ts");
 const { composioToolsExecute } = await import("../src/composio/executeWithModifiers.ts");
 
 const projectRoot = root;
@@ -41,7 +45,7 @@ function httpError(status, body) {
 
 /** Stub of the Composio SDK. `behavior` sets what use() and update() do. */
 function stubComposio(behavior = {}) {
-  const calls = { create: 0, use: 0, update: 0, execute: 0, updates: [], creates: [], uses: [], updatedSessions: [] };
+  const calls = { create: 0, use: 0, update: 0, execute: 0, updates: [], creates: [], uses: [], updatedSessions: [], lists: [] };
   let next = 0;
   const sessionFor = (sessionId) => ({
     sessionId,
@@ -77,6 +81,13 @@ function stubComposio(behavior = {}) {
       execute: async () => {
         calls.execute += 1;
         return { successful: true, data: {} };
+      },
+    },
+    connectedAccounts: {
+      list: async (params) => {
+        calls.lists.push(params);
+        if (behavior.listError) throw behavior.listError;
+        return { items: behavior.accounts ?? [] };
       },
     },
   };
@@ -247,6 +258,107 @@ const isReadConfig = (config) => Array.isArray(config?.tags) && config.tags.incl
   assert.equal(calls.creates.filter((c) => !isReadConfig(c)).length, 1, "404: one new session for parallel callers");
   assert.ok(results.every((r) => r.sessionId === "trs_new1"));
   assert.equal(readStoreFile().sessionId, "trs_new1");
+}
+
+// 6. Which auth config a session gets for a toolkit.
+const account = (slug, authConfigId, createdAt = "2026-12-04T00:00:00Z", extra = {}) => ({
+  id: `ca_${slug}_${authConfigId}`,
+  toolkit: { slug },
+  authConfig: { id: authConfigId, isDisabled: false },
+  isDisabled: false,
+  createdAt,
+  ...extra,
+});
+{
+  const defaults = { slack: "ac_default" };
+  const pick = (...accounts) => sessionAuthConfigs(defaults, accounts).slack;
+  assert.equal(pick(), "ac_default", "no account: the default, so the next connect uses it");
+  assert.equal(pick(account("slack", "ac_other")), "ac_other", "the account is under another auth config");
+  assert.equal(
+    pick(account("slack", "ac_default", "2026-01-01T00:00:00Z"), account("slack", "ac_other")),
+    "ac_default",
+    "one account under the default: the default stays",
+  );
+  assert.equal(
+    pick(account("slack", "ac_old", "2026-01-01T00:00:00Z"), account("slack", "ac_new"), account("slack", "ac_mid", "2026-06-01T00:00:00Z")),
+    "ac_new",
+    "the account that the owner connected last",
+  );
+  assert.equal(pick(account("slack", "ac_other", undefined, { isDisabled: true })), "ac_default", "a disabled account does not count");
+  assert.equal(
+    pick(account("slack", "ac_other", undefined, { authConfig: { id: "ac_other", isDisabled: true } })),
+    "ac_default",
+    "a disabled auth config does not count",
+  );
+  assert.deepEqual(sessionAuthConfigs(defaults, [account("fathom", "ac_f")]), defaults, "a toolkit with no default gets no entry");
+  assert.deepEqual(
+    sessionAuthConfigs({ slackbot: "ac_new", onenote: "ac_new" }, [account("slackbot", "ac_old"), account("onenote", "ac_old")]),
+    { slackbot: "ac_new", onenote: "ac_new" },
+    "a toolkit with its own OAuth app keeps the auth config that the owner set up",
+  );
+}
+
+// 7. A stored session with the default auth configs gets the auth config of the connected account,
+//    one time; a failed account list changes nothing; a connect or disconnect is seen at once.
+{
+  writeFileSync(authConfigsFile, JSON.stringify({ slack: "ac_default", github: "ac_github" }));
+  const defaultKey = JSON.stringify([["github", "ac_github"], ["slack", "ac_default"]]);
+  writeStoreFile({
+    userId: "test-user",
+    sessionId: "trs_main",
+    mcp: { url: "https://composio.test/m" },
+    authConfigsKey: defaultKey,
+    workbenchOff: true,
+    readSession: { sessionId: "trs_read", mcp: { url: "https://composio.test/r" }, authConfigsKey: defaultKey },
+    updatedAt: "2026-12-09T00:00:00Z",
+  });
+  const accounts = [account("slack", "ac_other"), account("fathom", "ac_f"), account("fathom", "ac_f2")];
+
+  fresh();
+  let calls = stubComposio({ listError: httpError(500, { status: 500 }) });
+  await getOrCreateComposioSession(projectRoot);
+  assert.equal(calls.update, 0, "account list failed: no update");
+  assert.equal(readStoreFile().authConfigsKey, defaultKey);
+
+  fresh();
+  calls = stubComposio({ accounts });
+  await Promise.all(Array.from({ length: 10 }, () => getOrCreateComposioSession(projectRoot)));
+  assert.deepEqual(calls.updatedSessions.sort(), ["trs_main", "trs_read"], "one update for each session");
+  assert.ok(calls.updates.every((u) => u.authConfigs.slack === "ac_other" && u.authConfigs.github === "ac_github"));
+  assert.equal(calls.lists.length, 1, "parallel callers share one account list");
+  assert.equal(calls.lists[0].limit, 100);
+
+  fresh(); // a process restart, and then an account list that fails
+  calls = stubComposio({ accounts });
+  await getOrCreateComposioSession(projectRoot);
+  assert.equal(calls.update, 0, "same connected account after a restart: no update");
+  fresh();
+  calls = stubComposio({ listError: httpError(500, { status: 500 }) });
+  await getOrCreateComposioSession(projectRoot);
+  assert.equal(calls.update, 0, "account list failed: the session keeps the auth config of the account");
+
+  // The owner disconnects Slack. The Connectors routes clear the caches, so the next call sees it.
+  calls = stubComposio({ accounts: [] });
+  await getOrCreateComposioSession(projectRoot);
+  assert.equal(calls.lists.length, 0, "the session in memory is current");
+  invalidateComposioToolkitCache();
+  await getOrCreateComposioSession(projectRoot);
+  assert.equal(calls.update, 2);
+  assert.ok(calls.updates.every((u) => u.authConfigs.slack === "ac_default"));
+
+  // The app list of connectors_status has each connected app, also with no joshu-connectors tool.
+  invalidateComposioToolkitCache();
+  stubComposio({ accounts });
+  assert.deepEqual(await listConnectedApps(projectRoot), [
+    { app: "fathom", accounts: 2 },
+    { app: "slack", accounts: 1 },
+  ]);
+  invalidateComposioToolkitCache();
+  stubComposio({ listError: httpError(500, { status: 500 }) });
+  await assert.rejects(() => listConnectedApps(projectRoot), /500/, "a failed list is not an empty list");
+  delete process.env.COMPOSIO_API_KEY;
+  assert.equal(await listConnectedApps(projectRoot), null, "no Composio key: the list is not known");
+  process.env.COMPOSIO_API_KEY = "test-key";
 }
 
 setComposioClientForTest(null);

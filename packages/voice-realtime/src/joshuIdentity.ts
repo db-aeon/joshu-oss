@@ -144,10 +144,8 @@ export function resolveJoshuIdentity(): JoshuIdentity {
 export function buildThinkSystemPrompt(
   identity: JoshuIdentity,
   mode: "screen" | "phone",
-  options: { ownerProjects?: boolean } = {},
 ): string {
-  const base = buildBaseThinkSystemPrompt(identity, mode);
-  return options.ownerProjects ? `${base} ${OWNER_PROJECTS_THINK_RULES}` : base;
+  return `${buildBaseThinkSystemPrompt(identity, mode)} ${OWNER_PROJECTS_THINK_RULES}`;
 }
 
 function buildBaseThinkSystemPrompt(identity: JoshuIdentity, mode: "screen" | "phone"): string {
@@ -202,16 +200,11 @@ export function buildEmbeddedAppVoicePromptAddendum(
 export type VoicePromptOptions = {
   /** Native async tools (Gemini 3.8 Live): tool results come back as function responses. */
   nativeAsyncTools?: boolean;
-  /**
-   * Switch `JOSHU_OWNER_PROJECTS` is on (change owner-projects, native path only): the voice
-   * agent is a scribe that starts tasks and keeps talking.
-   */
-  ownerProjects?: boolean;
 };
 
 /**
- * Rules of the voice agent while switch `JOSHU_OWNER_PROJECTS` is on (capability voice-scribe).
- * They replace the rules about long work, still-working answers, and the background work context.
+ * Rules of the native voice agent (capability voice-scribe): a scribe that starts tasks and keeps
+ * talking.
  */
 export function ownerProjectsVoiceRules(surface: "web" | "phone"): string[] {
   const rules = [
@@ -235,7 +228,7 @@ export function ownerProjectsVoiceRules(surface: "web" | "phone"): string[] {
 }
 
 /**
- * Think rules while switch `JOSHU_OWNER_PROJECTS` is on: the think call is a quick read on a live
+ * Think rules: the think call is a quick read on a live
  * talk. The voice agent starts tasks with its own tool, so the think call starts none.
  */
 export const OWNER_PROJECTS_THINK_RULES = [
@@ -255,7 +248,6 @@ function buildNativeVoiceSystemPrompt(
   identity: JoshuIdentity,
   surface: "web" | "phone",
   highLevelInfo: string | null,
-  ownerProjects = false,
 ): string {
   const { name, owner } = identity;
   const ownerLabel = owner.displayName || "the user";
@@ -270,27 +262,16 @@ function buildNativeVoiceSystemPrompt(
     "Three rules decide every request:",
     "1) General knowledge and small talk: answer yourself.",
     "2) Anything about the owner — files, notes, calendar, email, contacts, memory, past conversations, or a quick personal action: call think. You know nothing about the owner without it; never guess or invent personal details.",
-    ...(ownerProjects
-      ? ownerProjectsVoiceRules(surface)
-      : [
-          "3) Long work — browsing several sites, travel search or booking, multi-step research, anything over about a minute: call start_task with a self-contained objective, then confirm it is queued and keep talking.",
-        ]),
+    ...ownerProjectsVoiceRules(surface),
     "Tools run in the background. While one runs you may say one short natural line (\"Let me check\") or keep chatting, but never state owner facts until the tool result arrives.",
     "Words like \"let me check\" start nothing. Only a tool call starts work. Say you are checking or working on something only in the same reply as the tool call for it, or while a tool call for it is still running.",
     "When a result arrives, relay it clearly. Keep every time, price, and name exactly as given. Never claim something was done, sent, or booked unless a tool result said so.",
-    "Only say you texted, emailed, sent, or booked something when the tool result shows it — its `delivered` list or its answer. While a tool is still running, nothing has been sent yet.",
-    ...(ownerProjects
-      ? ["If a result carries a `correction`, say it first."]
-      : [
-          "If a think result says you are still working, tell the owner briefly and never guess — the answer follows on its own. If a result carries a `correction`, say it first.",
-          "Follow-ups about background work — status, answering its question, changing it, \"never mind\" — go to think.",
-        ]),
+    "Only say you texted, emailed, sent, or booked something when the answer of the tool result shows it. While a tool is still running, nothing has been sent yet.",
+    "If a result carries a `correction`, say it first.",
     "If the owner is still thinking — \"um\", \"mmm\", \"one second\", \"hold on\", or a half-finished sentence — stay silent and let them finish. Do not reply to fillers, and never call a tool on a fragment.",
     "Only if you clearly heard them finish and still did not understand, ask them to repeat — once, in one short sentence.",
     "Ask \"anything else?\" at most once per call, only after something is finished.",
-    ownerProjects
-      ? "A list of the projects and tasks of the owner may be in your context — use it to answer status questions without a tool, and do not read it aloud unprompted. If results the owner has NOT heard yet are listed, mention them briefly once."
-      : "A background work context message may arrive — use it to answer status questions. If it lists results the owner has NOT heard yet, mention them briefly once (\"your Cancun flight results are ready — want them?\"); otherwise do not read it aloud unprompted.",
+    "A list of the projects and tasks of the owner may be in your context — use it to answer status questions without a tool, and do not read it aloud unprompted. If results the owner has NOT heard yet are listed, mention them briefly once.",
   ];
   if (onPhone) {
     parts.push(
@@ -324,7 +305,7 @@ export function buildVoiceSystemPrompt(
   const ownerLabel = owner.displayName || "the user";
   const highLevelInfo = readHighLevelInfo();
   if (options.nativeAsyncTools) {
-    return buildNativeVoiceSystemPrompt(identity, surface, highLevelInfo, options.ownerProjects === true);
+    return buildNativeVoiceSystemPrompt(identity, surface, highLevelInfo);
   }
   if (surface === "web") {
     const parts = [
@@ -336,7 +317,7 @@ export function buildVoiceSystemPrompt(
       "To open a common desktop app only (browser/jWeb, email/jMail, chat, whiteboard, files, connectors, schedules, memory): call open_desktop with NO spoken answer in that same response — then confirm briefly after the app opens.",
       "DICTATION: Call start_dictation ONLY when the user explicitly asks you to wait/listen until they finish a dump (e.g. \"I am about to tell you a bunch of things, just wait for me to finish\"). Destination + format: cleanup for lists, reformulate for notes, auto if unsure. Vague tasks (calendar reminders, make a list, add a note) are think, not dictation. While dictating, stay nearly silent. When they say they are done / that's all / finished, call finish_dictation.",
       "For this user's calendar, agenda, schedule, specific files, notes, journals, memory content, or any personal task needing lookup: call think IMMEDIATELY with NO spoken answer in that same response — except mid-dictation chunks (use the dictation tools).",
-      "Always call think for “never mind”, “cancel that”, or a status question about previously queued work so the durable goal broker can handle it.",
+      "Always call think for “never mind”, “cancel that”, or a status question about earlier work, so that the change reaches the task.",
       "The think tool IS your access to their desktop, calendar, and files — never say you cannot see them.",
       "Never guess calendar events, emails, file contents, or other personal data — you do not know them without think.",
       "After you call think, remain silent until you receive an injected progress or result message — Joshu handles the wait line.",
@@ -355,7 +336,7 @@ export function buildVoiceSystemPrompt(
     "Answer general world knowledge yourself — no think tool needed.",
     "DICTATION: Call start_dictation ONLY when the caller explicitly asks you to wait/listen until they finish a dump (e.g. \"I am about to tell you a bunch of things, just wait for me to finish\"). Destination + format: cleanup for lists, reformulate for notes, auto if unsure. Vague tasks (calendar reminders, make a list) are think, not dictation. Stay nearly silent while they dictate; call finish_dictation when they are done. Do not think per chunk.",
     "For this user's files, notes, journals, desktop, memory, or any personal task: call think IMMEDIATELY with NO spoken words in that same response — except mid-dictation (use dictation tools).",
-    "Always call think for “never mind”, “cancel that”, or a status question about previously queued work so the durable goal broker can handle it.",
+    "Always call think for “never mind”, “cancel that”, or a status question about earlier work, so that the change reaches the task.",
     "The think tool IS your access to their desktop and files — you have full access through it.",
     "Never say you cannot see files, the desktop, journals, or memory. Never apologize for lacking access. Forbidden: any preamble before think on personal tasks.",
     "After think returns, you will hear a brief \"One moment\" from the handler, then the brain speaks the real answer when ready — never answer personal/file questions yourself on the think path.",

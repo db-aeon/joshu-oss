@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -145,7 +146,34 @@ finally:
     else:
         sys.modules["yaml"] = saved
 
+# The gateway process and the jChat messages of release 0.1.70 and later (issue #422).
+for args, want in [
+    ("/opt/hermes/.venv/bin/python /usr/local/bin/hermes gateway run", True),
+    ("python -P -c import os, site, sys; sys.argv[0]='hermes'; sys.exit(main()) gateway run --replace", True),
+    ("python -P -c import os, site, sys; sys.argv[0]='hermes'; sys.exit(main()) gateway status", False),
+]:
+    check(f"gateway process: {args[-30:]}", probe.SERVICES["hermes-gateway"](args, "/"), want)
+
+with tempfile.TemporaryDirectory() as home:
+    db = sqlite3.connect(Path(home) / "state.db")
+    db.execute("CREATE TABLE sessions (id TEXT, source TEXT, started_at REAL)")
+    db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL)")
+    db.executemany("INSERT INTO sessions VALUES (?, ?, ?)",
+                   [("a", "local", probe.NOW), ("b", "gui", probe.NOW), ("c", "kanban", probe.NOW)])
+    db.executemany("INSERT INTO messages VALUES (?, 'user', ?, ?)", [
+        ("a", "Hello", probe.NOW), ("b", None, probe.NOW), ("c", "Do the task", probe.NOW),
+        ("a", "[IMPORTANT: Background process 1 completed (exit code 0).", probe.NOW),
+    ])
+    db.commit()
+    db.close()
+    saved_home, probe.HERMES = probe.HERMES, home
+    try:
+        counts = {k: sum(v.values()) for k, v in probe.hermes_state()["ownerMessagesByChannel"].items()}
+    finally:
+        probe.HERMES = saved_home
+    check("jChat messages of the owner count as webChat", counts, {"webChat": 2})
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)
-print("all cron default checks passed")
+print("all owner engagement probe checks passed")

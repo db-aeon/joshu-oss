@@ -37,7 +37,7 @@ On first success the UI shows a **You're set up** summary (projects, cron times,
 
 Welcome is the **front door**; incomplete setup after **Finish setup** surfaces on Hermes board **`ea-onboarding`** as blocked Kanban cards, one for each setup step in [`factory/onboarding-prompts.yaml`](../factory/onboarding-prompts.yaml). The required setup steps are `owner-profile`, `owner-mobile-sms`, `connect-work-gmail`, and `connect-calendar`; the board also has optional setup tips. Each step lists its check (`completeWhen`, in [`src/onboarding/promptPredicates.ts`](../src/onboarding/promptPredicates.ts)) and the how-to that the reconcile writes into the card body.
 
-Welcome can finish without a mobile. **Reconcile** ([`reconcileOnboardingBoard`](../src/onboarding/reconcileOnboardingBoard.ts)) runs on Finish setup, connector changes, and daily cron; cards auto-close when predicates pass. If any required setup step is still open (including steps added in a later release), the hourly proactive tick keeps **ranking `ea-onboarding` above mail tracks** until complete — **by email** when no SMS number is on file ([`delivery.ts`](../src/proactive/delivery.ts) SMS → email fallback, also after an undelivered SMS). A box with no mobile and no work email gets no nudge, and the tick skips with reason `no_delivery_channel` without a Hermes call. The companion also adds the setup mention to one reply each day on each channel. Setup tips get neither. Setup priority does **not** expire after Welcome.
+Welcome can finish without a mobile. **Reconcile** ([`reconcileOnboardingBoard`](../src/onboarding/reconcileOnboardingBoard.ts)) runs on Finish setup, connector changes, and daily cron; cards auto-close when predicates pass. While a required setup step is still open (including steps added in a later release), the companion adds the setup mention to one reply each day on each channel. A setup tip gets one setup mention at most. A setup card sends no nudge, because it is not a task of the owner. The setup mention does **not** expire after Welcome.
 
 Setup status for desktop UI: `GET /joshu/api/onboarding/setup-status` (same-origin browser session or localhost only).
 
@@ -75,7 +75,7 @@ Options are defined in `BIG_PICTURE_PRIORITIES` in [`src/onboarding/options.ts`]
 |-------|---------|
 | Work email | Daily Brief / pointer destination → `profile.json` `primaryWorkEmail` |
 | Personal email | Optional → `personalEmail` (calendar free/busy union) |
-| Your mobile | Optional at Welcome → `communicationContacts.sms` and `.joshu/telephone/settings.json` `ownerCaller`. If skipped, **`ea-onboarding`** + proactive SMS/email nudge until set (Telephone, Welcome, or a yes to the owner mobile offer on a phone call). |
+| Your mobile | Optional at Welcome → `communicationContacts.sms` and `.joshu/telephone/settings.json` `ownerCaller`. If skipped, **`ea-onboarding`** + the daily setup mention until set (Telephone, Welcome, or a yes to the owner mobile offer on a phone call). |
 | How should Joshu reach you? | Shown when a mobile is given: "Text message (SMS)" or "Email" → `ownerChannelChoice` in `.joshu/telephone/settings.json`. Without a mobile, nothing is saved and the box emails. Approval requests stay on SMS. Details: [Telephone app, "How Joshu reaches you"](telephone-arozos-app.md#how-joshu-reaches-you). |
 | Timezone | Required on complete — IANA dropdown (`Intl.supportedValuesOf('timeZone')`) |
 | Working hours | Drive **EA morning / evening / weekly** cron times |
@@ -170,6 +170,8 @@ Hygiene cron still needs a completed Welcome profile (or manual `syncProactiveHy
 
 ### Box secrets (Connect AI)
 
+Each route needs the desktop session of the owner or a direct localhost request; other requests get `403`.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/joshu/api/box-secrets/status` | `needsConnectAi`, `needsOpenRouter`, `needsGeminiVoice`, `voiceOffered`, `geminiConfigured`, `standalone`, per-field source |
@@ -203,7 +205,6 @@ Hygiene cron still needs a completed Welcome profile (or manual `syncProactiveHy
 | Predicates + prompt state | [`src/onboarding/promptPredicates.ts`](../src/onboarding/promptPredicates.ts), [`src/onboarding/promptState.ts`](../src/onboarding/promptState.ts) |
 | Kanban reconcile | [`src/onboarding/reconcileOnboardingBoard.ts`](../src/onboarding/reconcileOnboardingBoard.ts), [`src/onboarding/eaOnboardingKanbanBootstrap.ts`](../src/onboarding/eaOnboardingKanbanBootstrap.ts) |
 | Daily reconcile cron | [`src/onboarding/onboardingCronJobs.ts`](../src/onboarding/onboardingCronJobs.ts), [`scripts/onboarding-reconcile.sh`](../scripts/onboarding-reconcile.sh) |
-| Proactive rank boost | [`src/onboarding/onboardingProactive.ts`](../src/onboarding/onboardingProactive.ts) |
 | `ea-onboarding` skill | [`integrations/hermes/skills/executive-assistant/ea-onboarding/`](../integrations/hermes/skills/executive-assistant/ea-onboarding/SKILL.md) |
 | Playbook skill | [`integrations/hermes/skills/executive-assistant/ea-playbook/`](../integrations/hermes/skills/executive-assistant/ea-playbook/SKILL.md) |
 

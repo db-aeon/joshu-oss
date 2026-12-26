@@ -16,7 +16,7 @@ import {
   runConnectorCronJobNow,
   type ConnectorCronJob,
 } from "./scheduler.js";
-import { isComposioEnabled } from "../composioApi.js";
+import { isComposioEnabled, listConnectedApps } from "../composioApi.js";
 import { agentRestWriteBlocked } from "../actionGuard/agentRestGate.js";
 import { verifyArozosDesktopSession } from "../httpLocalhost.js";
 import { readAgentGrant } from "../nylas/store.js";
@@ -240,8 +240,14 @@ export function registerConnectorRoutes(
     const googleCalendarMirror = await getGoogleCalendarMirrorStats(projectRoot);
     const onenoteAccounts = registry.onenote?.accounts ?? [];
     const defaultOnenote = onenoteAccounts.find((a) => a.isDefault) ?? onenoteAccounts[0];
+    // null when the list is not known, so the companion does not read it as "nothing connected".
+    const connectedApps = await listConnectedApps(projectRoot).catch((err: Error) => {
+      console.warn(`[connectors] connected app list failed: ${err.message}`);
+      return null;
+    });
 
     res.json({
+      connectedApps,
       filesRoot: paths?.filesRoot,
       registry,
       nylas: {

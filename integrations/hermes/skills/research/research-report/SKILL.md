@@ -4,7 +4,7 @@ description: Make or resend a Research report, set up and change a recurring rep
 metadata:
   hermes:
     category: productivity
-    version: "1.3.2"
+    version: "1.3.3"
 ---
 
 # Research report
@@ -29,7 +29,7 @@ Write each topic in a few plain words, for example "electric bike subscriptions"
 ## 2. Tell the owner that the report started
 
 - In jChat, first write one line, for example "On it. The report takes a few minutes.", and then call the tool.
-- By text message, phone, Slack, or Telegram, the owner already got the acknowledgment of the realtime goal. Do not send another one.
+- By text message, phone, Slack, or Telegram, the owner already heard that the companion started the task. Do not send another one.
 - By email, send no separate message. Your one reply has the report.
 
 ## 3. Make the report
@@ -55,7 +55,7 @@ The result has:
 ## 4. Answer in the same conversation
 
 - **Email** (worker of `ea-owner-reply`): reply on the thread with `nylas_send_message`. The body is `emailBody` as it is, then one line that the full report is attached. `attachments` is `[pdfDesktopPath]`. When `nylas_send_message` fails because the attachments are too large, send the reply again with no attachments, and put the `reportLink` alone on the last line in place of the line about the attachment. Then `kanban_complete`.
-- **Text message, phone call, Slack, Telegram** (worker of `realtime-goal`): complete the task with the summary, a blank line, and the `reportLink` alone on the last line. Joshu sends that text to the owner. In Slack and Telegram, Joshu uploads the PDF with it. After a phone call, Joshu delivers it like any phone result: a callback that speaks the summary and texts the link, or a text message.
+- **Any channel, as the worker of a task of the owner**: complete the task with the summary, a blank line, and the `reportLink` alone on the last line. Joshu sends that text to the owner. In Slack and Telegram, Joshu uploads the PDF with it. After a phone call, Joshu delivers it like any phone result: a callback that speaks the summary and texts the link, or a text message.
 - **jChat**: answer with the summary and the `reportLink` as a Markdown link named "Open the report". Then call `desktop_open` with `kind: "file"` and `target: pdfFilesPath`.
 
 ## 5. When the report fails

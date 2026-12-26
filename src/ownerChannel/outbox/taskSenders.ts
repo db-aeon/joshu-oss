@@ -1,5 +1,5 @@
 /**
- * Production senders of the outbox of tasks (switch JOSHU_OWNER_PROJECTS on): Twilio SMS to the
+ * Production senders of the outbox of tasks: Twilio SMS to the
  * owner mobile with the delivery receipt, email from the companion mailbox, and Slack and Telegram
  * through `hermes send` with the credentials of the Hermes gateway.
  */

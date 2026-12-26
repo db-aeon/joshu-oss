@@ -6,5 +6,13 @@
   "publisher": "joshu",
   "entry": "office-app/index.html",
   "apiPrefix": "/joshu/api/office",
-  "description": "Opens Word, Excel, PowerPoint, CSV, and Markdown files of the owner Desktop in the office editor"
+  "description": "Opens Word, Excel, PowerPoint, CSV, and Markdown files of the owner Desktop in the office editor",
+  "agent": {
+    "skill": "office-gui",
+    "usesSkills": [
+      "joshu-brain"
+    ],
+    "headless": false,
+    "guiActions": []
+  }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Acceptance tests of change owner-projects (tasks 10.1 and 10.2). They need a box with the build of
-// the change and JOSHU_OWNER_PROJECTS=1, so CI does not run them (scripts/run-unit-tests.mjs, EXCLUDED).
+// the change and a model, so CI does not run them (scripts/run-unit-tests.mjs, EXCLUDED).
 //
 // Run inside the box container, with no imports from the repository:
 //   HERMES_API_KEY=... node test-owner-projects-acceptance.mjs [--sms] [--only A2,A7]
@@ -84,7 +84,7 @@ const want = (id) => !only || only.has(id);
 async function main() {
   const status = await joshu("GET", "/api/owner-projects/status");
   if (status.json?.enabled !== true) {
-    console.log("FAIL setup: JOSHU_OWNER_PROJECTS is not on for this box");
+    console.log("FAIL setup: the Joshu API of this box does not answer, or its release has owner projects off");
     process.exit(1);
   }
   const before = new Set((await tasks()).map((t) => t.taskId));

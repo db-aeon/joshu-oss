@@ -32,6 +32,7 @@ import { RealtimeGoalStore } from "../src/realtimeGoals/store.ts";
 
 const temp = await mkdtemp(path.join(tmpdir(), "joshu-owner-outbox-"));
 process.env.JOSHU_REALTIME_GOALS_STATE_DIR = path.join(temp, "state");
+process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(temp, "owner-projects");
 process.env.JOSHU_REALTIME_GOALS_CALLBACK_SECRET = "unit-test-secret";
 process.env.JOSHU_REALTIME_GOALS_RELEASE_SECONDS = "60";
 process.env.AROZ_DATA = path.join(temp, "aroz");

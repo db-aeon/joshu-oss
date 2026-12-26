@@ -1,64 +1,50 @@
 ---
 name: joshu-proactive
-description: "Proactive owner nudges for blocked Kanban tasks; reply resolution."
+description: "Nudges about open questions of the owner, owner reminders, and the daily cleanup of old Kanban cards."
 metadata:
   hermes:
     category: joshu
-    version: "0.5.5"
+    version: "0.6.1"
 ---
 
 # Joshu Proactive
 
-**Hourly sweep** runs via Joshu REST `POST /api/proactive/tick` on **localhost only** (cron / SSH — not public Caddy). Zero LLM tokens on the tick itself. **Outbound SMS/email** is composed via Hermes + SOUL.md (see Compose mode). **Daily hygiene** runs via cron `Joshu proactive hygiene`.
+**Hourly sweep** runs via Joshu REST `POST /api/proactive/tick` on **localhost only** (cron / SSH — not public Caddy). The tick itself picks the task without an LLM. The text of a nudge is written in one Hermes turn with SOUL.md (see Compose mode). **Daily hygiene** runs via cron `Joshu proactive hygiene`.
 
 This skill covers:
 
-1. **Compose** — natural owner SMS/email (nudges, feedback acks, stale review).
-2. **Resolve (owner reply)** — when the owner answers a proactive nudge, interpret their text, update the originating Kanban card, and **reconcile the whole project slug** if waiting may have changed.
-3. **Hygiene** — daily stale Kanban cleanup (auto-close high-confidence; ambiguous → stale-review nudge only).
-4. **Evolve (preferences)** — off-hours opt-in, frequency tuning, pitfalls from owner feedback.
+1. **Compose** — the text of a nudge, for SMS, email, Slack, or Telegram.
+2. **Resolve (owner answer)** — when Joshu gives you the answer of the owner to a blocked Kanban card (for example from the Multiplayer app), interpret it, update the card, and **reconcile the whole project slug** if waiting may have changed.
+3. **Hygiene** — daily cleanup of old Kanban cards (close a card when the evidence is clear; leave the others).
+4. **Evolve (preferences)** — how often and when the owner wants nudges.
 5. **Owner reminders** — reminders that the owner asks for, in any channel.
 
-## When the box has owner projects on
+## Nudges and the answers of the owner
 
-When the tool `mcp__joshu_connectors__task_answer` is available, the box runs change owner-projects, and these rules replace the reply words and the reference line below:
+A nudge is about one open question of one task of the owner (a Kanban task with block kind `needs_input` that is a task of the owner). Other blocked cards, for example setup cards and cards that wait on another person, send no nudge.
 
-- A nudge is about one open question of one task of the owner. Write it in plain words, with no `Ref:` line, no task id, and no reply word (no MORE, LESS, USEFUL, DONE, CLOSE, or KEEP). Write an email body when Joshu asks for an email, and a short SMS when it asks for an SMS.
-- The owner answers in their own words on any channel, also days later. The companion turn that gets the answer calls `task_answer`, `task_complete`, `task_delete`, or `task_hold` (see the box context, section "Projects and tasks of the owner"). Resolve mode below is not used.
-- When the owner asks for more or fewer nudges, or for nudges in the evening or on weekends, change the nudge settings with the nudge settings tool.
+- The owner answers in their own words on any channel, also days later. The companion turn that gets the answer calls `task_answer`, `task_complete`, `task_delete`, or `task_hold` (see the box context, section "Projects and tasks of the owner"). There are no reply words and no reference lines.
+- When the owner asks for more or fewer nudges, or for nudges in the evening or on weekends, call **`nudge_settings`**.
 
 ## Compose mode (owner-facing text)
 
-Used by Joshu API `composeProactiveMessage` — **first person**, SOUL.md voice, plain text, no board slugs.
-
-| Kind | When |
-|------|------|
-| `nudge` | **Priority 1** — owner question: a blocked task with `kind: needs_input` (hourly sweep) |
-| `nudge` (setup) | `ea-onboarding` card — e.g. missing owner mobile → **email** if no SMS yet; ask for Telephone / Welcome |
-| `stale_review` | **Priority 2** — hygiene ambiguous — ask DONE/KEEP |
-| `feedback_ack` | Owner sent MORE/LESS/USEFUL/etc. |
-| `reply_ack` | Owner reply routed to worker |
+Used by Joshu API `composeProactiveNudge` — **first person**, SOUL.md voice, plain text, no board slugs.
 
 Rules:
-- 2–4 sentences for SMS; weave MORE/LESS/USEFUL naturally (not a `---` footer).
-- Joshu also appends a cadence line when missing: `Reply MORE for more check-ins, LESS for once a day, or USEFUL if this helped.`
-- The MORE/LESS/USEFUL ask and the cadence line are for SMS only. A nudge by email does not ask for these words and gets no cadence line, because the owner keywords work only by SMS.
-- 1–2 **specific suggested follow-ups** for the task.
-- End nudges with `Ref: pj/t_<id>` on its own line (machine routing).
+- Ask the one open question in plain words, in about 2 to 3 sentences, so that the owner can answer it in a few words.
+- No `Ref:` line, no task id, and no request to reply with a fixed word (no MORE, LESS, USEFUL, DONE, CLOSE, or KEEP).
+- Write an email body, without a subject line, when Joshu asks for an email. Write a short SMS when it asks for an SMS.
+- When the only point of a `nudge` is an event that is over, and the owner has nothing left to decide or do, answer with one line `NO_NUDGE: <short reason>`. Joshu then sends nothing. A missed deadline with open work still gets the nudge.
+- `[link expired]` in a question stands for a sign-in link that no longer works. Say that the link expired, and ask the owner to write back when they are ready for a new link. Do not repeat the old end time.
 
-Owner keywords (Joshu API): `MORE`, `LESS`, `USEFUL`, `NOT USEFUL`, `DONE`, `CLOSE`, `KEEP`, evenings/weekends toggles.
+## Resolve mode (dedicated Hermes session)
 
-## Resolve mode (owner reply — dedicated Hermes session)
+Joshu starts this turn when the owner answers the question of a blocked Kanban card in a Joshu app, for example in the Multiplayer app. An answer by text, email, Slack, Telegram, jChat, or phone does not come here: it goes to a companion turn, which calls `task_answer`.
 
-When the owner replies to a proactive nudge (SMS or jChat with pending `feedbackPending` / `Ref: pj/t_…`):
+1. Joshu comments the owner text on the Kanban card (`## Owner reply (proactive nudge)`).
+2. Joshu runs a full Hermes turn on session **`proactive:resolve:<taskId>`**.
 
-Joshu **does not** send a thin “got it” ack. It:
-
-1. Comments the owner text on the Kanban card (`## Owner reply (proactive nudge)`).
-2. Runs a **full Hermes chat turn** on session **`proactive:resolve:<taskId>`** (not the sticky SMS session — avoids 100+ message history blowing the resolve turn).
-3. SMS/jChat gets your **real conversational reply** after you act.
-
-**Fallback:** if Hermes resolve fails or times out, Joshu comments + unblocks the card and, for **project** tracks, wakes linked **`ea-scheduling`** meeting tasks via [`schedulingHandoff.ts`](../../../../../src/proactive/schedulingHandoff.ts) (thread_id / task-id mentions in comments). Fallback SMS may add “I'm also picking up the scheduling follow-up now.”
+**Fallback:** if the turn fails or times out, Joshu comments and unblocks the card and, for **project** tracks, wakes linked **`ea-scheduling`** meeting tasks via [`schedulingHandoff.ts`](../../../../../src/proactive/schedulingHandoff.ts) (thread_id / task-id mentions in comments).
 
 You must:
 
@@ -76,8 +62,6 @@ You must:
    - Still need owner → re-`kanban_block(reason="awaiting owner — <what is still needed>", kind="needs_input")`.
 11. Reply to the owner in first person about what you did or what you still need — not a routing footer.
 
-If Hermes resolve fails, Joshu falls back to unblock + scheduling wake so the Kanban dispatcher can pick up the card.
-
 ## Owner reminders
 
 Use this section when the owner asks to be reminded ("remind me every morning until I send it", "nudge me Thursday"), in SMS, jChat, email, voice, or a Resolve turn.
@@ -90,7 +74,7 @@ Use this section when the owner asks to be reminded ("remind me every morning un
    - In a **Resolve** turn, pass the card as `linkedTaskId` + `linkedBoard`. The reminder stops by itself when the card is done.
 2. Tell the owner the schedule in plain words, and that they can reply DONE to stop it.
 3. Joshu sends each reminder by SMS when the box has the owner mobile and the owner did not choose email, otherwise by email from your mailbox. Do not tell the owner that the box has no SMS: Joshu decides the channel at each run. When the owner asks you to stop texting, call `owner_channel_set` with `email`.
-4. When the owner says the thing is done or the reminder is not needed (any wording, any channel), call `owner_reminder_list`, then `owner_reminder_stop` with the id (`ownerDone: true` when the thing is done). An SMS that is only "DONE" right after a reminder already stops it.
+4. When the owner says the thing is done or the reminder is not needed (any wording, any channel), call `owner_reminder_list`, then `owner_reminder_stop` with the id (`ownerDone: true` when the thing is done). A short text such as "done" soon after an owner reminder is about the owner reminder that was sent last, unless a nudge came after it.
 5. To change a reminder, stop it and make a new one.
 
 Never use the Hermes **`cronjob_manage`** tool for a reminder to the owner. From SMS, jChat, or a Resolve turn, its output reaches no one, and the cron guard blocks it. Use `cronjob_manage` only for a job that sends its own messages, with `deliver='local'`.
@@ -111,7 +95,7 @@ For each candidate in the plan:
 3. **gbrain query** — thread from `source_path`; completion signals (confirmation sent, calendar booked, worker noted DONE).
 4. **Classify:**
    - **High confidence stale** → `kanban_complete` + audit comment (evidence cited).
-   - **Ambiguous** → skip auto-close; include in `proactive_hygiene_record` `ambiguous[]` (hourly tick may stale-review nudge).
+   - **Ambiguous** → skip auto-close; include in `proactive_hygiene_record` `ambiguous[]`. The owner gets no message about it.
    - **Still active** → leave blocked; count as `active` in record.
 
 When done:
@@ -126,7 +110,7 @@ High-confidence examples:
 
 - `execute_code`, SQLite, `kanban-sqlite.md`, or Python/shell scripts on the Desktop for Kanban analytics
 - Direct edits to `.joshu/proactive/state.json` (use `proactive_hygiene_record`)
-- Nudging the owner during hygiene (ambiguous cards go to the hourly tick as `stale_review`)
+- Nudging the owner about a card during hygiene
 
 ## Evolution mode (jChat / background_review)
 
@@ -136,7 +120,7 @@ Defaults (`.joshu/proactive/state.json`):
 - Weekdays within Welcome working hours only
 - Evenings and weekends off until owner opts in
 
-**When to ask about off-hours:** After owner replies `MORE` or positive usefulness — not on every nudge.
+**When to ask about off-hours:** after the owner asks for more nudges, not on every nudge. Change the settings with `nudge_settings`.
 
 Nuanced rules → patch this SKILL.md via `skill_manage`; mirror simple flags to state.
 
@@ -145,5 +129,5 @@ Nuanced rules → patch this SKILL.md via `skill_manage`; mirror simple flags to
 - Reminders to the owner with the Hermes `cronjob_manage` tool (use `owner_reminder_create`)
 
 - Running sweep/send from hourly cron (use REST tick)
-- Auto-completing blocked tasks without high-confidence evidence (hygiene) or owner DONE/CLOSE
+- Auto-completing blocked tasks without high-confidence evidence (hygiene) or the word of the owner
 - Nudging for `awaiting reply:` (counterparty waits) on hourly tick

@@ -127,7 +127,7 @@
       "title": "Sweep rules",
       "items": [
         "Keeps blocked tasks with block kind needs_input",
-        "Drops date-stale tasks, projects whose about.md status is not active, snoozed onboarding prompts, and tasks nudged today",
+        "Drops date-stale tasks, projects whose about.md status is not active, snoozed onboarding prompts, and tasks nudged in the last 4 days",
         "Skips board realtime-goals: the goal broker asks those questions"
       ]
     },
@@ -137,7 +137,7 @@
       "items": [
         "No owner question: first item of hygieneAmbiguousQueue (stale_review)",
         "Calendar free/busy check: no nudge while the owner is in a meeting",
-        "State: .joshu/proactive/state.json (daily cap, lastNudge)"
+        "State: proactive/state.json in the Joshu state folder (daily cap, lastNudge, nudgedOn)"
       ]
     },
     {

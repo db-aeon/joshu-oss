@@ -38,8 +38,7 @@ import { isOauthPopupUrl } from "../src/camofoxSession.ts";
 import {
   looksLikeOwnerHandoffComplete,
   smsSessionKeysCompatible,
-  tryCompletePendingHandoffForOwnerSession,
-  tryCompletePendingHandoffFromOwnerConfirm,
+  findPendingHandoffForOwnerSession,
 } from "../src/browserHandoff/ownerHandoffConfirm.ts";
 import {
   buildSmsHandoffContinuationMessages,
@@ -284,49 +283,27 @@ try {
 assert.equal(looksLikeOwnerHandoffComplete("Yeah I'm done with rapidapi"), true);
 assert.equal(looksLikeOwnerHandoffComplete("done with the login"), true);
 assert.equal(looksLikeOwnerHandoffComplete("Can you check Amazon?"), false);
-assert.equal(smsSessionKeysCompatible("sms:+13106004336:1", "sms:+13106004336:2"), true);
-assert.equal(smsSessionKeysCompatible("sms:+13106004336:1", "jchat:foo"), false);
+assert.equal(smsSessionKeysCompatible("sms:+15555550136:1", "sms:+15555550136:2"), true);
+assert.equal(smsSessionKeysCompatible("sms:+15555550136:1", "jchat:foo"), false);
 
+// The companion gives no handoff id, so Joshu looks for the pending handoff of the chat. The last
+// part of an SMS session key changes after an idle time.
 const rootConfirm = tempProjectRoot();
 try {
   const pending = createHandoff(rootConfirm, {
     pageUrl: "https://rapidapi.com/",
     pageTitle: "API Hub",
     instructions: "sign in",
-    hermesSessionKey: "sms:+13106004336:1000",
+    hermesSessionKey: "sms:+15555550136:1000",
   });
   assert.equal(isBrowserHandoffLocked(rootConfirm).locked, true);
-  assert.equal(
-    tryCompletePendingHandoffForOwnerSession(rootConfirm, "sms:+13106004336:2000")?.id,
-    pending.id,
-  );
-  assert.equal(getHandoffRecord(rootConfirm, pending.id)?.status, "completed");
+  assert.equal(findPendingHandoffForOwnerSession(rootConfirm, "jchat:foo"), null);
+  assert.equal(findPendingHandoffForOwnerSession(rootConfirm, "sms:+15555550136:2000")?.id, pending.id);
+  completeHandoff(rootConfirm, pending.id);
   assert.equal(isBrowserHandoffLocked(rootConfirm).locked, false);
+  assert.equal(findPendingHandoffForOwnerSession(rootConfirm, "sms:+15555550136:2000"), null);
 } finally {
   rmRoot(rootConfirm);
-}
-
-const rootAmazon = tempProjectRoot();
-try {
-  const pending = createHandoff(rootAmazon, {
-    pageUrl: "https://www.amazon.com/ap/signin",
-    pageTitle: "Sign in",
-    instructions: "log in",
-    hermesSessionKey: "sms:+13106004336:1000",
-  });
-  assert.equal(
-    tryCompletePendingHandoffForOwnerSession(rootAmazon, "sms:+13106004336:2000")?.id,
-    pending.id,
-  );
-  assert.equal(
-    tryCompletePendingHandoffFromOwnerConfirm(rootAmazon, {
-      body: "Can you check Amazon?",
-      hermesSessionKey: "sms:+13106004336:3000",
-    }),
-    null,
-  );
-} finally {
-  rmRoot(rootAmazon);
 }
 
 // --- Browser guards of plugin joshu-runtime-guard (change hermes-v0234-upgrade) ---
@@ -1123,10 +1100,6 @@ console.log("browser-handoff save offer: ok");
     );
     assert.equal(tapped.status, 200, JSON.stringify(tapped.body));
     assert.equal(getHandoffRecord(root, page.body.handoffId).status, "completed");
-
-    // The owner SMS preflight completes the handoff of its session with no other sign.
-    const fourth = await post("/api/browser-handoff/request", { instructions: "Sign in.", hermesSessionKey: "sms:+15550001111:1" });
-    assert.equal(tryCompletePendingHandoffForOwnerSession(root, "sms:+15550001111:2")?.id, fourth.body.handoffId);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     rmRoot(root);

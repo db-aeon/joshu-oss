@@ -1,0 +1,20 @@
+{
+  "name": "Joshu office bridge",
+  "guid": "asc.{6A1F0C52-7B7E-4C0B-9B57-0FC0BD2A7E11}",
+  "version": "1.0.0",
+  "minVersion": "8.2.0",
+  "variations": [
+    {
+      "description": "Connects the open file to the Office panel of Joshu",
+      "url": "index.html",
+      "icons": [],
+      "isViewer": false,
+      "EditorsSupport": ["word", "cell", "slide"],
+      "type": "system",
+      "isSystem": true,
+      "initDataType": "none",
+      "buttons": [],
+      "events": []
+    }
+  ]
+}

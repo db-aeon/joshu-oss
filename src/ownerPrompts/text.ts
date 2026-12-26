@@ -22,23 +22,25 @@ export function timeLeft(prompt: OwnerPrompt, now = Date.now()): string {
   return `${minutes} minute${minutes === 1 ? "" : "s"}`;
 }
 
-/** The step of a Hermes approval prompt in plain words: the reason of Hermes and the command. */
-export function hermesApprovalStep(description: string, command: string): string {
-  const reason = description.trim();
-  const what = short(command, 160);
-  return reason ? `${reason}: ${what}` : what;
-}
-
 /**
  * The message of an owner prompt on SMS, Slack, or Telegram. `details` go between the step and the
  * reply line, for example the recipients and the full text of an email of the action guard.
  */
 export function ownerPromptMessage(prompt: OwnerPrompt, now = Date.now(), details: string[] = []): string {
-  const ask = prompt.kind === "hermes_approval" ? "Your companion asks for your OK to run a step" : "Your companion asks for your OK";
   const from = prompt.requestLabel ? ` (from ${prompt.requestLabel})` : "";
+  if (prompt.kind === "public_app_publish") {
+    return [
+      `Your companion asks for your OK${from}:`,
+      short(prompt.step),
+      ...(prompt.detail ? [prompt.detail] : []),
+      ...details,
+      `Reply YES ${prompt.id} to put it online or NO ${prompt.id} to leave it as it is. If you don't answer in ${timeLeft(prompt, now)}, it stays as it is.`,
+    ].join("\n");
+  }
   return [
-    `${ask}${from}:`,
+    `Your companion asks for your OK${from}:`,
     short(prompt.step),
+    ...(prompt.detail ? [prompt.detail] : []),
     ...details,
     `Reply YES ${prompt.id} to allow it or NO ${prompt.id} to deny it. If you don't answer in ${timeLeft(prompt, now)}, it won't run.`,
   ].join("\n");

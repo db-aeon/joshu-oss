@@ -19,7 +19,6 @@ import { checkReminderSchedule, resolveEndsAt } from "../src/ownerReminders/sche
 import {
   OwnerReminderService,
   ownerReminderSms,
-  pickReminderForOwnerDone,
 } from "../src/ownerReminders/service.js";
 import { ownerTextChannelFor, sendOwnerText, validateOwnerChannelChoice } from "../src/ownerTextChannel.js";
 import { linkDeliveryNote, textOwner } from "../src/realtimeGoals/voiceLinks.js";
@@ -224,30 +223,6 @@ try {
     assert.equal((await service.stop(stopped.id)).body.reminder.retiredReason, "stopped");
     assert.equal((await service.stop("r_nope")).status, 404);
     clock = new Date("2026-10-06T16:00:00.000Z");
-  }
-
-  // --- DONE by SMS: newest SMS run, after the last nudge, inside the window ---
-  {
-    const run = (at) => ({ at, result: "delivered", channel: "sms" });
-    const r1 = { id: "r_1", status: "active", runs: [run("2026-10-06T15:00:00.000Z")] };
-    const r2 = { id: "r_2", status: "active", runs: [run("2026-10-06T15:30:00.000Z")] };
-    const emailOnly = { id: "r_3", status: "active", runs: [{ at: "2026-10-06T15:50:00.000Z", result: "delivered", channel: "email" }] };
-    const opts = { windowMs: 2 * 3600_000, nowMs: clock.getTime() };
-    assert.equal(pickReminderForOwnerDone([r1, r2, emailOnly], opts)?.id, "r_2");
-    assert.equal(
-      pickReminderForOwnerDone([r1, r2], { ...opts, lastNudgeSentAt: "2026-10-06T15:45:00.000Z" }),
-      undefined,
-      "DONE after a nudge goes to the nudge",
-    );
-    assert.equal(pickReminderForOwnerDone([r1], { ...opts, windowMs: 30 * 60_000 }), undefined, "outside the window");
-    assert.equal(pickReminderForOwnerDone([{ ...r2, status: "retired" }], opts), undefined);
-
-    const { service } = harness();
-    const made = (await service.create(base)).body.reminder;
-    await service.fire(made.id);
-    const done = await service.retireForOwnerDone({ lastNudgeSentAt: null, windowMs: 2 * 3600_000 });
-    assert.equal(done?.id, made.id);
-    assert.equal(done?.retiredReason, "owner_done");
   }
 
   // --- Routes: localhost only; the generated script exits 1 on a failed delivery ---
@@ -464,7 +439,7 @@ try {
         assert.equal((await smsThreadTurns()).length, 1, "an SMS that went by email is not on the session thread");
         assert.deepEqual(emails[0].args.to.map((r) => r.email), ["owner@example.com"]);
 
-        // Owner reminder run: the email delivered it, and an SMS DONE does not retire it.
+        // Owner reminder run: the email delivered it.
         const { service } = harness({ sendText: (input) => sendOwnerText(mailProject, input) });
         const { body } = await service.create(base);
         fakeTwilio([UNDELIVERED]);
@@ -474,10 +449,6 @@ try {
         assert.equal(emails[1].args.subject, "Reminder: Joseph at Wescom");
         const reminders = await service.list();
         assert.deepEqual(reminders[0].runs.map((r) => [r.result, r.channel]), [["delivered", "email"]]);
-        assert.equal(
-          pickReminderForOwnerDone(reminders, { windowMs: 2 * 3_600_000, nowMs: clock.getTime() + 600_000 }),
-          undefined,
-        );
 
         // Channel choice (change owner-channel-choice): without a saved choice the box uses SMS.
         assert.equal(resolveOwnerChannelChoice(mailProject), "sms");

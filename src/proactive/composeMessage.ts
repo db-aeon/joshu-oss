@@ -7,32 +7,50 @@ import { resolveJoshuIdentity } from "../joshuIdentity.js";
 import { readAgentProfile } from "../nylas/profile.js";
 import { buildOwnerTimeSystemMessage } from "../ownerLocalTime.js";
 import { smsModelReplyPlaintext } from "../smsModelReplyPlaintext.js";
-import { isOnboardingKanbanBody, parseOnboardingPromptIdFromBody } from "../onboarding/promptState.js";
 import { smsHermesAbortSignal } from "../twilioSmsConfig.js";
-import type { FeedbackKeyword } from "./feedback.js";
 import type { ProactiveCandidate } from "./types.js";
 
-export type ProactiveComposeKind = "nudge" | "stale_review" | "feedback_ack" | "reply_ack";
-
 export type ProactiveComposeInput = {
-  kind: ProactiveComposeKind;
   projectRoot?: string;
-  candidate?: ProactiveCandidate;
-  feedbackKeyword?: FeedbackKeyword;
-  ownerReplySnippet?: string;
-  dailyCap?: number;
+  candidate: ProactiveCandidate;
   /**
-   * The owner text channel that the message goes out on (ownerTextChannelFor).
-   * Default "sms": the acknowledgements answer an SMS from the owner.
-   * "chat" is a Slack, Telegram, or jChat message of the owner outbox (switch JOSHU_OWNER_PROJECTS).
+   * The channel that the owner outbox will use. Default "sms". "chat" is a Slack, Telegram, or
+   * jChat message.
    */
   channel?: "sms" | "email" | "chat";
-  /**
-   * Switch JOSHU_OWNER_PROJECTS is on (change owner-projects, spec owner-nudge): the nudge goes
-   * through the owner outbox, has no reference line, and names no reply word.
-   */
-  ownerProjects?: boolean;
+  /** The open question had the link of a browser handoff that is not pending (handoffLinks.ts). */
+  linkExpired?: boolean;
 };
+
+/** A message, or a declined nudge with the reason of the model (openspec/glossary.md). */
+export type ProactiveNudgeCompose = { text: string } | { declined: string };
+
+/** The word that the model answers with to decline a nudge. */
+const DECLINE_WORD = "NO_NUDGE";
+
+/** Prompt lines about an expired link and about an event that is over. */
+function nudgeRuleLines(input: ProactiveComposeInput): string[] {
+  const lines: string[] = [];
+  if (input.linkExpired) {
+    lines.push(
+      "The link in the question has expired, so the message has no link. Say that the link expired, and ask the owner to write back when they are ready, so that you can send a new link. Do not say until when the old link worked.",
+    );
+  }
+  lines.push(
+    `First compare the dates in the task with the current time of the owner. If the question is only about an event that is already over, and the owner has nothing left to decide or do about it, do not write a message. Answer with one line: ${DECLINE_WORD}: <short reason>`,
+    "In every other case, write the message. A deadline that passed while the work is still open needs the message. A date in the task title is often only the date of an old email or meeting, and does not mean that the question is over.",
+  );
+  return lines;
+}
+
+/**
+ * The reason when the model declined the nudge, else null. The word anywhere in the answer counts,
+ * so that it never goes out to the owner.
+ */
+function declinedReason(text: string): string | null {
+  const match = new RegExp(`${DECLINE_WORD}\\W*([^\\n]*)`).exec(text);
+  return match ? match[1]!.trim() || "no reason given" : null;
+}
 
 /** Words of the compose for each channel. */
 function mediumOf(channel: ProactiveComposeInput["channel"]): string {
@@ -44,7 +62,7 @@ function mediumOf(channel: ProactiveComposeInput["channel"]): string {
 /** A reference line `Ref: pj/<task id>` of the old nudge reply path. */
 const REF_LINE_RE = /^[ \t]*Ref:[ \t]*pj\/\S*[ \t]*$/gim;
 
-/** Remove each reference line that the model wrote anyway (switch JOSHU_OWNER_PROJECTS on). */
+/** Remove each reference line that the model wrote anyway. */
 export function stripRefLines(text: string): string {
   return text.replace(REF_LINE_RE, "").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -80,90 +98,16 @@ function readHighLevelSnippet(projectRoot: string, maxChars = 600): string {
   }
 }
 
+/**
+ * Compose prompt of a nudge (spec owner-nudge): one open question of one task, on the channel that
+ * the owner outbox uses, with no reference line and no reply word. The owner answers in their own
+ * words on any channel.
+ */
 export function buildComposeUserPrompt(input: ProactiveComposeInput): string {
   const identity = resolveJoshuIdentity(input.projectRoot ?? process.cwd());
   const profile = readAgentProfile(input.projectRoot);
   const owner = profile?.ownerName?.trim() || identity.owner.displayName || "the owner";
-  const c = input.candidate;
-  const channel = input.channel ?? "sms";
-  const medium = mediumOf(channel);
-
-  if (input.ownerProjects && (input.kind === "nudge" || input.kind === "stale_review")) {
-    return buildOwnerTaskNudgePrompt(input, owner, medium);
-  }
-
-  const lines = [
-    `Compose an outbound ${medium} to the box owner for proactive Joshu.`,
-    `Compose kind: ${input.kind}`,
-    `Owner first name or display: ${owner}`,
-    "Rules: first person as the companion (SOUL.md voice), warm and natural, plain text only, no markdown, no Kanban board slugs.",
-    channel === "email"
-      ? "This goes by email, not SMS. Do not ask the owner to reply MORE, LESS, or USEFUL: those words work only by SMS."
-      : "Weave feedback naturally when kind is nudge or stale_review (MORE/LESS/USEFUL — not a rigid footer).",
-    "Include 1–2 specific suggested follow-ups for the task when kind is nudge or stale_review.",
-    `Keep the ${medium} to about 2–4 sentences unless stale_review needs one more.`,
-  ];
-
-  if (c) {
-    lines.push(`Task title: ${c.title}`);
-    lines.push(`Block reason: ${c.blockReason ?? "waiting on owner"}`);
-    if (c.body?.trim()) {
-      lines.push(`Task context (trimmed): ${c.body.trim().slice(0, 400)}`);
-    }
-    if (c.board === "ea-onboarding" || isOnboardingKanbanBody(c.body)) {
-      const promptId = parseOnboardingPromptIdFromBody(c.body);
-      lines.push(
-        "This is a setup checklist item (onboarding), not mail or scheduling work.",
-      );
-      if (promptId === "owner-mobile-sms") {
-        lines.push(
-          channel === "sms"
-            ? "Ask the owner to confirm or add their mobile in the Telephone app or Welcome profile if needed."
-            : "The owner has no mobile on file yet. Ask them to add their mobile in the Telephone app or Welcome (Schedule & email) so you can reach them by SMS for approvals and updates.",
-        );
-      } else if (promptId === "connect-work-gmail") {
-        lines.push(
-          "Ask them to open Connectors and connect work Gmail + calendar.",
-        );
-      }
-    }
-    lines.push(`Append final line exactly: Ref: pj/${c.taskId}`);
-  }
-
-  if (input.kind === "feedback_ack" && input.feedbackKeyword) {
-    lines.push(`Owner sent feedback keyword: ${input.feedbackKeyword}`);
-    if (input.dailyCap !== undefined) {
-      lines.push(`New daily nudge cap after apply: ${input.dailyCap}`);
-    }
-    lines.push("Reply in one short warm sentence acknowledging the preference change.");
-  }
-
-  if (input.kind === "reply_ack") {
-    lines.push("Owner replied to a proactive nudge; their task is being picked up by a worker.");
-    if (input.ownerReplySnippet?.trim()) {
-      lines.push(`Owner said: ${input.ownerReplySnippet.trim().slice(0, 200)}`);
-    }
-    lines.push("One short warm confirmation — no Ref line needed.");
-  }
-
-  if (input.kind === "stale_review" && c) {
-    lines.push(
-      "This card may be stale (old dates). Ask if owner wants it closed. Mention DONE to close or KEEP to leave blocked.",
-    );
-    lines.push(`Append final line exactly: Ref: pj/${c.taskId}`);
-  }
-
-
-  lines.push(`Output ONLY the ${medium} body text.`);
-  return lines.join("\n");
-}
-
-/**
- * Compose prompt of a nudge while switch JOSHU_OWNER_PROJECTS is on (spec owner-nudge): one open
- * question of one task, on the channel that the owner outbox uses, with no reference line and no
- * reply word. The owner answers in their own words on any channel.
- */
-function buildOwnerTaskNudgePrompt(input: ProactiveComposeInput, owner: string, medium: string): string {
+  const medium = mediumOf(input.channel);
   const c = input.candidate;
   const lines = [
     `Compose an outbound ${medium} to the box owner: a short reminder about one open question.`,
@@ -175,44 +119,12 @@ function buildOwnerTaskNudgePrompt(input: ProactiveComposeInput, owner: string, 
     `Keep the ${medium} to about 2 to 3 sentences.`,
   ];
   if (input.channel === "email") lines.push("This goes by email: write the email body text only, without a subject line.");
-  if (c) {
-    lines.push(`Task title: ${c.title}`);
-    if (c.projectName || c.projectSlug) lines.push(`Project: ${c.projectName || c.projectSlug}`);
-    lines.push(`Open question: ${c.blockReason ?? "the task waits on the owner"}`);
-    if (c.body?.trim()) lines.push(`Task context (trimmed): ${c.body.trim().slice(0, 400)}`);
-  }
+  lines.push(`Task title: ${c.title}`);
+  if (c.projectName || c.projectSlug) lines.push(`Project: ${c.projectName || c.projectSlug}`);
+  lines.push(`Open question: ${c.blockReason ?? "the task waits on the owner"}`);
+  lines.push(...nudgeRuleLines(input));
   lines.push(`Output ONLY the ${medium} body text.`);
   return lines.join("\n");
-}
-
-function ensureRefLine(text: string, taskId: string | undefined): string {
-  if (!taskId) return text.trim();
-  const ref = `Ref: pj/${taskId}`;
-  if (new RegExp(`Ref:\\s*pj/${taskId}`, "i").test(text)) return text.trim();
-  return `${text.trim()}\n${ref}`;
-}
-
-/** Deterministic cadence hint — Hermes compose often omits MORE/LESS/USEFUL. SMS only. */
-export const PROACTIVE_CADENCE_HINT =
-  "Reply MORE for more check-ins, LESS for once a day, or USEFUL if this helped.";
-
-export function ensureCadenceHintLine(
-  text: string,
-  kind: ProactiveComposeKind,
-  channel: "sms" | "email" | "chat" = "sms",
-): string {
-  if (kind !== "nudge" && kind !== "stale_review") return text.trim();
-  if (channel !== "sms") return text.trim();
-  const trimmed = text.trim();
-  if (/\bMORE\b/i.test(trimmed) && /\bLESS\b/i.test(trimmed)) return trimmed;
-
-  const refIdx = trimmed.search(/\nRef:\s*pj\/t_/i);
-  if (refIdx >= 0) {
-    const before = trimmed.slice(0, refIdx).trimEnd();
-    const after = trimmed.slice(refIdx).trimStart();
-    return `${before}\n${PROACTIVE_CADENCE_HINT}\n${after}`;
-  }
-  return `${trimmed}\n${PROACTIVE_CADENCE_HINT}`;
 }
 
 function fallbackCompose(input: ProactiveComposeInput): string {
@@ -220,46 +132,15 @@ function fallbackCompose(input: ProactiveComposeInput): string {
   const profile = readAgentProfile(input.projectRoot);
   const owner = profile?.ownerName?.trim() || identity.owner.displayName || "there";
   const c = input.candidate;
-
-  if (input.kind === "feedback_ack" && input.feedbackKeyword) {
-    switch (input.feedbackKeyword) {
-      case "MORE":
-        return `Got it, ${owner} — I'll check in a bit more often (up to ${input.dailyCap ?? 2}/day).`;
-      case "LESS":
-        return `Understood — I'll stick to one nudge a day unless you ask otherwise.`;
-      case "USEFUL":
-        return `Thanks, ${owner} — glad that helped.`;
-      case "NOT_USEFUL":
-        return `Sorry that wasn't useful — I'll keep it to once a day unless you say MORE.`;
-      default:
-        return `Noted, ${owner}.`;
-    }
+  const title = c.title.length > 80 ? `${c.title.slice(0, 77)}…` : c.title;
+  // The question itself can still name the old link or its end time.
+  if (input.linkExpired) {
+    return `Hi ${owner}, "${title}" waits on you, and the link that I sent for it has expired. Write me when you are ready, and I'll send a new one.`;
   }
-
-  if (input.kind === "reply_ack") {
-    return `On it, ${owner} — I'll update that task now.`;
-  }
-
-  if (c && input.ownerProjects && (input.kind === "nudge" || input.kind === "stale_review")) {
-    const title = c.title.length > 80 ? `${c.title.slice(0, 77)}…` : c.title;
-    const question = c.blockReason?.trim();
-    return question
-      ? `Hi ${owner}, a quick one about "${title}": ${question}`
-      : `Hi ${owner}, "${title}" waits on you. What would you like me to do?`;
-  }
-
-  if (c) {
-    const title = c.title.length > 80 ? `${c.title.slice(0, 77)}…` : c.title;
-    const base =
-      input.kind === "stale_review"
-        ? `Hey ${owner} — "${title}" might be done. Reply DONE to close it or KEEP if it's still live.`
-        : `Hey ${owner} — quick one on "${title}". I'm blocked and need your call. Reply here with what you want me to do.`;
-    let out = ensureRefLine(base, c.taskId);
-    out = ensureCadenceHintLine(out, input.kind, input.channel);
-    return out;
-  }
-
-  return `Let me know if you need anything, ${owner}.`;
+  const question = c.blockReason?.trim();
+  return question
+    ? `Hi ${owner}, a quick one about "${title}": ${question}`
+    : `Hi ${owner}, "${title}" waits on you. What would you like me to do?`;
 }
 
 /**
@@ -268,11 +149,10 @@ function fallbackCompose(input: ProactiveComposeInput): string {
  * ("you've heard it before") and each turn cost more tokens.
  */
 export function proactiveComposeSessionKey(input: ProactiveComposeInput, now = new Date()): string {
-  const task = input.candidate?.taskId ?? "none";
-  return `proactive:compose:${input.kind}:${task}:${now.toISOString()}`;
+  return `proactive:compose:nudge:${input.candidate.taskId}:${now.toISOString()}`;
 }
 
-async function composeViaHermes(runner: HermesApiRunner, input: ProactiveComposeInput): Promise<string> {
+async function composeViaHermes(runner: HermesApiRunner, input: ProactiveComposeInput): Promise<ProactiveNudgeCompose> {
   const projectRoot = input.projectRoot ?? process.cwd();
   await runner.ensureGatewayReady();
 
@@ -303,22 +183,15 @@ async function composeViaHermes(runner: HermesApiRunner, input: ProactiveCompose
     {},
   );
 
+  const declined = declinedReason(finalText);
+  if (declined) return { declined };
   const plain = smsModelReplyPlaintext(finalText);
   if (!plain) throw new Error("empty_compose_response");
-  let out = plain;
-  if (input.ownerProjects) return stripRefLines(out);
-  if (
-    input.candidate?.taskId &&
-    (input.kind === "nudge" || input.kind === "stale_review")
-  ) {
-    out = ensureRefLine(out, input.candidate.taskId);
-    out = ensureCadenceHintLine(out, input.kind, input.channel);
-  }
-  return out;
+  return { text: stripRefLines(plain) };
 }
 
-/** Owner-facing proactive text — Hermes + SOUL.md when available, warm fallback otherwise. */
-export async function composeProactiveMessage(input: ProactiveComposeInput): Promise<string> {
+/** A nudge: Hermes + SOUL.md when available, a fixed text otherwise. The model can decline it. */
+export async function composeProactiveNudge(input: ProactiveComposeInput): Promise<ProactiveNudgeCompose> {
   try {
     if (hermesRunner) {
       return await composeViaHermes(hermesRunner, input);
@@ -326,13 +199,5 @@ export async function composeProactiveMessage(input: ProactiveComposeInput): Pro
   } catch (err) {
     console.warn("[proactive-compose] Hermes compose failed:", (err as Error).message);
   }
-  return fallbackCompose(input);
-}
-
-/** Short email subject from nudge body or task title. */
-export function proactiveEmailSubject(candidate: ProactiveCandidate, body: string): string {
-  const firstLine = body.split("\n").find((l) => l.trim() && !/^Ref:\s*pj\//i.test(l))?.trim();
-  if (firstLine && firstLine.length <= 90) return firstLine;
-  const title = candidate.title.length > 70 ? `${candidate.title.slice(0, 67)}…` : candidate.title;
-  return `Quick one — ${title}`;
+  return { text: fallbackCompose(input) };
 }

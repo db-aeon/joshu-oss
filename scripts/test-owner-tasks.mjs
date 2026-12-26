@@ -9,13 +9,12 @@ import path from "node:path";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "owner-tasks-"));
 const savedEnv = { ...process.env };
 process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(tmp, "state");
-process.env.JOSHU_OWNER_PROJECTS = "1";
 
 const { OwnerTasksService, nextStepOf } = await import("../src/ownerTasks/service.ts");
 const { buildProjectBlock, PROJECT_BLOCK_MAX_CHARS } = await import("../src/ownerTasks/block.ts");
 const { OwnerMessageRecord, latestWrittenOwnerChannel } = await import("../src/ownerChannel/messageRecord.ts");
 const { TaskFileStore } = await import("../src/ownerTasks/taskFile.ts");
-const { isOwnerProjectsEnabled } = await import("../src/ownerTasks/switch.ts");
+const { finishedTaskEntry } = await import("../src/ownerTasks/finishedTasks.ts");
 const { resolveMergedProjectSlugSync } = await import("../src/ownerTasks/projectsStore.ts");
 
 function fakeKanban() {
@@ -35,6 +34,8 @@ function fakeKanban() {
       failNext = null;
       return { success: false, error: `fake ${p.action} failure` };
     }
+    // The real bridge answers with this error; only ensure_board makes a board.
+    if (p.board && !boards.has(p.board)) return { success: false, error: `kanban board '${p.board}' does not exist` };
     const b = p.board ? board(p.board) : null;
     const task = b && p.task_id ? b.get(p.task_id) : null;
     switch (p.action) {
@@ -120,12 +121,23 @@ function makeService(kanban, extra = {}) {
 }
 
 try {
-  // Switch: off by default.
-  assert.equal(isOwnerProjectsEnabled({}), false);
-  assert.equal(isOwnerProjectsEnabled({ JOSHU_OWNER_PROJECTS: "1" }), true);
-
   const k = fakeKanban();
   const svc = makeService(k);
+
+  // A box that never had a board for project other: the first task without a project makes it.
+  {
+    const fresh = fakeKanban();
+    const freshSvc = makeService(fresh);
+    const first = await freshSvc.startTask({ title: "Find a plumber", createdBy: "owner" });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.value.board, "project-other");
+    // A project that is only a folder gets its board the same way, also as the target of a merge.
+    fs.mkdirSync(path.join(tmp, "files", "Projects", "garden"), { recursive: true });
+    const inFolder = await freshSvc.startTask({ title: "Order seeds", project: "garden", createdBy: "owner" });
+    assert.equal(inFolder.ok, true, JSON.stringify(inFolder));
+    assert.equal(fresh.calls.filter((c) => c.action === "ensure_board").length, 2, "one board call for each new board");
+    fs.rmSync(path.join(tmp, "files", "Projects"), { recursive: true });
+  }
 
   // 2.1 + A2: a request for something new makes a project with a folder and a board, named in the result.
   const started = await svc.startTask({
@@ -144,6 +156,8 @@ try {
   assert.ok(fs.existsSync(path.join(tmp, "files", "Projects", "kitchen-renovation")), "project folder");
   const create = k.calls.find((c) => c.action === "create");
   assert.equal(create.tenant, "owner");
+  // Change finished-task-lessons: the opening post of a work task asks for the task lesson.
+  assert.match(create.body.replace(/\s+/g, " "), /put key lesson in the metadata of the completion/);
   assert.equal(create.goal_mode, true);
   assert.equal(create.assignee, "default");
   assert.equal(create.created_by, "owner");
@@ -189,6 +203,18 @@ try {
   const cleared = await svc.waitOn(t1.taskId, "", "");
   assert.equal(cleared.value.nextStep, "companion");
 
+  // Change meeting-one-worker-all-guests: a detail of the owner restarts the work of a task that
+  // waits on another person, so the work can act on a correction (a wrong address).
+  await svc.waitOn(t1.taskId, "Sam", "price list");
+  assert.equal(k.board(t1.board).get(t1.taskId).status, "blocked");
+  const corrected = await svc.addDetail(t1.taskId, "The address is wrong, it is sam@client.example", "jchat");
+  assert.equal(corrected.ok, true, JSON.stringify(corrected));
+  assert.equal(corrected.value.restarted, true);
+  assert.equal(corrected.value.nextStep, "companion", "the task no longer waits on Sam");
+  assert.equal(corrected.value.waitsOn || "", "");
+  assert.notEqual(k.board(t1.board).get(t1.taskId).status, "blocked");
+  assert.ok(k.board(t1.board).get(t1.taskId).comments.some((c) => c.body === "Owner detail: The address is wrong, it is sam@client.example"));
+
   // A question of the work: next step the owner, with the question.
   k.board(t1.board).get(t1.taskId).status = "blocked";
   k.board(t1.board).get(t1.taskId).block_kind = "needs_input";
@@ -211,11 +237,13 @@ try {
   assert.ok(k.board(t1.board).get(t1.taskId).comments.some((c) => c.body === "Owner detail: nonstop only"));
 
   // 8.4: a question task linked to a scheduling Kanban task: the answer reaches the linked task.
+  k.board("ea-scheduling");
   const { task_id: schedId } = await k.bridge({ action: "create", board: "ea-scheduling", title: "Meet Alex", assignee: "default" });
   await k.bridge({ action: "block", board: "ea-scheduling", task_id: schedId, reason: "Tuesday or Wednesday?", kind: "needs_input" });
   const q = await svc.startTask({ title: "Meeting time with Alex", kind: "question", question: "Tuesday at 3 or Wednesday at 10?", linked: { board: "ea-scheduling", taskId: schedId }, createdBy: "worker:ea-scheduling" });
   assert.equal(q.ok, true, JSON.stringify(q));
   assert.equal(q.value.nextStep, "owner");
+  assert.ok(!/key lesson/.test(k.calls.filter((c) => c.action === "create").at(-1).body), "a question task does not ask for a task lesson");
   const qa = await svc.answer(q.value.taskId, "Tuesday at 3", "slack");
   assert.equal(qa.value.nextStep, "closed");
   assert.equal(k.board("ea-scheduling").get(schedId).status, "ready", "linked Kanban task unblocked");
@@ -327,6 +355,33 @@ try {
   assert.match(doneBlock, /Done in the last 24 hours:\n- Chicago trip: Nonstop flight\. Result: United 7:10, \$214/);
   assert.ok(!doneBlock.includes("Old hotel search"));
 
+  // Owner reminders: a turn sees which one went out last, and that a later task message came after it.
+  {
+    const ago = (minutes) => new Date(now - minutes * 60_000).toISOString();
+    const reminder = (id, title, minutes, extra = {}) => ({
+      id, title, text: `Text of ${title}`, schedule: "0 9 * * *", kind: "recurring", createdAt: ago(9000), scriptName: "", status: "active",
+      runs: [{ at: ago(minutes), result: "delivered", channel: "sms" }], ...extra,
+    });
+    const reminders = [
+      reminder("r_old", "Vitamins", 30),
+      reminder("r_new", "Plants", 5),
+      reminder("r_stopped", "Gutters", 2, { status: "retired", retiredReason: "owner_done" }),
+      reminder("r_once", "Passport", 60, { kind: "one_time", status: "retired", retiredReason: "one_time" }),
+      reminder("r_yesterday", "Tires", 26 * 60),
+      reminder("r_failed", "Dentist", 1, { runs: [{ at: ago(1), result: "failed", error: "x" }] }),
+    ];
+    const withReminders = buildProjectBlock({ projects: [], tasks: [], messages: [], reminders, now });
+    assert.match(withReminders, /newest first:\n- \[r_new\] Plants, sent by text message at .*\n- \[r_old\] Vitamins.*\n- \[r_once\] Passport.*nothing to stop.*\nA short "done" now is about the first one/);
+    assert.ok(!/Gutters|Tires|Dentist/.test(withReminders), withReminders);
+    const out = (minutes, delivered) => ({ at: ago(minutes), channel: "sms", chat: "", thread: "", direction: "out", text: "x", project: "p", taskId: "t_q", delivered, outboxItemId: "" });
+    const nudged = buildProjectBlock({ projects: [], tasks: [], messages: [out(1, true)], reminders, now });
+    assert.match(nudged, /message about task \[t_q\], so a short "done" is about that task and stops no reminder/);
+    for (const m of [out(1, false), out(10, true)]) {
+      assert.match(buildProjectBlock({ projects: [], tasks: [], messages: [m], reminders, now }), /is about the first one/);
+    }
+    assert.ok(!buildProjectBlock({ projects: [], tasks: [], messages: [], now }).includes("Owner reminders"));
+  }
+
   // nextStepOf: a system stop is the companion's next step, not a question.
   assert.equal(nextStepOf({ status: "blocked", block_kind: null, block_cause: { source: "system" } }, null), "companion");
 
@@ -349,6 +404,7 @@ try {
     assert.equal(made.goal_mode, false);
     assert.equal(kt.subs.length, 0, "a to-do is not subscribed to the owner inbox");
     assert.match(made.body, /No worker runs it/);
+    assert.ok(!/key lesson/.test(made.body), "a to-do does not ask for a task lesson");
     assert.equal(todo.value.kind, "todo");
     assert.equal(todo.value.nextStep, "none", "a to-do has no next step");
     assert.equal(nextStepOf({ status: "todo" }, { kind: "todo" }), "none");
@@ -384,8 +440,24 @@ try {
     assert.match(begunCreate.body, /Write the blog posts for March/);
     assert.match(begunCreate.body, /keep them short/);
     assert.equal((await st.getTask(todo.value.taskId)).value.nextStep, "closed", "the to-do is closed after its start");
-    const { isNudgeableOwnerTask } = await import("../src/proactive/sweep.ts");
+    const { isNudgeableOwnerTask, sweepOwnerTaskCandidates } = await import("../src/proactive/sweep.ts");
+    const { factoryProactiveState } = await import("../src/proactive/state.ts");
     assert.equal(isNudgeableOwnerTask({ nextStep: "none", held: false, waitsOn: "" }), false, "no nudge about a to-do");
+
+    // Change owner-projects-always-on: an old blocked Kanban task that is not a task of the owner gets no
+    // nudge, also with block kind needs_input: a track, a setup step, and an owner-reply card.
+    const kn = fakeKanban();
+    const sn = makeService(kn);
+    const sweep = () => sweepOwnerTaskCandidates({ tasks: sn, filesRoot: path.join(tmp, "files"), state: factoryProactiveState("2026-12-12") });
+    for (const board of ["project-harbor", "ea-onboarding", "ea-owner-reply", "ea-scheduling"]) {
+      kn.board(board);
+      const made = await kn.bridge({ action: "create", board, title: `Old card on ${board}`, body: "x", assignee: "default" });
+      await kn.bridge({ action: "block", board, task_id: made.task_id, kind: "needs_input", reason: "awaiting owner" });
+    }
+    assert.deepEqual(await sweep(), []);
+    const asked = await sn.startTask({ title: "Pick a hotel", kind: "question", question: "The Hilton or the Hyatt?", project: "other" });
+    assert.equal(asked.ok, true, JSON.stringify(asked));
+    assert.deepEqual((await sweep()).map((c) => c.taskId), [asked.value.taskId], "the question of a task of the owner does");
     const notTodo = await st.beginTodo(work.value.taskId, "", "sms");
     assert.equal(notTodo.ok, false);
     assert.match(notTodo.error, /not a to-do/);
@@ -560,6 +632,13 @@ try {
       return { status: res.status, json: await res.json() };
     };
     try {
+      // A value of the old switch in the box environment changes nothing, and the status route still
+      // answers the services that run the code of release 0.1.70.
+      process.env.JOSHU_OWNER_PROJECTS = "false";
+      assert.deepEqual(await (await fetch(`${base}/api/owner-projects/status`)).json(), { ok: true, enabled: true });
+      assert.equal((await fetch(`${base}/api/owner-projects/block`)).status, 200);
+      delete process.env.JOSHU_OWNER_PROJECTS;
+
       const id = t.value.taskId;
       changed.length = 0;
       const set = await post(`/api/owner-projects/tasks/${id}/channel`, { channel: "sms" });
@@ -594,6 +673,195 @@ try {
       off();
       server.close();
     }
+  }
+
+  // Change box-history-cleanup: finished task entries in the journal, and the archive of quiet
+  // project boards. The fake bridge answers board_activity from a table; the rest is fakeKanban.
+  {
+    const root = fs.mkdtempSync(path.join(tmp, "history-"));
+    const filesRoot = path.join(root, "files");
+    for (const slug of ["personal-tesla-tradein", "old-trip", "done-only", "waiting", "recent"]) {
+      fs.mkdirSync(path.join(filesRoot, "Projects", slug), { recursive: true });
+    }
+    const nowMs = Date.parse("2026-12-19T16:00:00Z");
+    const sec = (iso) => Date.parse(iso) / 1000;
+    const daysAgo = (d) => Math.floor(nowMs / 1000) - d * 86400;
+    const research = {
+      task_id: "t_res001", title: "Compare trade-in offers", completed_at: sec("2026-12-18T22:00:00Z"),
+      summary: "Found three dealers with a trade-in offer",
+      metadata: { dealers: 3, lesson: "The site of Dealer A blocks the browser.\nA phone call got the quote. Next time call first." },
+      last_comment: "Offers: Dealer A 21k, Dealer B 20.5k, Dealer C 19.8k.",
+    };
+    const otherTask = { task_id: "t_oth001", title: "Find the octopus story", completed_at: sec("2026-12-18T20:00:00Z"), summary: "It is on the Desktop", metadata: null, last_comment: null };
+    const monthsAgo = { task_id: "t_old001", title: "Book the hotel\nin Rome", completed_at: sec("2026-09-01T18:00:00Z"), summary: "Booked", metadata: null, last_comment: "x".repeat(2500) };
+    const table = {
+      "project-personal-tesla-tradein": { open_tasks: 0, last_change_at: daysAgo(1), finished: [research] },
+      "project-other": { open_tasks: 0, last_change_at: daysAgo(40), finished: [otherTask] },
+      "project-old-trip": { open_tasks: 0, last_change_at: daysAgo(40), finished: [monthsAgo] },
+      "project-done-only": { open_tasks: 0, last_change_at: daysAgo(35), finished: [] },
+      "project-waiting": { open_tasks: 1, last_change_at: daysAgo(50), finished: [] },
+      "project-recent": { open_tasks: 0, last_change_at: daysAgo(10), finished: [] },
+      "team-acme": { open_tasks: 0, last_change_at: daysAgo(90), finished: [] },
+    };
+    const k = fakeKanban();
+    for (const slug of Object.keys(table)) k.board(slug);
+    const activityCalls = [];
+    const saveCalls = [];
+    let saveFails = false;
+    const bridge = async (p) => {
+      if (p.action !== "board_activity") return k.bridge(p);
+      activityCalls.push(p);
+      return {
+        success: true,
+        boards: p.boards.map((board) => {
+          const row = table[board];
+          if (!row || !k.boards.has(board)) return { board, live: false };
+          const finished = row.finished.filter((t) => p.finished_after === undefined || t.completed_at > p.finished_after);
+          return { board, live: true, ...row, finished };
+        }),
+      };
+    };
+    const svc = new OwnerTasksService({
+      projectRoot: tmp, filesRoot: () => filesRoot, bridge, assignee: () => "default",
+      boards: () => [...k.boards.keys()].sort(), now: () => nowMs,
+      saveMemories: async (items) => {
+        saveCalls.push(items);
+        if (saveFails) throw new Error("Hindsight save failed with status 503");
+      },
+    });
+    const tz = "America/Los_Angeles";
+    const journal = (slug, day) => fs.readFileSync(path.join(filesRoot, "Projects", slug, `journal_${day}.md`), "utf8");
+
+    // Scenario "Research task finished", "Task in project other", "First run on a box".
+    const first = await svc.writeFinishedTaskEntries({ since: null, timezone: tz });
+    assert.deepEqual(first.failed, []);
+    assert.deepEqual(first.written, ["t_old001", "t_oth001", "t_res001"], "oldest first");
+    assert.equal(first.through, research.completed_at);
+    assert.equal(activityCalls[0].tenant, "owner");
+    assert.equal(activityCalls[0].untenanted_without_key, true, "a task with no tenant and no idempotency key counts too");
+    assert.ok(!("finished_after" in activityCalls[0]), "the first run asks for every finished task");
+    assert.ok(!activityCalls[0].boards.includes("team-acme"), "a team board is not read");
+    assert.ok(activityCalls[0].boards.includes("project-other"));
+    const tesla = journal("personal-tesla-tradein", "2026-12-18");
+    assert.match(tesla, /^## Finished task: Compare trade-in offers \(t_res001\)$/m);
+    assert.match(tesla, /^Finished: 2026-12-18 14:00 \(America\/Los_Angeles\)$/m, "the owner-local day and time");
+    assert.match(tesla, /^Summary: Found three dealers with a trade-in offer$/m);
+    assert.match(tesla, /^- dealers: 3$/m);
+    // Change finished-task-lessons: the task lesson has its own line, after the summary and before the details.
+    assert.match(tesla, /^Lesson: The site of Dealer A blocks the browser\. A phone call got the quote\. Next time call first\.$/m);
+    assert.ok(tesla.indexOf("Lesson:") > tesla.indexOf("Summary:") && tesla.indexOf("Lesson:") < tesla.indexOf("Details:"));
+    assert.ok(!/^- lesson:/m.test(tesla), "the task lesson is not repeated under the details");
+    assert.ok(!journal("other", "2026-12-18").includes("Lesson:"), "a task without a task lesson has no line Lesson:");
+    const listLesson = finishedTaskEntry({ ...research, metadata: { lesson: ["Call first.", "Ask for the VIN."] } }, tz);
+    assert.ok(!listLesson.includes("Lesson:") && listLesson.includes('- lesson: ["Call first.","Ask for the VIN."]'), "a lesson that is not text stays in the details");
+    assert.match(tesla, /Dealer A 21k/);
+    assert.match(journal("other", "2026-12-18"), /## Finished task: Find the octopus story \(t_oth001\)/);
+    const rome = journal("old-trip", "2026-09-01");
+    assert.match(rome, /## Finished task: Book the hotel in Rome \(t_old001\)/, "the title is one line");
+    assert.ok(!rome.includes("x".repeat(2001)), "each part is cut at 2,000 characters");
+
+    // Change finished-task-lessons: the save step sends one memory item for each finished task,
+    // oldest first, with the task id as the document id, from the report of the journal step.
+    {
+      const tzSave = "America/Los_Angeles";
+      const saved = await svc.saveFinishedTaskEntries({ boards: first.boards, since: null, timezone: tzSave });
+      assert.equal(saved.error, null);
+      assert.deepEqual(saved.saved, ["t_old001", "t_oth001", "t_res001"], "oldest first");
+      assert.equal(saved.through, research.completed_at);
+      assert.equal(saveCalls.length, 1, "one save call for the run");
+      const item = saveCalls[0].find((i) => i.document_id === "t_res001");
+      assert.equal(item.context, "Finished task of project personal-tesla-tradein");
+      assert.deepEqual(item.metadata, { project: "personal-tesla-tradein", task_id: "t_res001" });
+      assert.equal(item.timestamp, "2026-12-18T22:00:00.000Z");
+      assert.match(item.content, /^## Finished task: Compare trade-in offers \(t_res001\)/);
+      assert.match(item.content, /^Lesson: /m, "the memory item holds the task lesson");
+      // A second run with the stored time sends nothing.
+      const again = await svc.saveFinishedTaskEntries({ boards: first.boards, since: saved.through, timezone: tzSave });
+      assert.deepEqual(again, { saved: [], error: null, through: saved.through });
+      assert.equal(saveCalls.length, 1);
+      // A failed save keeps the old time, and the next run sends the same items.
+      saveFails = true;
+      const failed = await svc.saveFinishedTaskEntries({ boards: first.boards, since: otherTask.completed_at, timezone: tzSave });
+      assert.equal(failed.through, otherTask.completed_at);
+      assert.match(failed.error, /503/);
+      saveFails = false;
+      const retried = await svc.saveFinishedTaskEntries({ boards: first.boards, since: failed.through, timezone: tzSave });
+      assert.deepEqual(retried.saved, ["t_res001"]);
+      assert.deepEqual(saveCalls[1].map((i) => i.document_id), saveCalls[2].map((i) => i.document_id), "the same items again");
+      // A team board or a board that is no project gets no save.
+      const none = await svc.saveFinishedTaskEntries({
+        boards: [{ board: "team-acme", live: true, finished: [research] }], since: null, timezone: tzSave,
+      });
+      assert.deepEqual(none.saved, []);
+
+      // At most 50 in a run, and a run does not end inside a group with the same finish time.
+      const { nextFinishedTasksToSave } = await import("../src/ownerTasks/finishedTasks.ts");
+      const many = Array.from({ length: 60 }, (_, i) => ({ task: { task_id: `t_${String(i).padStart(3, "0")}`, completed_at: 1000 + i } }));
+      const batch = nextFinishedTasksToSave(many, null);
+      assert.equal(batch.length, 50);
+      assert.equal(batch.at(-1).task.completed_at, 1049);
+      assert.deepEqual(nextFinishedTasksToSave(many, 1049).map((x) => x.task.completed_at), many.slice(50).map((x) => x.task.completed_at));
+      const tied = many.map((x, i) => ({ task: { ...x.task, completed_at: 1000 + Math.min(i, 48) } }));
+      const tiedBatch = nextFinishedTasksToSave(tied, null);
+      assert.equal(tiedBatch.length, 48, "the group with the same finish time waits for the next run");
+      assert.equal(nextFinishedTasksToSave(tied, null, 2).length, 2);
+    }
+
+    // Scenario "The companion finds old work": the skill that the companion uses to search the
+    // files names the heading that the box writes.
+    const { FINISHED_TASK_HEADING } = await import("../src/ownerTasks/finishedTasks.ts");
+    const brainSkill = fs.readFileSync(path.join(import.meta.dirname, "..", "integrations", "hermes", "skills", "brain", "joshu-brain", "SKILL.md"), "utf8");
+    assert.ok(brainSkill.includes(`\`${FINISHED_TASK_HEADING}\``), "skill joshu-brain names the heading of a finished task entry");
+    assert.match(brainSkill, /finished task entry in the journal of the project/);
+
+    // Scenario "Run again after a failure": a second run writes nothing twice.
+    fs.appendFileSync(path.join(filesRoot, "Projects", "other", "journal_2026-12-18.md"), "A note of the voice agent.");
+    const again = await svc.writeFinishedTaskEntries({ since: null, timezone: tz });
+    assert.deepEqual(again.written, []);
+    assert.equal(journal("personal-tesla-tradein", "2026-12-18").split("(t_res001)").length, 2, "one entry");
+    // A later run asks only for the tasks after the stored time.
+    const later = await svc.writeFinishedTaskEntries({ since: first.through, timezone: tz });
+    assert.equal(activityCalls.at(-1).finished_after, first.through);
+    assert.deepEqual(later.written, []);
+    assert.equal(later.through, first.through);
+
+    // A write that fails keeps the old time, so the next run tries again.
+    fs.rmSync(path.join(filesRoot, "Projects", "personal-tesla-tradein"), { recursive: true });
+    fs.writeFileSync(path.join(filesRoot, "Projects", "personal-tesla-tradein"), "not a folder");
+    const broken = await svc.writeFinishedTaskEntries({ since: 1000, timezone: tz });
+    assert.deepEqual(broken.failed, ["t_res001"]);
+    assert.equal(broken.through, 1000);
+    fs.rmSync(path.join(filesRoot, "Projects", "personal-tesla-tradein"));
+    fs.mkdirSync(path.join(filesRoot, "Projects", "personal-tesla-tradein"));
+
+    // Scenario "Finished task without an entry": a quiet board with a finished task after the
+    // stored time stays.
+    const kept = await svc.archiveQuietProjectBoards({ boards: first.boards, through: monthsAgo.completed_at - 1 });
+    assert.ok(!kept.archived.includes("project-old-trip"), "the board waits for its finished task entry");
+
+    // JOSHU_PROJECT_BOARD_ARCHIVE_DAYS=0 turns the archive off.
+    process.env.JOSHU_PROJECT_BOARD_ARCHIVE_DAYS = "0";
+    assert.deepEqual((await svc.archiveQuietProjectBoards({ boards: first.boards, through: first.through })).archived, []);
+    delete process.env.JOSHU_PROJECT_BOARD_ARCHIVE_DAYS;
+
+    // The archive of quiet project boards.
+    const out = await svc.archiveQuietProjectBoards({ boards: first.boards, through: first.through });
+    // project-old-trip: 40 quiet days, its finished task has its entry; project-done-only: 35 quiet days.
+    assert.deepEqual(out.archived.sort(), ["project-done-only", "project-old-trip"]);
+    assert.deepEqual(out.failed, []);
+    for (const board of ["project-waiting", "project-recent", "project-other", "team-acme", "project-personal-tesla-tradein"]) {
+      assert.ok(k.boards.has(board), `${board} stays`);
+    }
+    const projects = (await svc.listProjects()).map((p) => p.slug);
+    assert.ok(projects.includes("old-trip") && projects.includes("done-only"), "the projects stay");
+
+    // A new task in a project with an archived project board gets a new project board.
+    const ensures = k.calls.filter((c) => c.action === "ensure_board").length;
+    const started = await svc.startTask({ title: "Plan the next trip", project: "old-trip", createdBy: "owner" });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.value.board, "project-old-trip");
+    assert.equal(k.calls.filter((c) => c.action === "ensure_board").length, ensures + 1, "ensure_board made the board again");
+    assert.ok(k.boards.get("project-old-trip").has(started.value.taskId));
   }
 
   console.log("test-owner-tasks: ok");

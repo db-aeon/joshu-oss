@@ -359,7 +359,7 @@ def register(ctx) -> None:
         validate_config=lambda config: True,
         is_connected=lambda config: bool(getattr(config, "enabled", False)),
         required_env=[],
-        install_hint="Part of the Joshu image; enabled by Joshu while JOSHU_OWNER_PROJECTS is on.",
+        install_hint="Part of the Joshu image; enabled by Joshu.",
         pii_safe=True,
         emoji="📨",
         allow_update_command=False,

@@ -33,7 +33,6 @@ import {
 import type { AfterMirrorThreadInput, InboundMailClassification } from "./triageTypes.js";
 import { ownerOkQuestionSent, readOutsiderSendRecord } from "./outsiderSendRecord.js";
 import { parseEmailAddress } from "./schedulingTypes.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import type { OwnerEmailMirrorRef } from "../ownerChannel/outbox/emailPlatform.js";
 export type { AfterMirrorThreadInput, TriageProvider } from "./triageTypes.js";
 export {
@@ -259,7 +258,7 @@ export async function createTriageStubAfterMirror(input: AfterMirrorThreadInput)
 
   // A bounce of an email that the owner outbox sent to the owner (change owner-direct-channels,
   // design decision 6): the item goes out on the next channel, and the notice makes no task.
-  if (projectRoot && isOwnerProjectsEnabled() && sourcePath) {
+  if (projectRoot && sourcePath) {
     const { isDeliveryStatusNotice } = await import("../ownerChannel/outbox/emailBounce.js");
     if (isDeliveryStatusNotice({ from, subject })) {
       const { handleOwnerEmailBounce } = await import("../ownerChannel/outbox/index.js");
@@ -317,7 +316,6 @@ export async function createTriageStubAfterMirror(input: AfterMirrorThreadInput)
     const fromAddr = parseEmailAddress(from);
     if (
       projectRoot &&
-      isOwnerProjectsEnabled() &&
       isOwnerEmailToCompanionAlone({ from, ...recipients, ownerEmails, agentEmails })
     ) {
       // An email of the owner to the companion alone is one companion turn on the gateway (change

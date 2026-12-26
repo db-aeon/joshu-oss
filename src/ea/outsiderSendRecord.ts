@@ -1,6 +1,7 @@
 /**
  * Outsider send record: the box remembers each email that the companion sent to somebody
- * other than the owner, and each owner-OK question it sent. Mail authorization reads it to
+ * other than the owner, each owner-OK question it sent, and each mail thread that a mail worker
+ * handed to a task of the owner. Mail authorization reads it to
  * know whether the companion already wrote to an outsider on a thread, because the text and
  * the metadata of a mail mirror do not tell who received an earlier message of the companion.
  *
@@ -29,14 +30,35 @@ type OutsiderSendLine = {
   /** The task of the owner whose worker sent the email (change owner-email-companion-turn). */
   owner_task_id?: string;
 };
-type OwnerOkQuestionLine = { kind: "owner_ok_question"; at: string; thread_id: string };
-type RecordLine = StartLine | OutsiderSendLine | OwnerOkQuestionLine;
+export type OwnerOkQuestionLine = {
+  kind: "owner_ok_question";
+  at: string;
+  thread_id: string;
+  /** Mail mirror of the thread; the claim reads from it whether the owner answered. */
+  source_path?: string;
+  /** Threads of the matter (ownerOkQuestionClaim.ts). Missing on an email that was not claimed. */
+  matter_thread_ids?: string[];
+};
+/**
+ * A mail worker handed an email of these threads to a task of the owner, so the task is the thread
+ * holder (openspec/glossary.md). `thread_ids` has the thread id of each copy of the thread.
+ */
+export type TaskThreadLine = {
+  kind: "task_thread";
+  at: string;
+  owner_task_id: string;
+  thread_ids: string[];
+};
+type RecordLine = StartLine | OutsiderSendLine | OwnerOkQuestionLine | TaskThreadLine;
 
 export type OutsiderSendRecord = {
   /** Epoch milliseconds of the start line; null when the box has sent nothing since the release. */
   startedAt: number | null;
   sends: OutsiderSendLine[];
   ownerOkThreads: Set<string>;
+  ownerOkQuestions: OwnerOkQuestionLine[];
+  /** The lines that name a task for a thread, in the order of the file: sends of a task and handed threads. */
+  taskLines: Array<OutsiderSendLine | TaskThreadLine>;
 };
 
 export type MailThreadFacts = {
@@ -50,7 +72,13 @@ export function outsiderSendRecordPath(filesRoot: string): string {
 }
 
 export function readOutsiderSendRecord(filesRoot: string | null | undefined): OutsiderSendRecord {
-  const record: OutsiderSendRecord = { startedAt: null, sends: [], ownerOkThreads: new Set() };
+  const record: OutsiderSendRecord = {
+    startedAt: null,
+    sends: [],
+    ownerOkThreads: new Set(),
+    ownerOkQuestions: [],
+    taskLines: [],
+  };
   if (!filesRoot) return record;
   let raw: string;
   try {
@@ -71,8 +99,12 @@ export function readOutsiderSendRecord(filesRoot: string | null | undefined): Ou
       if (Number.isFinite(t)) record.startedAt = t;
     } else if (parsed.kind === "outsider_send") {
       record.sends.push(parsed);
+      if (parsed.owner_task_id) record.taskLines.push(parsed);
+    } else if (parsed.kind === "task_thread") {
+      if (parsed.owner_task_id && Array.isArray(parsed.thread_ids)) record.taskLines.push(parsed);
     } else if (parsed.kind === "owner_ok_question" && parsed.thread_id) {
       record.ownerOkThreads.add(parsed.thread_id);
+      record.ownerOkQuestions.push(parsed);
     }
   }
   return record;
@@ -121,30 +153,68 @@ export function appendOutsiderSend(
 }
 
 /**
- * The task of the owner that wrote to an outsider on this thread, or null (change
- * owner-email-companion-turn, design decision 5). A send counts when its thread id is the thread, or
- * when its message id or the message it replied to is a message of the thread (a send without a mail
- * mirror has no thread id when it leaves). The latest such send wins.
+ * The task that the record names for a mail thread, or null. The caller asks the owner-tasks service
+ * whether that task is open: only an open task is the thread holder (openspec/glossary.md).
+ *
+ * A send of a task counts when its thread id is one of the thread ids, or when its message id or the
+ * message it replied to is a message of the thread (a send without a mail mirror has no thread id
+ * when it leaves). A handed thread counts when one of its thread ids is one of the thread ids. Pass
+ * the thread id of each copy of the thread: the copy in owner Gmail and the copy in the inbox of the
+ * companion have different ids. The latest such line wins.
  */
-export function ownerTaskForThread(
+export function threadHolder(
   record: OutsiderSendRecord,
-  thread: { threadId?: string; messageIds?: string[] },
+  thread: { threadIds?: Array<string | undefined>; messageIds?: string[] },
 ): string | null {
-  const ids = new Set((thread.messageIds ?? []).filter(Boolean));
-  for (let i = record.sends.length - 1; i >= 0; i -= 1) {
-    const send = record.sends[i]!;
-    if (!send.owner_task_id) continue;
-    const sameThread = Boolean(thread.threadId && send.thread_id === thread.threadId);
-    const ownMessage = Boolean(send.message_id && ids.has(send.message_id));
-    const repliedTo = Boolean(send.reply_to_message_id && ids.has(send.reply_to_message_id));
-    if (sameThread || ownMessage || repliedTo) return send.owner_task_id;
+  const threadIds = new Set((thread.threadIds ?? []).map((id) => id?.trim()).filter(Boolean) as string[]);
+  const messageIds = new Set((thread.messageIds ?? []).filter(Boolean));
+  for (let i = record.taskLines.length - 1; i >= 0; i -= 1) {
+    const line = record.taskLines[i]!;
+    if (!line.owner_task_id) continue;
+    if (line.kind === "task_thread") {
+      if (line.thread_ids.some((id) => threadIds.has(id))) return line.owner_task_id;
+      continue;
+    }
+    const sameThread = Boolean(line.thread_id && threadIds.has(line.thread_id));
+    const ownMessage = Boolean(line.message_id && messageIds.has(line.message_id));
+    const repliedTo = Boolean(line.reply_to_message_id && messageIds.has(line.reply_to_message_id));
+    if (sameThread || ownMessage || repliedTo) return line.owner_task_id;
   }
   return null;
 }
 
-export function appendOwnerOkQuestion(filesRoot: string, threadId: string, now = new Date()): void {
+/**
+ * Record that a mail worker handed an email of these threads to a task of the owner. Writes nothing
+ * when the record already names this task for each of the thread ids.
+ */
+export function appendTaskThread(
+  filesRoot: string,
+  input: { ownerTaskId: string; threadIds: Array<string | undefined> },
+  now = new Date(),
+): boolean {
+  const ownerTaskId = input.ownerTaskId.trim();
+  const threadIds = [...new Set(input.threadIds.map((id) => id?.trim()).filter(Boolean) as string[])];
+  if (!ownerTaskId || threadIds.length === 0) return false;
+  const record = readOutsiderSendRecord(filesRoot);
+  if (threadIds.every((id) => threadHolder(record, { threadIds: [id] }) === ownerTaskId)) return false;
   ensureOutsiderSendRecordStarted(filesRoot, now);
-  appendLine(filesRoot, { kind: "owner_ok_question", at: now.toISOString(), thread_id: threadId });
+  appendLine(filesRoot, { kind: "task_thread", at: now.toISOString(), owner_task_id: ownerTaskId, thread_ids: threadIds });
+  return true;
+}
+
+export function appendOwnerOkQuestion(
+  filesRoot: string,
+  input: { threadId: string; sourcePath?: string; matterThreadIds?: string[] },
+  now = new Date(),
+): void {
+  ensureOutsiderSendRecordStarted(filesRoot, now);
+  appendLine(filesRoot, {
+    kind: "owner_ok_question",
+    at: now.toISOString(),
+    thread_id: input.threadId,
+    ...(input.sourcePath ? { source_path: input.sourcePath } : {}),
+    ...(input.matterThreadIds ? { matter_thread_ids: input.matterThreadIds } : {}),
+  });
 }
 
 export function ownerOkQuestionSent(record: OutsiderSendRecord, threadId: string | undefined): boolean {

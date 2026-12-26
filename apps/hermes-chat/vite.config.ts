@@ -19,6 +19,7 @@ export default defineConfig({
     alias: {
       "@joshu/voice-client": voiceClientRoot,
       "@joshu/jchat-ui": jchatUiRoot,
+      "@joshu/jchat": path.resolve(appRoot, "../../packages/jchat/src"),
       "@joshu/app-agent": path.resolve(appRoot, "../../packages/app-agent/src"),
     },
   },

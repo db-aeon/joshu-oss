@@ -70,6 +70,8 @@ function setup() {
   assert.equal(fs.readFileSync(path.join(prefix, "var/lib/arozos/template.txt"), "utf8"), "from image");
   assert.ok(!fs.lstatSync(path.join(prefix, "root/.bun")).isSymbolicLink(), "/root/.bun stays from the image");
   assert.equal((fs.statSync(path.join(dataRoot, "secrets")).mode & 0o777).toString(8), "700");
+  // The folder of the public apps is on the data root, outside the Owner Desktop (change public-apps).
+  assert.equal((fs.statSync(path.join(dataRoot, "public-apps")).mode & 0o777).toString(8), "755");
   console.log("ok first start on an empty data root");
 }
 
@@ -120,6 +122,41 @@ function setup() {
   assert.equal(startScript.split("run_supervised voice-realtime").length, 2, "one start of the voice service");
   assert.equal(startScript.split("run_supervised instance-agent").length, 2, "one start of the instance agent");
   console.log("ok voice service and instance agent start early");
+}
+
+// ArozOS start: the flags that keep unused services off, and the warnings of the start script.
+// With mDNS on, ArozOS exits at start on a sandbox whose interface cannot join a multicast group.
+{
+  const startScript = fs.readFileSync(path.join(repoRoot, "deploy", "scripts", "vps-start.sh"), "utf8");
+  const devScript = fs.readFileSync(path.join(repoRoot, "scripts", "dev-arozos.sh"), "utf8");
+  for (const [name, script] of [["vps-start.sh", startScript], ["dev-arozos.sh", devScript]]) {
+    // The start command: the line with the binary and each line that a backslash continues.
+    const command = script.match(/"\$\{AROZ_TEMPLATE\}\/arozos" (?:.*\\\n)+.*/)?.[0] ?? "";
+    for (const flag of ["-enable_docker=false", "-arozcast_turn=false", "-allow_mdns=false", "-allow_ssdp=false"]) {
+      assert.ok(command.split(/\s+/).includes(flag), `${name} starts ArozOS with ${flag}`);
+    }
+  }
+
+  // wait_for_arozos with a stub for curl and for sleep.
+  const start = startScript.indexOf("wait_for_arozos() {");
+  const waitFunction = startScript.slice(start, startScript.indexOf("\n}\n", start) + 3);
+  const waitFor = (curlCode, processCommand) =>
+    execFileSync(
+      "bash",
+      ["-c", `set -euo pipefail\nPUBLIC_AROZ_PORT=8787\ncurl() { return ${curlCode}; }\nsleep() { command sleep 0.01; }\n${waitFunction}\n( ${processCommand} ) &\npid=$!\nwait_for_arozos "$pid" 2>&1\nkill "$pid" 2>/dev/null || true\necho next`],
+      { encoding: "utf8" },
+    );
+  assert.equal(waitFor(0, "exec sleep 5"), "[vps-start] ArozOS desktop reachable on :8787\nnext\n");
+  assert.equal(
+    waitFor(7, "exit 3"),
+    "[vps-start] WARN: ArozOS exited at start with code 3; the desktop is down, continuing\nnext\n",
+    "an exit of ArozOS gives a warning, and the start goes on",
+  );
+  assert.equal(
+    waitFor(7, "exec sleep 5"),
+    "[vps-start] WARN: ArozOS does not answer on :8787 after 90 seconds; continuing\nnext\n",
+  );
+  console.log("ok ArozOS start flags and warnings");
 }
 
 // Log files: in single-container mode the output of the stack and of each supervised process
@@ -183,7 +220,60 @@ function setup() {
   const compose = render({ CUSTOMER_DOMAIN: "mybox.example.com" });
   assert.match(compose, /^mybox\.example\.com \{/m);
   assert.doesNotMatch(compose, /:8080/);
+  assert.doesNotMatch(compose, /@public_app/, "no route of the public apps outside single-container mode");
   console.log("ok Caddyfile in both modes");
+
+  // The route of the public apps (change public-apps, spec box-runtime). The routes of the desktop
+  // hostname stay as they are: the text after the new route equals the Caddyfile without it.
+  assert.doesNotMatch(single, /@public_app/, "no control plane and no apps domain: no route");
+  const routesOf = (text) => text.slice(text.indexOf("\tencode gzip"));
+  const hostPattern = (text) => new RegExp(text.match(/header_regexp Host \(\?i\)(\S+)/)[1], "i");
+
+  const fleet = render({ JOSHU_DATA_ROOT: "/data", CUSTOMER_DOMAIN: "maya.box.joshu.me", CONTROL_PLANE_URL: "https://cp.example" });
+  assert.equal(routesOf(fleet), routesOf(single), "the routes of the desktop hostname did not change");
+  assert.ok(fleet.indexOf("handle @public_app") < fleet.indexOf("reverse_proxy /joshu/*"), "the route of the public apps is first");
+  assert.match(fleet, /handle @public_app \{[\s\S]*?reverse_proxy 127\.0\.0\.1:8799/);
+  assert.match(fleet, /not host maya\.box\.joshu\.me/);
+  assert.match(fleet, /@not_local not remote_ip 127\.0\.0\.1 ::1\n\t\trequest_header @not_local -CF-Connecting-IP/);
+  const fleetHost = hostPattern(fleet);
+  for (const host of ["maya-shipping-calculator.box.joshu.me", "MAYA-calc.box.joshu.me:443"]) assert.match(host, fleetHost);
+  for (const host of ["maya.box.joshu.me", "mayax-calc.box.joshu.me", "other-calc.box.joshu.me", "maya-calc.box.joshu.me.evil.com", "maya-calc.boxxjoshu.me"]) {
+    assert.doesNotMatch(host, fleetHost, host);
+  }
+
+  // A page of a public app is on the same site as the desktop. Its requests stop at Caddy, and an opened link passes.
+  assert.match(
+    fleet,
+    /@from_app_page \{\n\t\theader Sec-Fetch-Site same-site\n\t\tnot \{\n\t\t\tmethod GET HEAD\n\t\t\theader Sec-Fetch-Mode navigate\n\t\t\theader Sec-Fetch-Dest document\n\t\t\}\n\t\}\n\thandle @from_app_page \{\n\t\trespond "[^"]+" 403/,
+  );
+
+  // A browser sends no Sec-Fetch-Site for a WebSocket, so its Origin decides.
+  assert.match(
+    fleet,
+    /@socket_from_other_page \{\n\t\theader Upgrade \*\n\t\theader Origin \*\n\t\tnot header Origin https:\/\/\{http\.request\.hostport\}\n\t\tnot header Origin http:\/\/\{http\.request\.hostport\}\n\t\}\n\thandle @socket_from_other_page \{\n\t\trespond "[^"]+" 403/,
+  );
+
+  const selfHost = render({ JOSHU_DATA_ROOT: "/data", CUSTOMER_DOMAIN: "mybox.example.com", JOSHU_PUBLIC_APPS_DOMAIN: ".Apps.example.com.", JOSHU_PUBLIC_APP_GATE_PORT: "8899" });
+  assert.equal(routesOf(selfHost), routesOf(single), "the routes of the desktop hostname did not change");
+  assert.match(selfHost, /reverse_proxy 127\.0\.0\.1:8899/);
+  const selfHostPattern = hostPattern(selfHost);
+  assert.match("shipping-calculator.apps.example.com", selfHostPattern);
+  for (const host of ["mybox.example.com", "apps.example.com", "a.b.apps.example.com", "mybox-calc.example.com"]) assert.doesNotMatch(host, selfHostPattern, host);
+
+  // A value that is not a hostname never reaches the Caddyfile.
+  const bad = render({ JOSHU_DATA_ROOT: "/data", CUSTOMER_DOMAIN: "mybox.example.com", JOSHU_PUBLIC_APPS_DOMAIN: "apps.example.com {\n}" });
+  assert.doesNotMatch(bad, /@public_app/);
+  console.log("ok Caddyfile route of the public apps");
+
+  // The start script starts the public app service in the step of Caddy, with a short list of variables.
+  const startText = fs.readFileSync(path.join(repoRoot, "deploy", "scripts", "vps-start.sh"), "utf8");
+  const caddyStart = startText.indexOf("run_supervised caddy single_container_caddy");
+  const serviceStart = startText.indexOf("run_supervised public-app-service single_container_public_apps");
+  assert.ok(caddyStart > 0 && serviceStart > caddyStart && serviceStart < startText.indexOf("\nload_box_secrets_env\n"), "the public app service starts in the step of Caddy");
+  const serviceFn = startText.slice(startText.indexOf("single_container_public_apps() {"), startText.indexOf("single_container_tunnel() {"));
+  assert.match(serviceFn, /env -i "\$\{vars\[@\]\}" node dist\/index\.js/);
+  assert.doesNotMatch(serviceFn, /API_KEY|TOKEN|SECRET/, "no key of the box in the variables of the public app service");
+  console.log("ok start of the public app service");
 }
 
 // Edge check of the box health: port 443 on a Compose host, port 8080 and the tunnel in single-container mode.

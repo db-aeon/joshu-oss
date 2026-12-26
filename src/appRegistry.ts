@@ -36,14 +36,15 @@ export async function loadAppManifests(projectRoot: string): Promise<Map<string,
   return manifestCache;
 }
 
-/** Dev monorepo first; runtime ArozOS volume fills gaps on VPS hotpatches. */
-function resolveSubserviceRoots(projectRoot: string): string[] {
-  const roots: string[] = [path.join(projectRoot, "arozos", "subservice")];
-  const arozData = process.env.AROZ_DATA?.trim();
-  if (arozData) roots.push(path.join(arozData, "subservice"));
-  const arozTemplate = process.env.AROZ_TEMPLATE?.trim();
-  if (arozTemplate) roots.push(path.join(arozTemplate, "subservice"));
-  return roots;
+/**
+ * The folders that hold desktop apps. The first folder that has an app wins.
+ * A repository checkout has the apps in the project. A box has no apps there: the image has them in
+ * AROZ_TEMPLATE, and AROZ_DATA holds a copy of them and the apps that the owner installed. The image
+ * comes before the copy, because the copy can be from an older release until ArozOS starts.
+ */
+export function resolveSubserviceRoots(projectRoot: string): string[] {
+  const bases = [path.join(projectRoot, "arozos"), process.env.AROZ_TEMPLATE?.trim(), process.env.AROZ_DATA?.trim()];
+  return bases.filter((base) => base).map((base) => path.join(base!, "subservice"));
 }
 
 async function scanSubserviceRoot(

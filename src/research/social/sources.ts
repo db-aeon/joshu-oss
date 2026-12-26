@@ -32,8 +32,10 @@ export type SocialSource = string;
 export type GoalRequest = GoalKind & { prefer?: string; query?: string };
 
 export type SocialSearch = {
-  /** A short keyword query. */
+  /** A short keyword query, see `shortSocialQuery`. */
   query: string;
+  /** Names that each default social goal searches too, each as an exact phrase. At most `MAX_SOCIAL_NAMES`. */
+  names?: readonly string[];
   /** The first day of the period, `YYYY-MM-DD`. Posts before it are left out. */
   sinceDay: string;
   /** The number of days of the period. */
@@ -52,6 +54,37 @@ export type SocialDeps = {
   projectRoot?: string;
   now?: () => Date;
 };
+
+/** The most words of a social query: a platform treats every word as required, so a longer query finds nothing. */
+export const MAX_SOCIAL_WORDS = 4;
+/** The most names of one Research report that the social sources search. Each one is one more router call for each default social goal. */
+export const MAX_SOCIAL_NAMES = 3;
+
+const words = (text: string) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+
+/**
+ * A social query of at most four words. When `query` is longer, the named terms go first, from the
+ * last one in the query, until it is short enough ("insurance claims AI Clara Analytics Lawdify"
+ * becomes "insurance claims AI"). Then the first four words stay.
+ */
+export function shortSocialQuery(query: string, namedTerms: readonly string[] = []): string {
+  let left = words(query);
+  const same = (a: string, b: string) => a.toLowerCase().replace(/[,;:.]+$/, "") === b.toLowerCase();
+  const names = namedTerms
+    .map((t) => words(t))
+    .map((name) => ({ name, at: name.length ? left.findIndex((_, i) => name.every((w, n) => same(left[i + n] ?? "", w))) : -1 }))
+    .filter((n) => n.at >= 0)
+    .sort((a, b) => b.at - a.at);
+  let end = left.length;
+  for (const { name, at } of names) {
+    if (left.length <= MAX_SOCIAL_WORDS) break;
+    // Skip a name that overlaps the one that just went, and a name that is the whole query.
+    if (at + name.length > end || name.length === left.length) continue;
+    left = [...left.slice(0, at), ...left.slice(at + name.length)];
+    end = at;
+  }
+  return left.slice(0, MAX_SOCIAL_WORDS).join(" ").replace(/[,;:.]+$/, "");
+}
 
 /** The default social goals of this box (skill `joshu-content-router`). */
 export function socialGoalKinds(deps: SocialDeps = {}): GoalKind[] {
@@ -91,15 +124,17 @@ function goalDeps(deps: SocialDeps): GoalDeps {
 }
 
 /**
- * Search the goals in parallel, each with the query of the search. Posts keep the order of the
- * goals and of each reply. One source state for each goal.
+ * Search the goals in parallel, each with the query of the search. A goal with no query of its own
+ * also searches the names of the search, except a name that is the query. Posts keep the order of
+ * the goals and of each reply. One source state for each goal.
  */
 export async function searchSocial(
   goals: readonly GoalRequest[],
   search: SocialSearch,
   deps: SocialDeps = {},
 ): Promise<{ posts: SocialPost[]; sources: SourceState[] }> {
-  const full: ContentGoal[] = goals.map((g) => ({ ...g, query: g.query || search.query }));
+  const names = (search.names ?? []).filter((n) => n.toLowerCase() !== search.query.toLowerCase()).slice(0, MAX_SOCIAL_NAMES);
+  const full: ContentGoal[] = goals.map((g) => (g.query ? { ...g, query: g.query } : { ...g, query: search.query, ...(names.length ? { names } : {}) }));
   const found = await resolveGoals(full, { sinceDay: search.sinceDay, deadline: search.deadline }, goalDeps(deps));
   const posts: SocialPost[] = found.items;
   return { posts, sources: found.sources };

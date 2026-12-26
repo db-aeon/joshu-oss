@@ -175,6 +175,7 @@ def test_choices():
         check(f"open: payload ({state} {choice})",
               opened_call["payload"]["session_key"] == "agent:main:joshu_sms:dm:+15550100"
               and opened_call["payload"]["timeout_seconds"] == 300.0
+              and opened_call["payload"]["choices"] == ["once", "deny"]
               and opened_call["payload"]["chat_id"] == "+15550100", str(opened_call["payload"]))
         waits = [c for c in api.calls if "/wait" in c["path"]]
         check(f"wait: token header ({state} {choice})",

@@ -21,7 +21,6 @@ process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(temp, "owner-projects");
 process.env.JOSHU_STATE_DIR = path.join(temp, "state");
 process.env.AROZ_DATA = path.join(temp, "aroz");
 process.env.JOSHU_AROZ_USER = "owner";
-delete process.env.JOSHU_OWNER_PROJECTS;
 
 const { OwnerOutbox } = await import("../src/ownerChannel/outbox/outbox.ts");
 const { OwnerProjectsOutboxStore } = await import("../src/ownerChannel/outbox/store.ts");
@@ -422,8 +421,6 @@ const forceDue = async (store, id) =>
 
 // ---- enqueueOwnerMessage, the jChat route (6.5), and platform-send
 {
-  assert.equal((await outboxIndex.enqueueOwnerMessage(temp, { kind: "result", title: "x", text: "y" })).ok, false, "switch off");
-  process.env.JOSHU_OWNER_PROJECTS = "1";
   const record = new OwnerMessageRecord(path.join(temp, "jchat-record.jsonl"));
   const deleted = new Set(["gone"]);
   const rt = runtimeFor("index", {
@@ -438,17 +435,65 @@ const forceDue = async (store, id) =>
   assert.ok(queued.itemId);
   assert.equal((await outboxIndex.enqueueOwnerMessage(temp, { kind: "result", title: "x", text: "y", taskId: "gone" })).ok, false, "deleted task");
   await rt.dispatcher.dispatch();
-  const events = await outboxIndex.jchatOutboxEvents(temp);
+  const { events } = await outboxIndex.jchatOutboxEvents(temp);
   assert.deepEqual(events.map((e) => [e.id, e.text]), [[queued.itemId, "Booked the Hilton."]]);
   assert.equal((await rt.outbox.get(queued.itemId)).state, "ready", "not heard before jChat shows it");
   assert.equal(await outboxIndex.markJchatOutboxItemSeen(temp, queued.itemId, "hermes-chat-7"), true);
   assert.equal((await rt.outbox.get(queued.itemId)).state, "heard");
-  assert.deepEqual(await outboxIndex.jchatOutboxEvents(temp), []);
+  assert.deepEqual(await outboxIndex.jchatOutboxEvents(temp), { events: [], openQuestions: [] });
   const lines = await record.recent();
   assert.equal(lines.at(-1).channel, "jchat");
   assert.equal(lines.at(-1).delivered, true);
   assert.equal(lines.at(-1).outboxItemId, queued.itemId);
   console.log("ok jChat: open item shown on the next open, then heard");
+
+  // A question shows only while its Kanban task waits on the owner (change jchat-settled-questions).
+  let waits = true;
+  const qrt = runtimeFor("questions", {
+    senders: { ...fakeSenders(), capabilities: () => ({ sms: false, email: false, slack: false, telegram: false, callback: false }) },
+    record,
+    taskState: async (id) => {
+      if (id === "unread") throw new Error("Kanban did not answer");
+      return { deleted: false, namedChannel: null, waitsOnOwner: waits };
+    },
+  });
+  outboxIndex.setOwnerProjectsOutboxForTests({ outbox: qrt.outbox, dispatcher: qrt.dispatcher }, temp);
+  const origin = { channel: "jchat", chatId: "local-a", threadId: "", messageId: "" };
+  const say = async (kind, text, taskId) => {
+    const out = await outboxIndex.enqueueOwnerMessage(temp, { kind, title: "Meeting", text, taskId, project: "other", origin });
+    await qrt.dispatcher.dispatch();
+    return out.itemId;
+  };
+  const shown = async () => {
+    const out = await outboxIndex.jchatOutboxEvents(temp);
+    return { events: out.events.map((e) => [e.id, e.chat, e.question]), open: out.openQuestions };
+  };
+  const q1 = await say("question", "Are all three times still good?", "t7");
+  assert.deepEqual(await shown(), { events: [[q1, "local-a", true]], open: [q1] }, "an open question");
+  waits = false;
+  assert.deepEqual(await shown(), { events: [], open: [] }, "settled before jChat showed it");
+  waits = true;
+  await outboxIndex.markJchatOutboxItemSeen(temp, q1, "local-a");
+  assert.deepEqual(await shown(), { events: [], open: [q1] }, "seen, and it still waits on the owner");
+  waits = false;
+  assert.deepEqual(await shown(), { events: [], open: [] }, "seen, then settled");
+  const done = await say("result", "The meeting is booked.", "t7");
+  assert.deepEqual(await shown(), { events: [[done, "local-a", false]], open: [] }, "a result is not a question");
+  await outboxIndex.markJchatOutboxItemSeen(temp, done, "local-a");
+  waits = true;
+  const q2 = await say("question", "Which room?", "t7");
+  assert.deepEqual(await shown(), { events: [[q2, "local-a", true]], open: [q2] }, "a newer question replaces the older one");
+  const q3 = await say("question", "Which day?", "unread");
+  assert.deepEqual((await shown()).open, [q2, q3], "a task that the box cannot read keeps its question");
+  // The older question was in flight on another route, so the newer one did not supersede it.
+  const q4 = await say("question", "Which hotel?", "t8");
+  const { item: q5 } = await qrt.outbox.addForTask({ kind: "question", title: "Trip", text: "Which flight?", taskId: "t8", origin, supersede: false });
+  await qrt.dispatcher.dispatch();
+  const two = await shown();
+  assert.equal((await qrt.outbox.get(q4)).state, "ready", "the older question is still open in the outbox");
+  assert.equal(two.events.some(([id]) => id === q4), false, "an older question that the owner did not see does not show");
+  assert.ok(two.events.some(([id, , question]) => id === q5.id && question), "the newer question shows");
+  console.log("ok jChat: a question shows only while the task waits on the owner");
 
   // previewOwnerRoute: the route now, without sending.
   assert.equal(await outboxIndex.previewOwnerRoute(temp, { kind: "nudge", title: "Hotel", text: "Which one?" }), "jchat");
@@ -597,7 +642,9 @@ async function listener(answer) {
   console.log("ok webhook: STOP and approvals stay in code; a normal text reaches the listener");
 }
 {
-  // Route level: the signed Twilio webhook with the switch off (old path) and on (joshu_sms).
+  // Route level: the signed Twilio webhook hands the text to joshu_sms, also when the box still has a
+  // value of the old switch that turned owner projects off.
+  process.env.JOSHU_OWNER_PROJECTS = "0";
   const express = (await import("express")).default;
   const twilio = (await import("twilio")).default;
   Object.assign(process.env, {
@@ -610,21 +657,9 @@ async function listener(answer) {
   });
   const sends = [];
   gateway.setTwilioSmsGatewaySendForTests(async (to, body) => sends.push([to, body]));
-  const brokerCalls = [];
-  const broker = {
-    reserveInbound: async () => {
-      brokerCalls.push("reserve");
-      return "in-1";
-    },
-    route: async () => {
-      brokerCalls.push("route");
-      return { action: "reply", text: "old path reply" };
-    },
-    completeInbound: async () => brokerCalls.push("complete"),
-  };
   const app = express();
   const router = express.Router();
-  gateway.registerTwilioSmsRoutes(router, {}, "/joshu", broker);
+  gateway.registerTwilioSmsRoutes(router, "/joshu");
   app.use("/joshu", router);
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -644,66 +679,57 @@ async function listener(answer) {
     assert.ok(check());
   };
 
-  delete process.env.JOSHU_OWNER_PROJECTS;
-  assert.equal(await post({ From: "+15550001111", Body: "status?", MessageSid: "SM10" }), 200);
-  await waitFor(() => sends.some(([, b]) => b === "old path reply"));
-  assert.deepEqual(brokerCalls, ["reserve", "route", "complete"], "switch off: the old path runs");
-
-  process.env.JOSHU_OWNER_PROJECTS = "1";
   const l = await listener(() => 202);
   process.env.JOSHU_OWNER_SMS_PLATFORM_PORT = String(l.port);
-  brokerCalls.length = 0;
   assert.equal(await post({ From: "+15550001111", Body: "what's open?", MessageSid: "SM11" }), 200);
   await waitFor(() => l.got.length === 1);
   assert.deepEqual(l.got[0].body, { chat_id: "+15550001111", user_id: "+15550001111", text: "what's open?", message_id: "SM11" });
   assert.equal(l.got[0].auth, "Bearer k2");
-  assert.deepEqual(brokerCalls, [], "switch on: no broker reserve, router, or SMS turn");
-  sends.length = 0;
+  assert.deepEqual(sends, [], "the companion turn answers, not this code");
+  // Scenario "Owner texts DONE": a word that the old path read as a command starts a companion turn.
+  assert.equal(await post({ From: "+15550001111", Body: "DONE", MessageSid: "SM13" }), 200);
+  await waitFor(() => l.got.length === 2);
+  assert.equal(l.got[1].body.text, "DONE");
+  assert.deepEqual(sends, []);
   assert.equal(await post({ From: "+15550001111", Body: "STOP", MessageSid: "SM12" }), 200);
   await waitFor(() => sends.length === 1);
-  assert.equal(l.got.length, 1, "STOP starts no turn");
+  assert.equal(l.got.length, 2, "STOP starts no turn");
   const messages = await OwnerMessageRecord.forProject(process.cwd()).recent();
   assert.ok(messages.some((m) => m.channel === "sms" && m.direction === "in" && m.text === "what's open?"), "inbound SMS in the record");
   await l.close();
   await new Promise((r) => server.close(r));
   gateway.setTwilioSmsGatewaySendForTests();
-  console.log("ok webhook route: switch off keeps the old path; switch on hands texts to joshu_sms");
+  delete process.env.JOSHU_OWNER_PROJECTS;
+  console.log("ok webhook route: texts go to joshu_sms, also DONE; STOP does not");
 }
 
-// ---- 5.3: record writers (jChat, AG-UI, SMS) only while the switch is on
+// ---- 5.3: record writers (jChat, AG-UI, SMS)
 {
   const lines = [];
   const record = { append: async (input) => (lines.push(input), input) };
-  assert.equal(await recordJchatTurn(temp, { sessionId: "s1", direction: "in", text: "hi" }, { record, enabled: () => false }), false);
-  assert.equal(lines.length, 0, "switch off writes nothing");
-  assert.equal(await recordJchatTurn(temp, { sessionId: "s1", direction: "in", text: "plan my trip" }, { record, enabled: () => true }), true);
-  assert.equal(await recordJchatTurn(temp, { sessionId: "s1", direction: "out", text: "On it." }, { record, enabled: () => true }), true);
-  assert.equal(await recordOwnerSmsIn(temp, { from: "+15550001111", text: "status?" }, { record, enabled: () => true }), true);
-  assert.equal(await recordOwnerMessage(temp, { channel: "jchat", direction: "in", text: "  " }, { record, enabled: () => true }), false, "empty text");
+  assert.equal(await recordJchatTurn(temp, { sessionId: "s1", direction: "in", text: "plan my trip" }, { record }), true);
+  assert.equal(await recordJchatTurn(temp, { sessionId: "s1", direction: "out", text: "On it." }, { record }), true);
+  assert.equal(await recordOwnerSmsIn(temp, { from: "+15550001111", text: "status?" }, { record }), true);
+  assert.equal(await recordOwnerMessage(temp, { channel: "jchat", direction: "in", text: "  " }, { record }), false, "empty text");
   assert.deepEqual(lines, [
     { channel: "jchat", direction: "in", chat: "s1", text: "plan my trip" },
     { channel: "jchat", direction: "out", chat: "s1", text: "On it.", delivered: true },
     { channel: "sms", direction: "in", chat: "+15550001111", text: "status?" },
   ]);
-  console.log("ok record writers: jChat in and out, SMS in, switch off");
+  console.log("ok record writers: jChat in and out, SMS in");
 }
 
 // ---- 6.4: research updates go through the owner outbox (email stays direct)
 {
   const queued = [];
-  const chats = [];
   const senders = {
     profileEmails: () => [{ email: "owner@example.test" }],
     email: async () => "nylas-1",
-    ownerText: async () => ({ delivered: true, channel: "sms" }),
-    origin: async () => ({ replyAddress: "D1" }),
-    chat: async (...args) => (chats.push(args), { delivered: true }),
     ownerOutbox: async (input) => (queued.push(input), { ok: true, itemId: "o1" }),
   };
   const slack = await deliver("slack", { subject: "Heat pumps: Nov 29", text: "People talk about price.", dedupeKey: "r1:1" }, senders);
   assert.deepEqual(slack, { delivered: true, channel: "slack", messageId: "o1" });
   assert.deepEqual(queued[0], { kind: "result", title: "Heat pumps: Nov 29", text: "People talk about price.", preferChannel: "slack" });
-  assert.equal(chats.length, 0, "no direct Slack post");
   const failed = await deliver("sms", { subject: "Heat pumps: update failed", text: "long", smsText: "short", dedupeKey: "r1:2:failed" }, senders);
   assert.equal(failed.delivered, true);
   assert.equal(queued[1].kind, "failed");
@@ -714,5 +740,4 @@ async function listener(answer) {
   console.log("ok research: updates go through the owner outbox");
 }
 
-delete process.env.JOSHU_OWNER_PROJECTS;
 console.log("test-owner-channel-outbox: ok");

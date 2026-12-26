@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HTML Viewer</title>
+    <script src="../script/jquery.min.js"></script>
+    <script src="../script/ao_module.js"></script>
+    <style>
+      html, body { height: 100%; margin: 0; background: #fff; }
+      body { color: #222; font: 14px/1.5 "Work Sans", system-ui, sans-serif; }
+      iframe { display: block; width: 100%; height: 100%; border: 0; }
+      [hidden] { display: none !important; }
+      #message { box-sizing: border-box; max-width: 36em; margin: 0 auto; padding: 64px 24px; text-align: center; overflow-wrap: anywhere; }
+      #notice { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); box-sizing: border-box; max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 8px; background: #222; color: #fff; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <div id="message" role="status">Opening the file...</div>
+    <!-- Never add allow-same-origin, allow-forms, or a popup or navigation permission: with one of
+         them, a script in the page can act with the session of the owner (see viewer.js). -->
+    <iframe id="page" title="Page" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+    <div id="notice" role="status" hidden></div>
+    <script src="viewer.js"></script>
+  </body>
+</html>

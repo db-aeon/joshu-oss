@@ -1,0 +1,12 @@
+{
+  "name": "@joshu/jchat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The chat of jChat: messages, step cards, composer, chat state, and the client of the jChat relay",
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme": "./src/theme.ts",
+    "./jchat.css": "./src/jchat.css"
+  }
+}

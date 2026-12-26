@@ -11,7 +11,6 @@ import path from "node:path";
 
 import type { CronBridgePayload, CronBridgeResult } from "../hermesCronBridge.js";
 import type { KanbanBridgeCall, KanbanTaskSummary } from "../hermesKanbanBridge.js";
-import type { OwnerTextInput, OwnerTextResult } from "../ownerTextChannel.js";
 import type { OwnerOutboxInput, OwnerOutboxResult } from "../proactive/ownerOutbox.js";
 import type { ProactiveLastNudge } from "../proactive/types.js";
 import {
@@ -147,7 +146,6 @@ export type TeamServiceDeps = {
   publicBaseUrl: () => string | undefined;
   /** Name of the owner, name and avatar of the companion. */
   profile: () => Promise<TeamProfile>;
-  sendText: (input: OwnerTextInput) => Promise<OwnerTextResult>;
   cron: (payload: CronBridgePayload) => Promise<CronBridgeResult>;
   kanban: KanbanBridgeCall;
   /** Pinned model of the team stand-up. */
@@ -160,21 +158,18 @@ export type TeamServiceDeps = {
   ownerToday: () => string;
   /** Owner-local date, hour, and weekday (wake window of the early team stand-up). */
   ownerClock: () => OwnerClock;
-  /** Record a team text with a Ref line as the last nudge (nudge reply path). */
+  /** Record a team text that asks the owner something as the last nudge, so the hourly tick does not repeat it. */
   recordOwnerQuestion: (nudge: ProactiveLastNudge) => void;
-  /** The nudge reply path for an owner answer to a task (as an SMS reply with this text). */
+  /** Give an answer that the owner wrote in the Multiplayer app to the companion and the Kanban task. */
   resolveOwnerReply: (input: { taskId: string; board: string; body: string }) => Promise<{ ok: boolean; action: string; reason?: string }>;
   now: () => Date;
+  /** The owner outbox, which chooses the channel of a team message. */
+  enqueueOwnerMessage: (input: OwnerOutboxInput) => Promise<OwnerOutboxResult>;
   /**
-   * Switch JOSHU_OWNER_PROJECTS (change owner-projects). While it is on, team work is in the
-   * project of the team, the Kanban task of a team question or commitment is a task of the owner,
-   * and a team message goes through the owner outbox without a reference line. Default: off.
+   * Register the project of the team, with board team-<slug> as its project board (change
+   * owner-projects). The Kanban task of a team question or commitment is a task of the owner there.
    */
-  ownerProjects?: () => boolean;
-  /** The owner outbox (switch on). */
-  enqueueOwnerMessage?: (input: OwnerOutboxInput) => Promise<OwnerOutboxResult>;
-  /** Register the project of the team, with board team-<slug> as its project board (switch on). */
-  ensureTeamProject?: (slug: string) => Promise<void>;
+  ensureTeamProject: (slug: string) => Promise<void>;
 };
 
 /** Tenant and creator of a team task (change owner-projects, spec team-standup). */
@@ -183,10 +178,9 @@ export function teamTaskCreator(slug: string): string {
   return `team:${slug}`;
 }
 
-/** A message to the owner with its SMS and email text (`sms` is also the text for the owner outbox). */
-type OwnerMessage = { sms: string; emailSubject: string; emailBody: string; taskId?: string; title: string; outboxText?: string };
+type OwnerMessage = { text: string; taskId?: string; title: string };
 
-/** Remove the reference line of a waiting text made while the switch was off. */
+/** Remove the reference line of a waiting text that an older release made. */
 function withoutRefLine(text: string): string {
   return text.replace(/\n?[ \t]*Ref:[ \t]*pj\/\S+[ \t]*$/gm, "").trim();
 }
@@ -225,19 +219,14 @@ export function teamNotesTemplate(slug: string, companionName: string): string {
 }
 
 export class TeamService {
-  /** Team slugs whose project this process already registered (switch on). */
+  /** Team slugs whose project this process already registered. */
   private readonly teamProjects = new Set<string>();
 
   constructor(private readonly deps: TeamServiceDeps) {}
 
-  /** True while switch JOSHU_OWNER_PROJECTS is on. */
-  private ownerProjects(): boolean {
-    return this.deps.ownerProjects?.() === true;
-  }
-
-  /** Register the project of the team once per process (switch on). A failure is logged only. */
+  /** Register the project of the team once per process. A failure is logged only. */
   private async ensureTeamProject(slug: string): Promise<void> {
-    if (!this.ownerProjects() || !this.deps.ensureTeamProject || this.teamProjects.has(slug)) return;
+    if (this.teamProjects.has(slug)) return;
     try {
       await this.deps.ensureTeamProject(slug);
       this.teamProjects.add(slug);
@@ -246,20 +235,12 @@ export class TeamService {
     }
   }
 
-  /**
-   * Send one message to the owner. Switch off: the owner text channel (SMS, then email), as before.
-   * Switch on: the owner outbox, which chooses the channel (spec team-standup).
-   */
+  /** Send one message to the owner through the owner outbox, which chooses the channel (spec team-standup). */
   private async sendToOwner(slug: string, message: OwnerMessage): Promise<{ delivered: boolean; channel?: string; error?: string }> {
-    if (!this.ownerProjects()) {
-      const sent = await this.deps.sendText({ sms: message.sms, emailSubject: message.emailSubject, emailBody: message.emailBody });
-      return { delivered: sent.delivered, channel: sent.channel, error: sent.error };
-    }
-    if (!this.deps.enqueueOwnerMessage) return { delivered: false, error: "owner outbox not wired" };
     const out = await this.deps.enqueueOwnerMessage({
       kind: "team",
       title: message.title,
-      text: message.outboxText ?? withoutRefLine(message.sms),
+      text: message.text,
       ...(message.taskId ? { taskId: message.taskId } : {}),
       project: teamBoardSlug(slug),
       teamSlug: slug,
@@ -297,7 +278,7 @@ export class TeamService {
       ...(this.deps.filesRoot ? { default_workdir: this.deps.filesRoot } : {}),
     });
     if (!board.success) console.warn(`[teams] ensure_board ${teamBoardSlug(m.slug)} failed: ${board.error}`);
-    // Switch on: board team-<slug> is the project board of the project of the team.
+    // Board team-<slug> is the project board of the project of the team.
     await this.ensureTeamProject(m.slug);
     // The team MCP server of the team must be in the Hermes config before the first run.
     await this.deps.onTeamsChanged();
@@ -439,11 +420,8 @@ export class TeamService {
     // The member box waits 15 seconds for this answer; the owner text channel can take longer.
     const unknown = "If you do not know this person, tell me to remove them from the team.";
     void this.sendToOwner(out.body.slug, {
-      sms: text,
-      emailSubject: `Multiplayer: ${text}`,
-      emailBody: `${text}\n\n${unknown}`,
+      text: `${text} ${unknown}`,
       title: `Team ${out.body.slug}`,
-      outboxText: `${text} ${unknown}`,
     })
       .catch((error: Error) => ({ delivered: false, error: error.message }))
       .then((sent) => {
@@ -627,10 +605,10 @@ export class TeamService {
   }
 
   /**
-   * `team_tell_owner` (spec team-standup): a short text to the owner on the owner text
-   * channel, at most MAX_TELL_OWNER_PER_DAY for each team each owner-local day. With a
-   * Kanban task id of the team board, the text ends with the Ref line of the nudge and the
-   * owner reply goes to that Kanban task. Over the limit, a text with a Kanban task waits for
+   * `team_tell_owner` (spec team-standup): a short text to the owner through the owner outbox,
+   * at most MAX_TELL_OWNER_PER_DAY for each team each owner-local day. With a Kanban task id of
+   * the team board, the text is about that task: the owner answers in their own words on any
+   * channel, and the companion gives the answer to the task with task_answer. Over the limit, a text with a Kanban task waits for
    * the next workday (`queued`); a text without a Kanban task is rejected.
    */
   async tellOwner(
@@ -668,16 +646,11 @@ export class TeamService {
       if (!question.ok) return bad(502, question.error);
       taskId = question.taskId;
     }
-    // Switch on (change owner-projects): no reference line; the owner answers in their own words
-    // on any channel, and the companion gives the answer to the task with task_answer.
-    const ref = taskId && !this.ownerProjects() ? `\nRef: pj/${taskId}` : "";
-    const sms = `[Team ${m.slug}] ${text}${ref}`;
-    const emailSubject = `Multiplayer: team ${m.slug}`;
-    const emailBody = `${text}${ref ? `\n${ref.trim()}` : ""}\n\nReply to this message to answer.`;
+    const message = `[Team ${m.slug}] ${text}`;
     if (overLimit && taskId) {
       // Spec team-standup (change boss-mode-promise-fixes): the Kanban task waits in the Multiplayer
       // app; the text goes out on the next workday, inside the limit of that day.
-      const pending: PendingOwnerText = { taskId, sms, emailSubject, emailBody, title: text.slice(0, 120), queuedAt: this.deps.now().toISOString() };
+      const pending: PendingOwnerText = { taskId, sms: message, title: text.slice(0, 120), queuedAt: this.deps.now().toISOString() };
       await this.deps.memberships.transaction((state) => {
         const found = state.teams.find((t) => t.slug === m.slug);
         if (!found) return { result: undefined, changed: false };
@@ -686,7 +659,7 @@ export class TeamService {
       });
       return { status: 200, body: { ok: true, channel: "queued", sentToday, taskId, queued: true } };
     }
-    const sent = await this.sendToOwner(m.slug, { sms, emailSubject, emailBody, title: `Team ${m.slug}`, ...(taskId ? { taskId } : {}) });
+    const sent = await this.sendToOwner(m.slug, { text: message, title: `Team ${m.slug}`, ...(taskId ? { taskId } : {}) });
     if (!sent.delivered) return bad(502, `text not delivered: ${sent.error ?? "unknown error"}`);
     const flagged = str(input.suspiciousMessageId, 40);
     await this.deps.memberships.update(m.slug, {
@@ -701,7 +674,7 @@ export class TeamService {
         title: text.slice(0, 120),
         sentAt: this.deps.now().toISOString(),
         channel: sent.channel ?? "unknown",
-        body: sms,
+        body: message,
       });
     }
     return { status: 200, body: { ok: true, channel: sent.channel ?? "unknown", sentToday: sentToday + 1, ...(taskId ? { taskId } : {}) } };
@@ -718,13 +691,12 @@ export class TeamService {
       needsOwner: boolean;
       reason: string;
       origin?: string;
-      /** A team question or a commitment: a task of the owner in the project of the team (switch on). */
+      /** A team question or a commitment: a task of the owner in the project of the team. */
       ownerTask?: boolean;
     },
   ): Promise<{ ok: true; taskId: string } | { ok: false; error: string }> {
     const board = teamBoardSlug(m.slug);
-    const ownerTask = input.ownerTask === true && this.ownerProjects();
-    if (ownerTask) await this.ensureTeamProject(m.slug);
+    if (input.ownerTask) await this.ensureTeamProject(m.slug);
     const header = Object.entries(input.header)
       .filter(([, v]) => v)
       .map(([k, v]) => `${k}: ${v.replace(/\s+/g, " ")}`);
@@ -737,7 +709,7 @@ export class TeamService {
       assignee: process.env.JOSHU_HERMES_KANBAN_ASSIGNEE?.trim() || "default",
       skills: [TEAM_STANDUP_SKILL],
       ...(this.deps.filesRoot ? { workspace_kind: "dir", workspace_path: this.deps.filesRoot } : {}),
-      ...(ownerTask ? { tenant: OWNER_TASK_TENANT, created_by: teamTaskCreator(m.slug) } : {}),
+      ...(input.ownerTask ? { tenant: OWNER_TASK_TENANT, created_by: teamTaskCreator(m.slug) } : {}),
     });
     if (!created.success || !created.task_id) return { ok: false, error: created.error ?? "kanban create failed" };
     if (input.needsOwner) {
@@ -927,7 +899,7 @@ export class TeamService {
     return this.ownerWords(m.slug, task.taskId, text, "reply");
   }
 
-  /** Give the words of the owner to a waiting Kanban task of the team board (owner reply path of the nudge). */
+  /** Give the words that the owner wrote in the Multiplayer app to a waiting Kanban task of the team board. */
   private async ownerWords(slug: string, taskId: string, body: string, what: string): Promise<TeamResult<{ taskId: string; board: string }>> {
     const m = await this.membership(slug);
     if (!m) return bad(404, `unknown team ${slug}`);
@@ -1047,9 +1019,7 @@ export class TeamService {
       let delivered = false;
       if (waits) {
         const sent = await this.sendToOwner(m.slug, {
-          sms: next.sms,
-          emailSubject: next.emailSubject,
-          emailBody: next.emailBody,
+          text: withoutRefLine(next.sms),
           taskId: next.taskId,
           title: `Team ${m.slug}`,
         });

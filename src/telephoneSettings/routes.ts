@@ -1,5 +1,5 @@
 import type { Request, Response, Router } from "express";
-import { isDirectLocalhostRequest, verifyArozosDesktopSession } from "../httpLocalhost.js";
+import { isDirectLocalhostRequest, verifyArozosDesktopSession, verifySignedInDesktopOwner } from "../httpLocalhost.js";
 import { directChannelSetUp } from "../ownerTasks/channelSetup.js";
 import { DIRECT_CHANNELS, type DirectChannel } from "../ownerTasks/types.js";
 import { ownerEmailAvailable, validateOwnerChannelChoice, validateOwnerChannelOrder } from "../ownerTextChannel.js";
@@ -52,6 +52,19 @@ function validatePin(raw: string): string {
 async function requireDesktopSession(req: Request, res: Response): Promise<boolean> {
   if (await verifyArozosDesktopSession(req)) return true;
   res.status(401).json({ error: "desktop_session_required" });
+  return false;
+}
+
+/**
+ * A change, and the route that returns the passphrase, need the signed-in owner, also on localhost:
+ * a shell command of the companion is a localhost request, and these settings decide who may talk
+ * to the companion by phone (change telephone-settings-owner-only). JOSHU_OFFICE_TRUST_LOCALHOST=1
+ * turns this check off for a local start with no ArozOS, as in the Safety settings routes.
+ */
+async function requireSignedInOwner(req: Request, res: Response): Promise<boolean> {
+  if (!(await requireDesktopSession(req, res))) return false;
+  if (process.env.JOSHU_OFFICE_TRUST_LOCALHOST === "1" || (await verifySignedInDesktopOwner(req))) return true;
+  res.status(403).json({ error: "owner_session_required" });
   return false;
 }
 
@@ -148,7 +161,7 @@ export function registerTelephoneRoutes(
 
   /** Button Show of the Telephone app. POST, so that no prefetch or cache keeps the passphrase. */
   router.post("/api/telephone/passphrase", async (req: Request, res: Response) => {
-    if (!(await requireDesktopSession(req, res))) return;
+    if (!(await requireSignedInOwner(req, res))) return;
     try {
       res.setHeader("Cache-Control", "no-store");
       res.json({ ok: true, thinkPassword: resolveThinkPassword(projectRoot) });
@@ -158,7 +171,7 @@ export function registerTelephoneRoutes(
   });
 
   router.put("/api/telephone", async (req: Request, res: Response) => {
-    if (!(await requireDesktopSession(req, res))) return;
+    if (!(await requireSignedInOwner(req, res))) return;
     const body = (req.body ?? {}) as {
       thinkPassword?: string;
       phoneNumber?: string;

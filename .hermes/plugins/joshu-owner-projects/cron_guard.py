@@ -1,8 +1,6 @@
 """Block Hermes `cronjob_manage` calls whose delivery target cannot reach anyone.
 
-The same guard as `cron_guard.py` of plugin joshu-realtime-goals, which leaves the box while switch
-JOSHU_OWNER_PROJECTS is on. With the switch on, the gateway also pushes to the platforms of this
-plugin, `joshu_sms` and `joshu_inbox`, whose `send` hands the message to the owner outbox.
+The gateway pushes to Telegram, Slack, and the platforms of this plugin, `joshu_sms` and `joshu_inbox`, whose `send` hands the message to the owner outbox.
 An api_server session (jChat, voice, a proactive reply) still cannot receive cron output.
 Spec: change owner-reminder-delivery, requirement "Hermes cronjob calls with an undeliverable target
 are blocked".

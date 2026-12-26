@@ -1,4 +1,5 @@
 import { projectsStatePath } from "../ownerTasks/paths.js";
+import { OWNER_TASK_TENANT } from "../ownerTasks/types.js";
 import { resolveMergedProjectSlugSync } from "../ownerTasks/projectsStore.js";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -30,16 +31,14 @@ import {
 } from "./mailDedup.js";
 import type { MailAgentAuthorization } from "./agentAuthorization.js";
 import { OUTSIDER_NEEDS_OWNER_OK, readMailMirrorFrontmatter, resolveOwnerEmails } from "./agentAuthorization.js";
-import { ownerOkQuestionSent, ownerTaskForThread, readOutsiderSendRecord } from "./outsiderSendRecord.js";
+import { appendTaskThread, ownerOkQuestionSent, readOutsiderSendRecord, threadHolder } from "./outsiderSendRecord.js";
 import { readLatestMessageBody } from "../connectors/mirrorBodyPreview.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
-import { resolveJoshuAgentEmails } from "./ingestFilters.js";
 import { mailIngressOpenGoalLines } from "../realtimeGoals/doneElsewhere.js";
 import { RealtimeGoalStore } from "../realtimeGoals/store.js";
-import { isOwnerReplyEligible, isOwnerDirectAgentAsk, ownerReplyIngressPlaybookLines } from "./ownerReplyEligibility.js";
 import {
   listActiveCoordinationForScope,
   resolveMailCoordinationScope,
+  type CoordinationScope,
 } from "./conversationScope.js";
 import {
   listSchedulingMeetingTasks,
@@ -99,33 +98,28 @@ export async function buildMailIngressTaskBody(
   },
   profile: ReturnType<typeof readAgentProfile>,
   assistantEmail?: string,
+  held: {
+    /** The coordination scope of the email, when the caller already resolved it. */
+    scope?: CoordinationScope | null;
+    /** Kanban task id of the thread holder that got this email (openspec/glossary.md). */
+    threadHolderTaskId?: string | null;
+  } = {},
 ): Promise<string> {
   const fromEmail = parseEmailAddress(input.from);
   const slug = normalizeProjectSlug(input.classification.project_slug);
   const auth = input.classification.authorization;
   const projectRoot = input.projectRoot ?? process.cwd();
-  const schedulingHint = auth.scheduling_eligible && input.classification.scheduling_hint === true;
-  const gateAgentEmails = resolveJoshuAgentEmails(projectRoot);
-  if (assistantEmail?.trim()) {
-    gateAgentEmails.add(assistantEmail.trim().toLowerCase());
-  }
-  const directAgentAsk = isOwnerDirectAgentAsk({
-    from: input.from,
-    to: input.to,
-    cc: input.cc,
-    bcc: input.bcc,
-    projectRoot,
-    agentEmails: gateAgentEmails,
-    ownerEmails: resolveOwnerEmails(projectRoot, input.accountEmail),
-    provider: input.provider,
-  });
+  // The thread holder has this email and judges it. The ingress worker files the email only
+  // (change meeting-one-worker-all-guests, design decision 4).
+  const heldBy = held.threadHolderTaskId?.trim() || "";
+  const schedulingHint = !heldBy && auth.scheduling_eligible && input.classification.scheduling_hint === true;
   // The owner answering an owner-OK question mails the companion directly, but it is a
   // scheduling decision for the outsider's thread, not an owner-reply ask.
   const outsiderSends = readOutsiderSendRecord(input.filesRoot);
   const ownerOkAnswer =
+    !held.threadHolderTaskId?.trim() &&
     Boolean(fromEmail && resolveOwnerEmails(projectRoot, input.accountEmail).has(fromEmail.toLowerCase())) &&
     ownerOkQuestionSent(outsiderSends, input.threadId?.trim());
-  const schedulingPathA = schedulingHint && (!directAgentAsk || ownerOkAnswer);
 
   let hasMeetingNegotiation = false;
   let hasOwnerDeliverable = false;
@@ -133,23 +127,13 @@ export async function buildMailIngressTaskBody(
   const threadId = input.threadId?.trim();
   if (threadId && input.filesRoot) {
     try {
-      const scope = await resolveMailCoordinationScope({
-        channel: "mail",
-        filesRoot: input.filesRoot,
-        threadId,
-        provider: input.provider,
-        sourcePath: input.sourcePath,
-        subject: input.subject,
-        from: input.from,
-        to: input.to,
-        cc: input.cc,
-        projectSlug: slug,
-        projectRoot,
-      });
+      const scope = held.scope ?? (await resolveIngressCoordinationScope(input));
+      if (!scope) throw new Error("no coordination scope");
       coordinationScopeId = scope.scopeId;
+      // A failed read of a board leaves the registry of coordination scopes to answer.
       const [schedulingTasks, ownerReplyTasks] = await Promise.all([
-        listSchedulingMeetingTasks({ filesRoot: input.filesRoot }),
-        listOwnerReplyTasks({ filesRoot: input.filesRoot }),
+        listSchedulingMeetingTasks({ filesRoot: input.filesRoot }).catch(() => []),
+        listOwnerReplyTasks({ filesRoot: input.filesRoot }).catch(() => []),
       ]);
       const active = await listActiveCoordinationForScope({
         filesRoot: input.filesRoot,
@@ -177,29 +161,13 @@ export async function buildMailIngressTaskBody(
     }
   }
 
-  const ownerReplyGate = isOwnerReplyEligible({
-    provider: input.provider,
-    agentInbox: input.provider === "nylas",
-    from: input.from,
-    to: input.to,
-    cc: input.cc,
-    bcc: input.bcc,
-    ownerEmails: resolveOwnerEmails(projectRoot, input.accountEmail),
-    disposition: "track",
-    category: input.classification.category,
-    schedulingPathA,
-    projectRoot,
-    agentEmails: gateAgentEmails,
-  });
-  // With switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new owner-reply task (change
-  // owner-email-companion-turn): an email of the owner to the companion alone is a companion turn.
-  const ownerReplyEligible =
-    !isOwnerProjectsEnabled() && ownerReplyGate.eligible && !hasMeetingNegotiation && !hasOwnerDeliverable;
-  const schedulingEligible =
-    schedulingHint && !ownerReplyEligible && !hasOwnerDeliverable;
-  const schedulingHandoffOnly = hasMeetingNegotiation && schedulingHint;
+  const schedulingEligible = schedulingHint && !hasOwnerDeliverable;
+  // An open meeting task of the thread still gets the email, also when a task holds the thread.
+  const schedulingHandoffOnly =
+    hasMeetingNegotiation && auth.scheduling_eligible && input.classification.scheduling_hint === true;
   // An outsider asks for a meeting on a thread that is not authorized: ask the owner once.
   const ownerOkNeeded =
+    !heldBy &&
     auth.reason === OUTSIDER_NEEDS_OWNER_OK &&
     input.classification.category === "scheduling" &&
     !ownerOkQuestionSent(outsiderSends, threadId);
@@ -208,13 +176,11 @@ export async function buildMailIngressTaskBody(
   const ownerAuthored = Boolean(fromEmail && ownerEmails.has(fromEmail.toLowerCase()));
   const allowedActions = schedulingEligible
     ? "file,schedule"
-    : ownerReplyEligible
-      ? "file,reply"
-      : ownerOkNeeded
-        ? "file,ask_owner"
-        : ownerAuthored && auth.agent_authorized
-          ? "file,tell_owner"
-          : "file";
+    : ownerOkNeeded
+      ? "file,ask_owner"
+      : !heldBy && ownerAuthored && auth.agent_authorized
+        ? "file,tell_owner"
+        : "file";
   const fileOnlyNotice = allowedActions === "file,tell_owner";
   const lines = [
     "kind: mail_ingress",
@@ -232,10 +198,15 @@ export async function buildMailIngressTaskBody(
     `agent_authorized: ${auth.agent_authorized}`,
     ...(auth.owner_on_thread !== undefined ? [`owner_on_thread: ${auth.owner_on_thread}`] : []),
     `scheduling_eligible: ${schedulingEligible}`,
-    `owner_reply_eligible: ${ownerReplyEligible}`,
     `allowed_actions: ${allowedActions}`,
     ...(ownerOkNeeded ? ["owner_ok_needed: true"] : []),
     `authorization_reason: ${JSON.stringify(auth.reason)}`,
+    ...(heldBy
+      ? [
+          `handed_to_task: ${heldBy}`,
+          `Note: handed to task ${heldBy}. That task holds this thread and continues with this email. File the email only: do not answer the sender, do not tell the owner about it, send no email, and make no meeting task.`,
+        ]
+      : []),
     ...(coordinationScopeId ? [`coordination_scope_id: ${coordinationScopeId}`] : []),
     ...(hasMeetingNegotiation
       ? ["coordination_note: open meeting_negotiation on scope — handoff only, do not create duplicate child."]
@@ -243,7 +214,7 @@ export async function buildMailIngressTaskBody(
     ...(hasOwnerDeliverable
       ? ["coordination_note: open owner_deliverable on scope — handoff only."]
       : []),
-    `Order: (1) skills are preloaded, no skill_view (2) read_file source_path (3) file Projects/<slug>/ (4) mail_list_track_tasks(projectSlug=…, threadId=${input.threadId}) — one track returned → handoff to it; none but done_match → handoff to done_match if this email continues that matter (Joshu reopens it); else mail_list_track_tasks(projectSlug=…) (compact track list) and match by judgment, else create (4b) Project reconcile only if no handoff returned evaluation_queued: true (5) schedule only if allowed_actions includes schedule (5b) owner_reply spawn if owner_reply_eligible (6) Triage stub state:done → _done/ (7) kanban_complete.`,
+    `Order: (1) skills are preloaded, no skill_view (2) read_file source_path (3) file Projects/<slug>/ (4) mail_list_track_tasks(projectSlug=…, threadId=${input.threadId}) — one track returned → handoff to it; none but done_match → handoff to done_match if this email continues that matter (Joshu reopens it); else mail_list_track_tasks(projectSlug=…) (compact track list) and match by judgment, else create (4b) Project reconcile only if no handoff returned evaluation_queued: true (5) schedule only if allowed_actions includes schedule (6) Triage stub state:done → _done/ (7) kanban_complete.`,
     "MCP args: projectSlug = folder slug (not board id, not nested tool_call). Stub = Triage/gmail-<account_key>-<thread_id>.stub.md (or <provider>-<thread_id>.stub.md).",
     "Job: FILE this email — match or create Projects/<slug>/ and project track.",
     "Standalone scheduling with no project → Projects/other/.",
@@ -284,13 +255,33 @@ export async function buildMailIngressTaskBody(
           "After filing: scheduling_list_meeting_tasks by thread_id; scheduling_handoff_meeting_task only — coordination scope already has open meeting_negotiation (do not scheduling_create_meeting_task).",
         ]
       : []),
-    ...ownerReplyIngressPlaybookLines(ownerReplyEligible),
     ...openGoalLines,
     "Route: match open track on project board or create blocked track via mail_* MCP.",
     "Use mail_* MCP — not Hermes kanban_create cross-board. Do not load ea-project-kanban.",
     ...formatKanbanProfileBlock(profile, assistantEmail),
   ];
   return lines.join("\n");
+}
+
+/** The coordination scope of an email at mail ingress: the thread ids of all copies of the thread. */
+async function resolveIngressCoordinationScope(
+  input: AfterMirrorThreadInput & { classification: { project_slug: string | null } },
+): Promise<CoordinationScope | null> {
+  const threadId = input.threadId?.trim();
+  if (!threadId || !input.filesRoot) return null;
+  return resolveMailCoordinationScope({
+    channel: "mail",
+    filesRoot: input.filesRoot,
+    threadId,
+    provider: input.provider,
+    sourcePath: input.sourcePath,
+    subject: input.subject,
+    from: input.from,
+    to: input.to,
+    cc: input.cc,
+    projectSlug: normalizeProjectSlug(input.classification.project_slug),
+    projectRoot: input.projectRoot ?? process.cwd(),
+  });
 }
 
 function mailIngressTaskTitle(subject?: string, from?: string): string {
@@ -331,34 +322,56 @@ export function buildMailTrackTaskBody(opts: {
 }
 
 /**
- * The reply of an outsider to an email of an owner task goes to that task (change
- * owner-email-companion-turn, design decision 5). Returns the id of the task, or null when no open
- * task of the owner wrote on this thread.
+ * An email on a thread that a task of the owner holds goes to that task (change
+ * owner-email-companion-turn, design decision 5, and change meeting-one-worker-all-guests). Returns
+ * the id of the task, or null when the thread has no thread holder. `threadIds` has the thread id of
+ * each copy of the thread; without it only the copy of `input` counts.
  */
 export async function handOutsiderReplyToOwnerTask(
   input: AfterMirrorThreadInput,
   projectRoot: string,
   service?: Pick<import("../ownerTasks/service.js").OwnerTasksService, "outsiderReply">,
+  threadIds?: string[],
 ): Promise<string | null> {
-  if (!isOwnerProjectsEnabled()) return null;
   try {
     const fm = await readMailMirrorFrontmatter(input.filesRoot, input.sourcePath);
     const messageIds = (fm?.thread_messages ?? []).map((m) => m.id).filter(Boolean) as string[];
-    const taskId = ownerTaskForThread(readOutsiderSendRecord(input.filesRoot), { threadId: input.threadId, messageIds });
+    const taskId = threadHolder(readOutsiderSendRecord(input.filesRoot), {
+      threadIds: [input.threadId, ...(threadIds ?? [])],
+      messageIds,
+    });
     if (!taskId) return null;
     const text = await readLatestMessageBody(input.filesRoot, input.sourcePath, { maxChars: 8000 });
     const tasks = service ?? (await import("../ownerTasks/index.js")).ownerTasksService(projectRoot);
     const out = await tasks.outsiderReply(taskId, input.from ?? "", text);
     if (!out.ok) {
-      console.info(`[ea-mail] outsider reply thread=${input.threadId} not handed to task ${taskId}: ${out.error}`);
+      console.info(`[ea-mail] email thread=${input.threadId} not handed to task ${taskId}: ${out.error}`);
       return null;
     }
-    console.info(`[ea-mail] outsider reply thread=${input.threadId} handed to task ${taskId}${out.value.unblocked ? " (unblocked)" : ""}`);
+    console.info(`[ea-mail] email thread=${input.threadId} handed to task ${taskId}${out.value.unblocked ? " (unblocked)" : ""}`);
     return taskId;
   } catch (error) {
-    console.warn(`[ea-mail] outsider reply handoff thread=${input.threadId}: ${(error as Error).message}`);
+    console.warn(`[ea-mail] handoff to task thread=${input.threadId}: ${(error as Error).message}`);
     return null;
   }
+}
+
+/**
+ * The open task of the owner that holds a mail thread (thread holder, openspec/glossary.md), or
+ * null. `threadIds` has the thread id of each copy of the thread. A closed task holds nothing.
+ */
+export async function openThreadHolder(opts: {
+  filesRoot: string;
+  projectRoot: string;
+  threadIds: Array<string | undefined>;
+  service?: Pick<import("../ownerTasks/service.js").OwnerTasksService, "getTask">;
+}): Promise<{ taskId: string; board: string } | null> {
+  const taskId = threadHolder(readOutsiderSendRecord(opts.filesRoot), { threadIds: opts.threadIds });
+  if (!taskId) return null;
+  const tasks = opts.service ?? (await import("../ownerTasks/index.js")).ownerTasksService(opts.projectRoot);
+  const found = await tasks.getTask(taskId);
+  if (!found.ok || found.value.nextStep === "closed") return null;
+  return { taskId: found.value.taskId, board: found.value.board };
 }
 
 /** Create one Kanban ingress task per trackable email on ea-mail-ingress. */
@@ -374,7 +387,13 @@ export async function queueMailIngressTask(
       authorization: MailAgentAuthorization;
     };
   },
+  /** Test seams: a fake Kanban bridge and a fake owner-tasks service. */
+  deps: {
+    bridge?: KanbanBridgeCall;
+    ownerTasks?: Pick<import("../ownerTasks/service.js").OwnerTasksService, "outsiderReply">;
+  } = {},
 ): Promise<QueueMailIngressTaskResult> {
+  const bridge = deps.bridge ?? callKanbanBridge;
   const messageId = input.messageId.trim();
   if (!messageId) {
     return { queued: false, reason: "missing_message_id" };
@@ -388,31 +407,29 @@ export async function queueMailIngressTask(
   }
   const profile = readAgentProfile(projectRoot);
   const assistantEmail = readAgentGrant(projectRoot)?.email;
-  const handedTo = await handOutsiderReplyToOwnerTask(input, projectRoot);
-  const body = [
-    await buildMailIngressTaskBody(input, profile, assistantEmail),
-    ...(handedTo
-      ? [
-          "",
-          `handed_to_task: ${handedTo}`,
-          `Note: handed to task ${handedTo}. The work on that task wrote to the sender and continues with this reply. File the email; do not answer the sender and do not tell the owner about it.`,
-        ]
-      : []),
-  ].join("\n");
+  // One scan for the copies of the thread, for the thread holder and for the body.
+  const scope = await resolveIngressCoordinationScope(input).catch(() => null);
+  const handedTo = await handOutsiderReplyToOwnerTask(input, projectRoot, deps.ownerTasks, scope?.threadIds);
+  const body = await buildMailIngressTaskBody(input, profile, assistantEmail, {
+    scope,
+    threadHolderTaskId: handedTo,
+  });
   const canonicalId = mailIngressCanonicalId({
     rfcMessageId: input.rfcMessageId,
     messageId,
   });
   const idempotencyKey = mailIngressTaskIdempotencyKey(canonicalId);
 
-  await ensureEaMailIngressBoard(filesRoot).catch((err) => {
-    console.warn(`[ea-mail] ingress board ensure: ${(err as Error).message}`);
-  });
+  if (!deps.bridge) {
+    await ensureEaMailIngressBoard(filesRoot).catch((err) => {
+      console.warn(`[ea-mail] ingress board ensure: ${(err as Error).message}`);
+    });
+  }
 
   const slug = normalizeProjectSlug(input.classification.project_slug);
-  await ensureProjectBoard(filesRoot, slug).catch(() => {});
+  await ensureProjectBoard(filesRoot, slug, undefined, bridge).catch(() => {});
 
-  const result = await callKanbanBridge({
+  const result = await bridge({
     action: "create",
     board: EA_MAIL_INGRESS_BOARD,
     ...eaKanbanCreateDefaults(EA_MAIL_INGRESS_BOARD),
@@ -475,6 +492,9 @@ export async function findOpenMailTracksByThreadOnBoards(
     text: normalized,
     statuses: [...OPEN_TRACK_STATUSES],
   });
+  if (!result.success) {
+    console.warn(`[ea-mail] track search failed thread=${normalized}: ${result.error ?? "unknown"}`);
+  }
   if (!result.success || !result.tasks) return [];
   const out: MailTrackTaskSummary[] = [];
   for (const t of result.tasks) {
@@ -748,7 +768,60 @@ export type HandoffMailTrackResult = {
   error?: string;
   /** True when the handoff unblocked a blocked track so that its worker reads the email. */
   evaluation_queued?: boolean;
+  /**
+   * True when the Kanban task is a task of the owner. The task is then the thread holder of the
+   * thread of the email (openspec/glossary.md), and the mail worker files the email only.
+   */
+  thread_holder?: boolean;
 };
+
+/** What the mail worker reads in the answer of a handoff to a task of the owner. */
+export const THREAD_HOLDER_HANDOFF_NOTE =
+  "This Kanban task is a task of the owner, and it now holds this thread. Its work continues with the email. File the email only: make no meeting task, send no email, and do not tell the owner about it.";
+
+/**
+ * After a handoff to a task of the owner: record the task as the thread holder of each copy of the
+ * thread of the email (change meeting-one-worker-all-guests, design decisions 1 and 2).
+ */
+async function recordThreadHolderOfHandoff(opts: {
+  filesRoot: string;
+  projectSlug: string;
+  projectRoot?: string;
+  taskId: string;
+  sourcePath: string;
+  from?: string;
+}): Promise<void> {
+  try {
+    const threadId = await threadIdOfMailMirror(opts.filesRoot, opts.sourcePath);
+    if (!threadId) {
+      console.warn(`[ea-mail] thread holder not recorded task=${opts.taskId}: no thread id in ${opts.sourcePath}`);
+      return;
+    }
+    const scope = await resolveMailCoordinationScope({
+      channel: "mail",
+      filesRoot: opts.filesRoot,
+      threadId,
+      sourcePath: opts.sourcePath,
+      from: opts.from,
+      projectSlug: opts.projectSlug,
+      projectRoot: opts.projectRoot,
+    }).catch(() => null);
+    const written = appendTaskThread(opts.filesRoot, {
+      ownerTaskId: opts.taskId,
+      threadIds: scope?.threadIds ?? [threadId],
+    });
+    if (written) console.info(`[ea-mail] thread holder task=${opts.taskId} thread=${threadId}`);
+  } catch (error) {
+    console.warn(`[ea-mail] thread holder not recorded task=${opts.taskId}: ${(error as Error).message}`);
+  }
+}
+
+/** The thread id of a mail mirror: from its front matter, or from the name of the file. */
+export async function threadIdOfMailMirror(filesRoot: string, sourcePath: string): Promise<string> {
+  const fm = await readMailMirrorFrontmatter(filesRoot, sourcePath);
+  const fromFm = typeof fm?.thread_id === "string" ? fm.thread_id.trim() : "";
+  return fromFm || (/\/threads\/([^/\s]+?)\.md$/.exec(sourcePath.trim())?.[1] ?? "");
+}
 
 function buildMailHandoffAppend(opts: {
   existingBody: string;
@@ -793,6 +866,8 @@ export async function handoffMailToTrackTask(
     messageId: string;
     from?: string;
     summary: string;
+    /** Joshu app root, to find the copies of the thread in each Gmail account. */
+    projectRoot?: string;
   },
   bridge: KanbanBridgeCall = callKanbanBridge,
 ): Promise<HandoffMailTrackResult> {
@@ -839,6 +914,13 @@ export async function handoffMailToTrackTask(
     author: "mail-ingress",
   });
 
+  // A task of the owner now holds the thread. A track holds nothing (spec owner-tasks).
+  const holder = (before.task.tenant ?? "") === OWNER_TASK_TENANT;
+  if (holder) {
+    await recordThreadHolderOfHandoff({ ...opts, projectSlug: folderSlug, taskId, sourcePath });
+  }
+  const held = holder ? { thread_holder: true } : {};
+
   if (wasDone) {
     // A done track reopens, so that the worker of the track reads the email (spec mail-tracks).
     const reopened = await bridge({ action: "reopen", board, task_id: taskId });
@@ -846,16 +928,17 @@ export async function handoffMailToTrackTask(
       `[ea-mail] handoff reopened done track task=${taskId} message=${messageId} ok=${reopened.success === true}`,
     );
     return reopened.success
-      ? { ok: true, evaluation_queued: true }
+      ? { ok: true, evaluation_queued: true, ...held }
       : {
           ok: true,
           evaluation_queued: false,
+          ...held,
           error: `handoff_ok_reopen_failed:${reopened.error ?? "unknown"}`,
         };
   }
 
   if (!wasBlocked) {
-    return { ok: true, evaluation_queued: false };
+    return { ok: true, evaluation_queued: false, ...held };
   }
 
   // Wake the worker also when the companion is not agent authorized for the email.
@@ -870,6 +953,7 @@ export async function handoffMailToTrackTask(
   return {
     ok: true,
     evaluation_queued: wake.queued,
+    ...held,
     ...(wake.queued ? {} : { error: `handoff_ok_evaluation_failed:${wake.reason}` }),
   };
 }

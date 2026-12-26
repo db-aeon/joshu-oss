@@ -164,6 +164,7 @@ Details: [app-sdk.md — Voice tool resolution](app-sdk.md#voice-tool-resolution
 
 - Embedded chat injects: `Load skill_view('my-app-gui') for GUI-first rules` (see `src/agUiAppContext.ts`).
 - Install copies `arozos/subservice/my-app/skills/` → `$HERMES_HOME/skills/apps/my-app/` and registers the name in `.joshu/app-skills.json`.
+- At each start, the Joshu API does the same for every installed app ([`src/appSkillsSync.ts`](../src/appSkillsSync.ts)). On a box, the apps are in `AROZ_TEMPLATE` and `AROZ_DATA`, not in the project folder. When no app has a skill, the log has the warning `no app skills found`.
 
 **When platform skills matter:**
 

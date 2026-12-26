@@ -19,7 +19,7 @@ import { limiter, withDeadline } from "../pipeline/llm.js";
 import { EXCLUDED_DOMAINS, TERM_RESULTS } from "../pipeline/search.js";
 import { preferredCounter } from "../engagement.js";
 import { customGoalId } from "../../contentRouter/goals.js";
-import { goalsOfSources, searchSocial, type GoalRequest, type SocialDeps } from "../social/sources.js";
+import { goalsOfSources, searchSocial, shortSocialQuery, type GoalRequest, type SocialDeps } from "../social/sources.js";
 import type { SourceState } from "../types.js";
 import type { Lane, LanePlan, ResearchSourceId } from "./types.js";
 
@@ -325,7 +325,7 @@ export async function collectLane(
   if (goals.length) {
     track(goals.map((g) => ({ name: g.id, label: g.label })), 
       (async () => {
-        const found = await searchSocial(goals, { query: plan?.socialQuery || lane.topic, sinceDay: period.fromDay, days: period.days, deadline }, deps.social);
+        const found = await searchSocial(goals, { query: shortSocialQuery(plan?.socialQuery || lane.topic, plan?.namedTerms), sinceDay: period.fromDay, days: period.days, deadline }, deps.social);
         for (const source of goals.map((g) => g.id)) {
           const posts = found.posts
             .filter((p) => p.source === source)

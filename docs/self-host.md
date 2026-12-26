@@ -39,7 +39,7 @@ The box keeps all owner data, the instance config, and the service logs in one f
 
 ```bash
 sudo mkdir -p /srv/joshu/secrets
-sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.76 \
   /opt/joshu/.image/host/deploy/.env.vps.example | sudo tee /srv/joshu/secrets/instance.env >/dev/null
 sudo chmod 600 /srv/joshu/secrets/instance.env
 ```
@@ -52,7 +52,7 @@ Then fill in the internal secrets with the script of the image:
 
 ```bash
 sudo docker run --rm -v /srv/joshu/secrets:/etc/joshu --entrypoint bash \
-  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  ghcr.io/db-aeon/joshu-oss:0.1.76 \
   /opt/joshu/.image/host/deploy/scripts/ensure-instance-env-secrets.sh /etc/joshu/instance.env
 ```
 
@@ -69,7 +69,7 @@ docker run -d --name joshu --restart unless-stopped \
   -v /srv/joshu:/data \
   -e JOSHU_DATA_ROOT=/data \
   -p 127.0.0.1:8080:8080 \
-  ghcr.io/db-aeon/joshu-oss:0.1.68 \
+  ghcr.io/db-aeon/joshu-oss:0.1.76 \
   bash /opt/joshu/.image/scripts/vps-start.sh
 ```
 
@@ -98,6 +98,40 @@ Set `JOSHU_RELEASE_VERSION` and `JOSHU_IMAGE_REF` in the instance config to the 
 
 A self-hosted box has no control plane. The instance agent runs only when the instance config sets `CONTROL_PLANE_URL` and `JOSHU_INSTANCE_ID`, so a self-hosted box runs no instance agent, and it needs no `JOSHU_STANDALONE` setting.
 
+### Public apps
+
+Your companion can build an app and put it online for other people, each at its own public app address (see [Public apps](user-manual/12-public-apps.md) in the manual, and [the technical reference](technical-reference/public-apps.md)). A self-hosted box needs two things for public apps: an apps domain, and a container that may build an app sandbox. Without them the box works as before, and the companion tells you that public apps are not available.
+
+**The apps domain.** Each public app gets the address `https://<app name>.<apps domain>`.
+
+1. Choose the apps domain, for example `apps.example.com`, and set `JOSHU_PUBLIC_APPS_DOMAIN=apps.example.com` in the instance config.
+2. Point the wildcard name `*.apps.example.com` at the box, the same way as the hostname of the box. With a Cloudflare Tunnel, add a public hostname rule for `*.apps.example.com` to `http://127.0.0.1:8080`, and a proxied CNAME record for the wildcard name to the tunnel. With a reverse proxy of your own, add a DNS record for the wildcard name, and send each path of each such hostname to `http://127.0.0.1:8080`.
+3. Give the wildcard name a certificate. The free certificate of a Cloudflare zone covers only one level below the zone, so with Cloudflare the simple choice is the zone itself as the apps domain (`JOSHU_PUBLIC_APPS_DOMAIN=example.com`, wildcard name `*.example.com`). A reverse proxy of your own needs a wildcard certificate, which Let's Encrypt gives only with a DNS challenge.
+
+The reverse proxy must pass the `Host` header as the visitor sent it, because the box finds the public app by its hostname. Caddy does so with no extra setting, and nginx needs `proxy_set_header Host $host`. The box refuses an app name whose address would be the hostname of the box itself.
+
+**The app sandbox.** The box runs each public app in an app sandbox: its own Linux user and its own user, network, mount, and process namespaces, so the public app cannot reach your files, your mail, or the services of the box. The default options of Docker block the system calls that build an app sandbox. Add two options to the `docker run` command of step 3:
+
+```bash
+  --security-opt seccomp=unconfined \
+  --security-opt systempaths=unconfined \
+```
+
+`seccomp=unconfined` turns off the system call filter of Docker for the container, and `systempaths=unconfined` lets the box mount a `proc` file system of its own in an app sandbox. Both make the wall between the container and your server weaker: a program that breaks out of the box has more ways to reach the server. If you do not want public apps, leave the two options out. On a server where AppArmor limits user namespaces, for example Ubuntu 24.04, the app sandbox is not yet checked.
+
+At its start, the box builds one whole app sandbox as a test. The result is the entry `public_apps` of component `capabilities` in the health report:
+
+```bash
+curl -fsS http://127.0.0.1:8080/joshu/api/instance/health
+```
+
+When the test fails, the box makes no public app. It does not fall back to a public app without an app sandbox.
+
+Limits on a self-hosted box:
+
+- Behind a reverse proxy of your own, the box sees the address of the proxy for each visitor. So the request limit (120 requests each minute) and the wait after 10 wrong passcodes count for all visitors of one public app together. Behind a Cloudflare Tunnel, the box sees the address of each visitor.
+- A public app reaches other services over HTTP and HTTPS only, through the outbound proxy of the box. It cannot reach an address of your private network.
+
 ### Owner approvals
 
 On a self-hosted box, the action guard is on by default: before the companion sends email to an outsider, sends a calendar invite, or posts in Slack, the box texts the owner a Yes or No question. A box counts as self-hosted when `JOSHU_STANDALONE` is `1` or `true`, or when the box has no `INSTANCE_AGENT_TOKEN`.
@@ -105,6 +139,16 @@ On a self-hosted box, the action guard is on by default: before the companion se
 Approvals go only by SMS, so they need Twilio texting and the owner mobile in the Telephone app (see [the Twilio guide](vps-sandbox/twilio-self-host.md)). Until the box has both, the companion's writes that need approval do not run. The companion gets the reason and tells the owner, and the status bar of the Safety app shows "On, but no way to ask you". Mail only to the owner's work email still goes out.
 
 A box that Joshu runs follows the same rule when its action guard is on. To turn approvals off, switch them off in the Safety app, or set `JOSHU_ACTION_GUARD_ENABLED=false` in the instance config. A value in the instance config wins over the Safety app. [`agent-safety.md`](agent-safety.md) has the details.
+
+### Text of the hosted service
+
+A self-hosted box doesn't name the hosted service in these three places:
+
+- The answer to a HELP or INFO text has no support address. The rest of the answer stays the same.
+- The signature of each email from your companion has no "Get your Joshu" link. The picture, the name, and the role line stay.
+- The public Chat with files page has no footer.
+
+There is nothing to set. The box uses the same rule as for owner approvals above to tell that it is self-hosted.
 
 ### Move a box from Docker Compose
 

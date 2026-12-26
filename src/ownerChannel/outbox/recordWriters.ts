@@ -1,23 +1,20 @@
 /**
  * Writers of the owner message record for the chat surfaces that Joshu serves itself (change
  * owner-projects, task 5.3): an owner text by SMS, and owner messages and replies in jChat and the
- * AG-UI chat of jChat. They write only while switch JOSHU_OWNER_PROJECTS is on, and never throw.
+ * AG-UI chat of jChat. They never throw.
  */
 import { OwnerMessageRecord, type OwnerMessageInput } from "../messageRecord.js";
-import { isOwnerProjectsEnabled } from "../../ownerTasks/switch.js";
 
 export type RecordWriterDeps = {
   record?: Pick<OwnerMessageRecord, "append">;
-  enabled?: () => boolean;
 };
 
-/** Append one message to the owner message record while the switch is on. */
+/** Append one message to the owner message record. */
 export async function recordOwnerMessage(
   projectRoot: string,
   input: OwnerMessageInput,
   deps: RecordWriterDeps = {},
 ): Promise<boolean> {
-  if (!(deps.enabled ?? isOwnerProjectsEnabled)()) return false;
   if (!String(input.text ?? "").trim()) return false;
   try {
     const record = deps.record ?? OwnerMessageRecord.forProject(projectRoot);

@@ -22,6 +22,7 @@ JTERM_SHORTCUT_CONTENT=$'module\njTerm\njTerm\nimg/joshu/terminal.png\n'
 TELEPHONE_SHORTCUT_CONTENT=$'module\nTelephone\nTelephone\nimg/joshu/telephone.png\n'
 BOSS_MODE_SHORTCUT_CONTENT=$'module\nMultiplayer\nMultiplayer\nimg/joshu/boss-mode.png\n'
 RESEARCH_SHORTCUT_CONTENT=$'module\nResearch\nResearch\nimg/joshu/research.png\n'
+APPS_SHORTCUT_CONTENT=$'module\nApps\nApps\nimg/joshu/apps.png\n'
 HERMES_ADMIN_DASHBOARD_PATH="${PUBLIC_BASE_PATH:-/joshu}/hermes-admin/"
 
 # VPS direct mode: https://hermes-admin.<CUSTOMER_DOMAIN>/ — not /joshu/hermes-admin (local dev only).
@@ -51,11 +52,10 @@ install_hermes_admin_shortcuts() {
   _write_desktop_shortcut "Hermes Admin.shortcut" "${content}"
 }
 
-# Change owner-projects (task 9.3): with switch JOSHU_OWNER_PROJECTS on, a box that Joshu runs
+# Change owner-projects (task 9.3): a box that Joshu runs
 # (CONTROL_PLANE_URL and JOSHU_INSTANCE_ID set) shows no Hermes Admin shortcut. A self-hosted box
 # keeps it. Returns 0 when the shortcut must not be on the desktop.
 hermes_admin_shortcut_hidden() {
-  [[ "${JOSHU_OWNER_PROJECTS:-}" =~ ^(1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])$ ]] || return 1
   [[ -n "${CONTROL_PLANE_URL:-}" && -n "${JOSHU_INSTANCE_ID:-}" ]]
 }
 
@@ -67,7 +67,7 @@ remove_hermes_admin_shortcuts() {
   done
 }
 
-# Install the Hermes Admin shortcut, or remove it on a box that Joshu runs with owner projects on.
+# Install the Hermes Admin shortcut, or remove it on a box that Joshu runs.
 sync_hermes_admin_shortcuts() {
   if hermes_admin_shortcut_hidden; then
     remove_hermes_admin_shortcuts
@@ -94,6 +94,7 @@ JOSHU_AROZ_SUBSERVICE_IDS=(
   telephone
   boss-mode
   research
+  public-apps
 )
 
 # Retired desktop apps: the image no longer ships them (glossary "Retired desktop app").
@@ -267,6 +268,10 @@ install_research_shortcuts() {
   _write_desktop_shortcut "Research.shortcut" "${RESEARCH_SHORTCUT_CONTENT}"
 }
 
+install_apps_shortcuts() {
+  _write_desktop_shortcut "Apps.shortcut" "${APPS_SHORTCUT_CONTENT}"
+}
+
 install_all_joshu_desktop_shortcuts() {
   install_files_shortcuts
   install_settings_shortcuts
@@ -287,6 +292,7 @@ install_all_joshu_desktop_shortcuts() {
   install_telephone_shortcuts
   install_boss_mode_shortcuts
   install_research_shortcuts
+  install_apps_shortcuts
   if hermes_admin_shortcut_hidden; then
     remove_hermes_admin_shortcuts
   elif [[ "${JOSHU_HERMES_DASHBOARD_ENABLED:-true}" =~ ^(1|true|yes)$ ]]; then
@@ -301,6 +307,12 @@ sync_joshu_aroz_subservices_from_template() {
     rsync -a "${template}/web/" "${AROZ_DATA}/web/"
   else
     echo "[vps-start] WARN: missing ${template}/web — skip subservice web sync" >&2
+  fi
+  # The files of the menu New of the desktop. The rest of system/ holds data of the box, so only
+  # the first start of a box copies it.
+  if [[ -d "${template}/system/newitem" ]]; then
+    mkdir -p "${AROZ_DATA}/system/newitem"
+    rsync -a "${template}/system/newitem/" "${AROZ_DATA}/system/newitem/"
   fi
   local sub
   for sub in "${JOSHU_AROZ_SUBSERVICE_IDS[@]}"; do

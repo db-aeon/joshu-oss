@@ -337,16 +337,19 @@ Statuses include `CAPTURED`, `PROPOSED`, `ENDORSED`, `DISPUTED`, `DECIDED`, and
 The policy classifies a transaction by its strongest operation:
 
 - `EPHEMERAL`: local focus; no durable event;
-- `MECHANICAL`: scene binding/checkpoint bookkeeping;
-- `ORGANIZATIONAL`: regions, relations, and mode;
-- `EPISTEMIC`: evidence and interpretation;
-- `COMMITMENT`: decisions, commitments, and consequential removal.
+- `MECHANICAL`: each other operation, also a decision and a removal. It applies at
+  once, with a stored inverse;
+- `ORGANIZATIONAL`, `EPISTEMIC`, and `COMMITMENT`: only in older event logs, so
+  that they replay. No new transaction gets these classes.
 
 AI-authored semantic content is forced to `PROPOSED`, requires provenance, and
 can use only evidence or sensemaking layers. The agent cannot accept, reject,
 commit, decide, delete, bind raw scene elements, or patch scene JSON.
 
 ## Proposal and review flow
+
+This flow is for a pending proposal of an older event log. A new transaction of a
+session applies at once and makes no proposal.
 
 ```mermaid
 sequenceDiagram
@@ -661,7 +664,7 @@ order:
    `.hermes/plugins/joshu-app-gui/`, restart the Hermes gateway. AG-UI also
    falls back to parsing the tool-result JSON when the queue is empty.
 4. **`skill_view('whiteboard-gui')` not found.** App skills sync to
-   `$HERMES_HOME/skills/apps/<appId>/` and `$HERMES_HOME/skills/joshu/`. Hermes
+   `$HERMES_HOME/skills/apps/<appId>/` at each start of the Joshu API. Hermes
    caches the skill index per session — start a **new chat** after sync, or
    restart the gateway if the skill was just installed.
 5. **Wrong `proposeTransaction` shape.** Expect
@@ -813,9 +816,8 @@ above. Do not claim it exists until the local path ships.
   next load, because only the companion changes the storyboard.
 - The media folder has the name of the whiteboard file. A rename of the
   whiteboard in the file manager separates the whiteboard from its media files.
-- Session mode applies notes/questions/decisions immediately; there is no
-  Accept/Dismiss chip path in the current UI (older “human review” wording in
-  this doc is stale for session turns).
+- Session mode applies notes/questions/decisions immediately. The Accept and
+  Dismiss chips show only for a pending proposal of an older event log.
 - Pointer/selection grounding for agent writes is still soft (prompt/skill only);
   see **Session prototype status** above.
 - Retrieval is bounded and read-oriented; consolidation writes a local handoff

@@ -5,7 +5,7 @@
  * scripts/test-release-hermes-model.mjs checks that the fallbacks in the shell scripts and in the
  * voice service name the same model.
  */
-export const JOSHU_OPENROUTER_DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+export const JOSHU_OPENROUTER_DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214";
 
 /**
  * Hermes models that the control plane wrote into JOSHU_HERMES_MODEL of instance.env at
@@ -82,12 +82,24 @@ export const JOSHU_OPENROUTER_HINDSIGHT_LLM_PROVIDER = "openrouter";
 export const JOSHU_OPENROUTER_DATA_COLLECTION = "deny";
 
 /**
- * Excluded upstream providers (see openspec/glossary.md): OpenRouter never sends a Joshu request
- * to these upstream providers. Relace drops the arguments of tool calls of
- * deepseek/deepseek-v4.1-flash, for example the summary of kanban_complete (issue #206).
- * Use the OpenRouter provider slug.
+ * Allowed quantizations (see openspec/glossary.md): OpenRouter sends a Joshu request only to an
+ * endpoint with one of these quantization levels, so no 4-bit endpoint gets the request. Relace
+ * (fp4) and Wafer (mxfp4) dropped the arguments of tool calls of deepseek/deepseek-v4.1-flash.
+ * "unknown" keeps the endpoints whose level OpenRouter does not know, for example Google.
+ * Joshu names no upstream provider in code: an operator excludes an upstream provider in the
+ * list of allowed providers of the OpenRouter workspace. scripts/patch-hermes-openrouter-quantizations.py
+ * has the same list for the case where Hermes cannot read config.yaml; the test compares the lists.
  */
-export const JOSHU_OPENROUTER_IGNORED_PROVIDERS: readonly string[] = ["relace"];
+export const JOSHU_OPENROUTER_QUANTIZATIONS: readonly string[] = [
+  "int8",
+  "fp6",
+  "fp8",
+  "mxfp8",
+  "fp16",
+  "bf16",
+  "fp32",
+  "unknown",
+];
 
 /**
  * OpenRouter app attribution (https://openrouter.ai/docs/app-attribution). OpenRouter counts a
@@ -142,25 +154,26 @@ function asProviderPrefs(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Return the ignore list of the provider preferences with each excluded upstream provider added. */
-function withIgnoredProviders(ignore: unknown): string[] {
-  const list = Array.isArray(ignore) ? ignore.filter((slug): slug is string => typeof slug === "string") : [];
-  const present = new Set(list.map((slug) => slug.trim().toLowerCase()));
-  return [...list, ...JOSHU_OPENROUTER_IGNORED_PROVIDERS.filter((slug) => !present.has(slug))];
+/** True when the provider preferences already have a list of quantizations, which then stays. */
+function hasQuantizations(prefs: Record<string, unknown>): boolean {
+  return Array.isArray(prefs.quantizations) && prefs.quantizations.length > 0;
 }
 
-/** Return provider preferences with no-training routing and the excluded upstream providers. */
+/**
+ * Return provider preferences with no-training routing, and with the allowed quantizations when
+ * the preferences have no list of quantizations. Other keys, such as an ignore list, stay.
+ */
 function withJoshuProviderPrefs(prefs: Record<string, unknown>): Record<string, unknown> {
   return {
     ...prefs,
     data_collection: JOSHU_OPENROUTER_DATA_COLLECTION,
-    ignore: withIgnoredProviders(prefs.ignore),
+    quantizations: hasQuantizations(prefs) ? prefs.quantizations : [...JOSHU_OPENROUTER_QUANTIZATIONS],
   };
 }
 
 /**
- * Return the OpenRouter request body with no-training routing and the excluded upstream
- * providers. Other provider preferences stay.
+ * Return the OpenRouter request body with no-training routing and the allowed quantizations.
+ * Other provider preferences stay.
  */
 export function withOpenRouterDataPolicy<T extends Record<string, unknown>>(
   body: T,
@@ -199,11 +212,14 @@ function asRecordOrEmpty(value: unknown): Record<string, unknown> {
 }
 
 /**
- * Set provider_routing.data_collection and add the excluded upstream providers to
- * provider_routing.ignore in the Hermes config. Hermes sends provider_routing on main turns,
- * Hermes cron jobs, workers, and subagents. Hermes does not send it on auxiliary tasks, by
- * design, so the same provider preferences go into `auxiliary.<task>.extra_body.provider` of
- * each auxiliary task (change hermes-v0234-upgrade). Returns true when the config changed.
+ * Set provider_routing.data_collection, and provider_routing.quantizations when it has no list,
+ * in the Hermes config. Hermes sends provider_routing on main turns, Hermes cron jobs, workers,
+ * and subagents; Hermes does not read quantizations, so the Hermes patch
+ * scripts/patch-hermes-openrouter-quantizations.py adds them. Hermes does not send
+ * provider_routing on auxiliary tasks, by design, so the same provider preferences go into
+ * `auxiliary.<task>.extra_body.provider` of each auxiliary task (change hermes-v0234-upgrade).
+ * Other keys, such as an ignore list that an operator or an earlier release wrote, stay.
+ * Returns true when the config changed.
  */
 export function syncJoshuOpenRouterDataPolicy(config: Record<string, unknown>): boolean {
   let changed = false;

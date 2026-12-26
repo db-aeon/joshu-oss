@@ -5,33 +5,36 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Office</title>
     <style>
-      html, body { margin: 0; height: 100%; font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
+      html, body { margin: 0; height: 100%; background: var(--ui-canvas); color: var(--ui-ink); font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
+      #app { display: none; flex-direction: column; height: 100%; }
+      #notice { display: none; gap: 12px; align-items: center; padding: 8px 12px; background: var(--ui-warn-tint); color: var(--ui-warn); }
+      #notice p { flex: 1; margin: 0; }
+      #notice button { padding: 4px 10px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+      #columns { position: relative; display: flex; flex: 1; min-height: 0; }
+      #document { flex: 1; min-width: 0; }
       #editor { height: 100%; }
-      #message { padding: 24px; color: #333; }
-      #picker { display: none; height: 100%; overflow-y: auto; box-sizing: border-box; padding: 24px; color: #333; }
-      #picker h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
-      #picker .intro, #picker .note { margin: 0 0 16px; color: #666; }
-      #picker .note:empty { display: none; }
-      #picker .files { display: flex; flex-direction: column; border-top: 1px solid #e5e5e5; }
-      #picker .file {
-        display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
-        padding: 10px 8px; border: 0; border-bottom: 1px solid #e5e5e5; background: none;
-        font: inherit; color: inherit; text-align: left; cursor: pointer;
+      #panel { display: none; flex: none; width: clamp(320px, 28vw, 420px); border-left: 1px solid var(--ui-border); }
+      #show-panel {
+        display: none; flex: none; width: 36px; padding: 12px 0; border: 0; border-left: 1px solid var(--ui-border);
+        background: var(--ui-canvas); color: inherit; font: inherit; font-weight: 600; writing-mode: vertical-rl; cursor: pointer;
       }
-      #picker .file:hover, #picker .file:focus-visible { background: #f3f3f3; outline: none; }
-      #picker .name { font-weight: 600; word-break: break-word; }
-      #picker .details { color: #666; font-size: 12px; word-break: break-word; }
+      #show-panel:hover { background: var(--ui-hover); }
+      #columns[data-panel="shown"] #panel { display: block; }
+      #columns[data-panel="hidden"] #show-panel { display: block; }
+      #message { padding: 24px; }
     </style>
   </head>
   <body>
     <div id="message">Opening the file...</div>
-    <div id="picker">
-      <h1>Open a file</h1>
-      <p class="intro">Word, Excel, PowerPoint, CSV, and Markdown files on your Desktop, newest first.</p>
-      <p class="note"></p>
-      <div class="files"></div>
+    <main id="start"></main>
+    <div id="app">
+      <div id="notice" role="status"><p></p><button type="button">OK</button></div>
+      <div id="columns">
+        <div id="document"><div id="editor"></div></div>
+        <button id="show-panel" type="button"></button>
+        <aside id="panel"></aside>
+      </div>
     </div>
-    <div id="editor"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

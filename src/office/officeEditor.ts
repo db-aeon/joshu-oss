@@ -12,6 +12,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { jwtVerify, SignJWT } from "jose";
+import type { OfficeSessions } from "./sessions.js";
 
 /** File types of the Office app and the ONLYOFFICE document type of each. */
 export const OFFICE_FILE_TYPES = {
@@ -23,8 +24,20 @@ export const OFFICE_FILE_TYPES = {
 } as const;
 export type OfficeFileType = keyof typeof OFFICE_FILE_TYPES;
 
-/** Loopback addresses of the office editor (scripts/lib/office-editor.sh). */
-export const OFFICE_EDITOR_LOCAL = "http://127.0.0.1:8793";
+/** File types with the Office panel. The editor converts .csv and .md at each save, so they cannot hold a suggestion. */
+const PANEL_FILE_TYPES: ReadonlySet<string> = new Set(["docx", "xlsx", "pptx"]);
+
+/** The office bridge: our hidden plugin of the office editor (apps/office/public/bridge/). */
+export const OFFICE_BRIDGE_GUID = "asc.{6A1F0C52-7B7E-4C0B-9B57-0FC0BD2A7E11}";
+export const OFFICE_BRIDGE_CONFIG = "/office-app/bridge/config.json";
+
+/** True when the Office app shows the Office panel for this file. The phone editor only shows a file. */
+export function hasOfficePanel(filePath: string, type: "desktop" | "mobile"): boolean {
+  return type === "desktop" && PANEL_FILE_TYPES.has(officeFileType(filePath) ?? "");
+}
+
+/** Loopback address of the office editor (scripts/lib/office-editor.sh). A development machine can name another one. */
+export const OFFICE_EDITOR_LOCAL = process.env.JOSHU_OFFICE_EDITOR_URL?.trim() || "http://127.0.0.1:8793";
 /** The public path that Caddy gives the office editor. */
 export const OFFICE_EDITOR_PUBLIC_PREFIX = "/onlyoffice";
 
@@ -87,8 +100,11 @@ export async function verifyLink(secret: Uint8Array, kind: LinkKind, token: stri
 
 export interface EditorConfigInput {
   target: OfficeTarget;
-  stat: { size: number; mtimeMs: number };
+  /** Document key of the editing session (sessions.ts). */
+  key: string;
   ownerName: string;
+  /** Public address of the box with scheme, for example https://demo.box.example.com. */
+  publicOrigin: string;
   /** Base URL of the Joshu API on loopback, for example http://127.0.0.1:8788/joshu. */
   localApiBase: string;
   /** "mobile" makes ONLYOFFICE Community open the file for viewing only. */
@@ -109,7 +125,7 @@ export async function buildEditorConfig(secret: Uint8Array, input: EditorConfigI
     documentType: OFFICE_FILE_TYPES[fileType],
     document: {
       fileType,
-      key: documentKey(input.target, input.stat),
+      key: input.key,
       title: path.posix.basename(input.target.path),
       url: `${input.localApiBase}/api/office/file?t=${fileToken}`,
       permissions: { edit: true, download: true, print: true, comment: true, review: true },
@@ -120,6 +136,9 @@ export async function buildEditorConfig(secret: Uint8Array, input: EditorConfigI
       callbackUrl: `${input.localApiBase}/api/office/callback?t=${callbackToken}`,
       user: { id: "owner", name: input.ownerName },
       customization: { forcesave: true, compactHeader: true },
+      ...(hasOfficePanel(input.target.path, input.type)
+        ? { plugins: { autostart: [OFFICE_BRIDGE_GUID], pluginsData: [`${input.publicOrigin}${OFFICE_BRIDGE_CONFIG}`] } }
+        : {}),
     },
   };
   config.token = await new SignJWT(config).setProtectedHeader({ alg: "HS256" }).sign(secret);
@@ -206,7 +225,7 @@ export async function convertWithEditor(
   return local;
 }
 
-async function download(deps: SaveDeps, url: string): Promise<Buffer> {
+export async function download(deps: SaveDeps, url: string): Promise<Buffer> {
   const response = await deps.fetch(url, { signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(`download failed (HTTP ${response.status})`);
   return Buffer.from(await response.arrayBuffer());
@@ -225,25 +244,56 @@ export function replaceFile(absPath: string, bytes: Buffer): void {
 }
 
 /**
- * Handles one checked save callback for the file at absPath. Returns true when the file was
- * saved or when the status asks for no save; throws when the save failed, so that the office
- * editor keeps the edits and tries again.
+ * Handles one checked save callback. Returns the path of the file after a save, and null when the
+ * status asks for no save. It throws when the save failed, so that the office editor keeps the
+ * edits and tries again. `linkPath` is the path in the signed link of the callback. The editing
+ * session knows the path better, because the owner can rename the file while it is open. When
+ * another writer changed the file since the office editor opened it, the version of the owner goes
+ * to the owner copy (sessions.ts).
  */
-export async function handleSaveCallback(deps: SaveDeps, absPath: string, callback: Record<string, unknown>): Promise<boolean> {
+export async function handleSaveCallback(
+  deps: SaveDeps,
+  linkPath: string,
+  callback: Record<string, unknown>,
+  sessions?: OfficeSessions,
+): Promise<string | null> {
   const status = Number(callback.status);
-  if (!SAVE_STATUSES.has(status)) return false;
+  if (!SAVE_STATUSES.has(status)) return null;
   const rawUrl = typeof callback.url === "string" ? callback.url : "";
   const editedUrl = localEditorUrl(rawUrl);
   if (!editedUrl) throw new Error("the edited file link is not on the office editor");
-  const wanted = officeFileType(absPath);
+  const wanted = officeFileType(linkPath);
   if (!wanted) throw new Error("unsupported_file_type");
   const got = typeof callback.filetype === "string" ? callback.filetype.toLowerCase() : wanted;
   const sourceUrl =
     got === wanted
       ? editedUrl
-      : await convertWithEditor(deps, { url: editedUrl, fileType: got, outputType: wanted, title: path.basename(absPath) });
-  replaceFile(absPath, await download(deps, sourceUrl));
-  return true;
+      : await convertWithEditor(deps, { url: editedUrl, fileType: got, outputType: wanted, title: path.basename(linkPath) });
+  const bytes = await download(deps, sourceUrl);
+  // Read the path and check for another writer after the download, right before the write.
+  const key = typeof callback.key === "string" ? callback.key : "";
+  const absPath = sessions?.fileOf(key) ?? linkPath;
+  const writeTo = sessions ? sessions.saveTarget(key, absPath) : absPath;
+  replaceFile(writeTo, bytes);
+  sessions?.saved(key, absPath, writeTo, bytes);
+  return absPath;
+}
+
+/** Shows a new name in each open window of the file. False when the office editor did not take it. */
+export async function sendTitle(deps: SaveDeps, key: string, title: string): Promise<boolean> {
+  const body = { c: "meta", key, meta: { title } };
+  try {
+    const token = await new SignJWT(body).setProtectedHeader({ alg: "HS256" }).sign(deps.secret);
+    const response = await deps.fetch(`${OFFICE_EDITOR_LOCAL}/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ ...body, token }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    return response.ok && ((await response.json()) as { error?: number }).error === 0;
+  } catch {
+    return false;
+  }
 }
 
 export type OfficeEditorState = "up" | "down" | "off";

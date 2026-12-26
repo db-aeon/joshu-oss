@@ -19,7 +19,6 @@ import {
   ownerMailHasExternalRecipients,
   shouldForceTrackOwnerAgentInbox,
 } from "../dist/ea/ownerAgentInboxMail.js";
-import { isOwnerReplyEligible } from "../dist/ea/ownerReplyEligibility.js";
 import {
   buildClassifierBodyPreview,
   buildThreadBodyPreview,
@@ -239,16 +238,6 @@ assert(
 assert(isCadenceReviewReplySubject("Re: Morning review ready — Thu 9/3"));
 const ownerClass = ownerAgentInboxMailClassification();
 assert(ownerClass.disposition === "track" && ownerClass.category === "owner_note");
-const ownerReply = isOwnerReplyEligible({
-  provider: "nylas",
-  from: "sam@work.example",
-  to: ["ava@joshu.me"],
-  ownerEmails: ["sam@work.example"],
-  disposition: "track",
-  category: "owner_note",
-  agentEmails: ["ava@joshu.me"],
-});
-assert(ownerReply.eligible === true, "owner_note owner-reply eligible");
 
 // The classifier model can think before it answers, and the thinking counts against
 // max_tokens. A cap of 256 made most classifications fail on a box (2026-12-01).

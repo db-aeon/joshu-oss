@@ -1,4 +1,5 @@
 import type { OwnerMessage } from "../ownerChannel/messageRecord.js";
+import type { OwnerReminder } from "../ownerReminders/types.js";
 import type { OwnerProject, OwnerTask } from "./types.js";
 
 /**
@@ -23,6 +24,7 @@ export type ProjectBlockInput = {
   projects: OwnerProject[];
   tasks: OwnerTask[];
   messages: OwnerMessage[];
+  reminders?: OwnerReminder[];
   now?: number;
   maxChars?: number;
 };
@@ -61,6 +63,38 @@ function projectLine(line: ProjectLine): string {
     .map((t) => `${clip(t.title, 60)} [${t.taskId}${t.kind === "todo" ? ", to-do" : ""}${t.held ? ", held" : ""}${t.waitsOn ? `, waits on ${clip(t.waitsOn, 30)}` : ""}]`)
     .join("; ");
   return `- ${line.project.name} (slug ${line.project.slug})${parts.length ? `: ${parts.join(", ")}` : ": no open task"}${tasks ? `. Tasks: ${tasks}` : ""}`;
+}
+
+/**
+ * The owner reminders of the last 24 hours. Joshu sends them without a companion turn, so this is
+ * the only place where a turn sees that the owner can be answering one ("done").
+ */
+function reminderSection(input: ProjectBlockInput, now: number): string {
+  const sent = (input.reminders ?? [])
+    .flatMap((reminder) => {
+      const oneTime = reminder.status === "retired" && reminder.retiredReason === "one_time";
+      if (reminder.status !== "active" && !oneTime) return [];
+      const run = [...reminder.runs].reverse().find((r) => r.result === "delivered");
+      if (!run || now - ms(run.at) >= 24 * 60 * 60_000) return [];
+      return [{ reminder, run, oneTime }];
+    })
+    .sort((a, b) => ms(b.run.at) - ms(a.run.at))
+    .slice(0, 3);
+  const newest = sent[0];
+  if (!newest) return "";
+  const lines = sent.map(({ reminder, run, oneTime }) => {
+    const channel = run.channel ? ` by ${CHANNEL_WORDS[run.channel] ?? run.channel}` : "";
+    return `- [${reminder.id}] ${clip(reminder.title, 60)}, sent${channel} at ${run.at}${oneTime ? " (one time, already over, nothing to stop)" : ""}: ${clip(reminder.text, 80)}`;
+  });
+  let later: OwnerMessage | null = null;
+  for (const m of input.messages) {
+    if (m.direction !== "out" || !m.taskId || m.delivered === false || ms(m.at) <= ms(newest.run.at)) continue;
+    if (!later || ms(m.at) >= ms(later.at)) later = m;
+  }
+  const rule = later
+    ? `After them, at ${later.at}, the owner got a message about task [${later.taskId}], so a short "done" is about that task and stops no reminder.`
+    : 'A short "done" now is about the first one: call owner_reminder_stop with its id and ownerDone true, and stop only that one.';
+  return `Owner reminders sent in the last 24 hours, newest first:\n${lines.join("\n")}\n${rule}`;
 }
 
 /** Build the project block. The most recent projects come first and are kept when the block must shorten. */
@@ -108,6 +142,8 @@ export function buildProjectBlock(input: ProjectBlockInput): string {
     .slice(0, 6)
     .map((t) => `- [${t.taskId}] ${t.projectName}: ${clip(t.question || t.title, 200)}`);
   const sections: string[] = [head.join(" ")];
+  const reminders = reminderSection(input, now);
+  if (reminders) sections.push(reminders);
   if (questions.length) sections.push(`Open questions to the owner:\n${questions.join("\n")}`);
   // Tasks done in the last 24 hours, with their results, so "anything on Chicago yet?" has an answer.
   const recentDone = input.tasks

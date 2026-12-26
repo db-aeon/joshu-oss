@@ -9,7 +9,9 @@
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +57,8 @@ const {
   shouldReturnToAppsPage,
   slackPageKind,
 } = await import("../src/slackConnect/browserSteps.ts");
+
+const { actionGuardPolicyPath } = await import("../src/actionGuard/paths.ts");
 
 /** A view of one tab (readSlackTab), for the fakes. */
 function tabView(url, extra = {}) {
@@ -708,13 +712,41 @@ try {
     app.use("/joshu", router);
     const server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
+    // Fake ArozOS: /system/auth/checkLogin answers true only for the session of the owner.
+    const OWNER_COOKIE = "session-cookie=owner-session-ok";
+    const aroz = createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(req.url === "/system/auth/checkLogin" && req.headers.cookie === OWNER_COOKIE));
+    }).listen(0, "127.0.0.1");
+    await once(aroz, "listening");
+    process.env.PUBLIC_AROZ_PORT = String(aroz.address().port);
     const base = `http://127.0.0.1:${server.address().port}/joshu`;
     const call = (p, init = {}) =>
       fetch(`${base}${p}`, {
         ...init,
-        headers: { "content-type": "application/json", ...(init.headers ?? {}) },
+        headers: { "content-type": "application/json", cookie: OWNER_COOKIE, ...(init.headers ?? {}) },
       });
     try {
+      // Change safety-settings-owner-only: a localhost command with no session of the owner changes nothing.
+      for (const cookie of ["", "session-cookie=made-up"]) {
+        const off = await call("/api/safety-settings", {
+          method: "PUT",
+          headers: { cookie },
+          body: JSON.stringify({ actionGuard: { enabled: false } }),
+        });
+        assert.equal(off.status, 403);
+        const pair = await call("/api/safety-settings/pairing/approve", {
+          method: "POST",
+          headers: { cookie },
+          body: JSON.stringify({ platform: "slack", code: "ABCD2345" }),
+        });
+        assert.equal(pair.status, 403);
+        assert.equal((await call("/api/safety-settings", { headers: { cookie } })).status, 200, "a read on localhost passes");
+        const restart = await call("/api/safety-settings/restart-gateway", { method: "POST", headers: { cookie } });
+        assert.notEqual(restart.status, 403, "a gateway restart on localhost passes");
+      }
+      assert.ok(!existsSync(actionGuardPolicyPath(root)), "no policy file is written");
+
       // Requirement "Safety app API needs a desktop session"
       const blocked = await call("/api/safety-settings", {
         method: "PUT",
@@ -724,8 +756,6 @@ try {
       assert.equal(blocked.status, 401);
       assert.equal(readLocalEnvOverrides(root).SLACK_BOT_TOKEN, undefined, "blocked request changes nothing");
       assert.equal((await call("/api/safety-settings/slack-setup", { headers: { "x-forwarded-for": "1.2.3.4" } })).status, 401);
-      assert.equal((await call("/api/safety-settings")).status, 200, "direct localhost passes");
-
       // Requirement "Token checks before save"
       const rejected = await call("/api/safety-settings", {
         method: "PUT",
@@ -788,6 +818,7 @@ try {
       assert.equal(badPlatform.status, 400);
     } finally {
       server.close();
+      aroz.close();
     }
   }
 

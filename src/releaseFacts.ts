@@ -1,7 +1,7 @@
 /**
  * Release facts: after an upgrade, check Hermes memory and the box-made skills against the facts
  * that the new releases changed, so that a note about an old tool limit does not outlive the fix.
- * Spec: openspec/changes/release-facts-memory-check/specs/release-facts/spec.md
+ * Spec: openspec/specs/release-facts/spec.md
  */
 import fs from "node:fs";
 import { homedir } from "node:os";
@@ -97,24 +97,13 @@ function skillDirsIn(root: string, rel = ""): string[] {
 
 /**
  * The skill folders under $HERMES_HOME/skills that come from the image, relative to that folder:
- * each factory skill (the skills seed copies it to joshu/<folder>) and each app skill (src/appSkillsSync.ts
- * copies it to apps/<app>/ and joshu/<skill>). Every other skill folder is a box-made skill.
+ * each factory skill (the skills seed copies it to joshu/<folder>). The app skills also come from the image.
+ * They are in apps/, which the prompt names as a whole. Every other skill folder is a box-made skill.
  */
 export function factorySkillFolders(projectRoot = process.cwd()): string[] {
   const factoryRoot =
     process.env.JOSHU_HERMES_SKILLS_DIR?.trim() || path.join(projectRoot, "integrations", "hermes", "skills");
-  const appsRoot = path.join(projectRoot, "arozos", "subservice");
-  let apps: string[] = [];
-  try {
-    apps = fs.readdirSync(appsRoot);
-  } catch {
-    apps = [];
-  }
-  const appSkills = apps.flatMap((app) =>
-    skillDirsIn(path.join(appsRoot, app, "skills")).map((skill) => path.join("joshu", skill)),
-  );
-  const folders = [...skillDirsIn(factoryRoot).map((skill) => path.join("joshu", skill)), ...appSkills];
-  return [...new Set(folders)].sort();
+  return skillDirsIn(factoryRoot).map((skill) => path.join("joshu", skill)).sort();
 }
 
 /** The prompt of the one-time Hermes job. The companion judges which notes the facts make untrue. */

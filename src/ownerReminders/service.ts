@@ -96,30 +96,6 @@ function pushRun(reminder: OwnerReminder, run: OwnerReminderRun): void {
   if (reminder.runs.length > MAX_RUNS) reminder.runs.splice(0, reminder.runs.length - MAX_RUNS);
 }
 
-/**
- * Owner reminder that an SMS "DONE" stops: the active owner reminder with the
- * newest delivered SMS run, when that run is newer than the last nudge and
- * younger than the follow-up window (design decision 5).
- */
-export function pickReminderForOwnerDone(
-  reminders: OwnerReminder[],
-  opts: { lastNudgeSentAt?: string | null; windowMs: number; nowMs: number },
-): OwnerReminder | undefined {
-  const nudgeMs = Date.parse(opts.lastNudgeSentAt ?? "");
-  let best: { reminder: OwnerReminder; at: number } | undefined;
-  for (const reminder of reminders) {
-    if (reminder.status !== "active") continue;
-    for (const run of reminder.runs) {
-      if (run.result !== "delivered" || run.channel !== "sms") continue;
-      const at = Date.parse(run.at);
-      if (!Number.isFinite(at) || opts.nowMs - at >= opts.windowMs) continue;
-      if (Number.isFinite(nudgeMs) && at <= nudgeMs) continue;
-      if (!best || at > best.at) best = { reminder, at };
-    }
-  }
-  return best?.reminder;
-}
-
 export class OwnerReminderService {
   constructor(private readonly deps: OwnerReminderDeps) {}
 
@@ -274,17 +250,6 @@ export class OwnerReminderService {
       return { status: 502, body: { ok: false, delivered: false, error: run.error } };
     }
     return { status: 200, body: { ok: true, delivered: true, channel: sent.channel } };
-  }
-
-  /** Retire after an SMS "DONE"; returns the retired owner reminder, if one matched. */
-  async retireForOwnerDone(opts: {
-    lastNudgeSentAt?: string | null;
-    windowMs: number;
-  }): Promise<OwnerReminder | undefined> {
-    const reminders = await this.list();
-    const match = pickReminderForOwnerDone(reminders, { ...opts, nowMs: this.deps.now().getTime() });
-    if (!match) return undefined;
-    return this.retire(match.id, "owner_done");
   }
 
   /**

@@ -13,6 +13,7 @@ How the Joshu box stack runs on a host: the processes, paths, variables, and boo
 | Hermes gateway (child of Joshu, `api_server` on `:8642`) | `joshu-stack` | Started by Joshu (`HERMES_API_AUTO_START`) |
 | Twilio WSS on Joshu upgrade handler | `joshu-stack` + `voice-realtime` | OpenAI Realtime or Gemini Live S2S on `:8792` (profile `voice-rt`) |
 | Office editor: ONLYOFFICE docservice on `127.0.0.1:8000`, its converter, and its nginx on `127.0.0.1:8793` | `joshu-stack` (single-container mode only) | Started by `vps-start.sh` with `scripts/lib/office-editor.sh`, without supervisord. Caddy serves it under `/onlyoffice/`. `JOSHU_OFFICE_EDITOR=0` turns it off. See [`office-arozos-app.md`](../office-arozos-app.md) |
+| Public app service: `node dist/index.js` of `packages/public-app-service`, public app gate on `127.0.0.1:8799` | `joshu-stack` (single-container mode only) | Started by `vps-start.sh` (`single_container_public_apps`) in a restart loop, with an environment of a few variables only. It starts each public app in an app sandbox with `deploy/scripts/public-app-sandbox.sh`. Caddy sends each request for a public app address to the gate. See [`../technical-reference/public-apps.md`](../technical-reference/public-apps.md) |
 | — | `caddy` | TLS + routing for `customer.example.com` |
 | — | `instance-agent` | Control-plane heartbeats and updates (profile `fleet`) |
 
@@ -36,6 +37,8 @@ How the Joshu box stack runs on a host: the processes, paths, variables, and boo
 
 In single-container mode (`JOSHU_DATA_ROOT` set, a host with no Docker), the same image paths, plus `/etc/joshu` and `/root/.hindsight`, are links to folders under the data root, and the stack container also runs Caddy on `:8080`, `cloudflared`, the voice service, and the instance agent. The list of folders is in `scripts/lib/data-root.sh`; the self-host steps are in [`self-host.md`](../self-host.md), section "Run a box".
 
+The data root also holds `public-apps/`, with one folder for each public app (`app/`, `data/`, `run/`, and `secrets.env`), and `public-apps-deleted/`, where the folder of a deleted public app stays for 7 days. Both folders are outside the Owner Desktop. The public app registry, the status file of the public app service, and the visitor counts are in `public-apps/` of the Joshu state folder.
+
 ## Environment variables
 
 | Variable | VPS recommendation |
@@ -53,8 +56,11 @@ In single-container mode (`JOSHU_DATA_ROOT` set, a host with no Docker), the sam
 | `HERMES_HOME` | `/root/.hermes` (volume `joshu_hermes`) |
 | `JOSHU_DATA_ROOT` | Unset on a Compose host. Set to the persistent disk (for example `/data`) to start in single-container mode |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Single-container mode only: the token of the Cloudflare Tunnel of the box hostname |
+| `JOSHU_PUBLIC_APPS_DOMAIN` | Unset on a box with a control plane. On a self-hosted box, the apps domain: a public app gets the address `https://<app name>.<apps domain>` |
+| `JOSHU_PUBLIC_APP_GATE_PORT` | `8799` (default), the loopback port of the public app gate |
+| `JOSHU_PUBLIC_APP_MEMORY_MB` | `512` (default), the memory share of one public app in megabytes |
+| `JOSHU_PUBLIC_APPS_ROOT` | Unset: the folders of the public apps are in `<data root>/public-apps/` |
 | `JOSHU_STATE_DIR` | `/var/lib/arozos/joshu-state` (set in the sandbox image). Without it, Joshu keeps its state in `<projectRoot>/.joshu`, which is in the writable layer of the container on a box |
-| `JOSHU_OWNER_PROJECTS` | Unset or `false` (default). `true` turns on owner projects: tasks on project boards, platforms `joshu_sms`, `joshu_email`, and `joshu_inbox`, and the owner outbox of tasks. See [`owner-projects.md`](../technical-reference/owner-projects.md#switch-migration-and-rollback) |
 | `JOSHU_OWNER_PROJECTS_STATE_DIR` | Unset: the task files, the project names, and the owner message record are in `owner-projects/` of the Joshu state folder |
 | `TWILIO_*` | Injected per customer via instance-agent / env file |
 
@@ -70,7 +76,7 @@ Order is preserved in `deploy/scripts/vps-start.sh`:
 6. Start ArozOS (under `supervisord` or separate container in Compose)
 7. Instance-agent registers with control plane (VPS-only)
 
-In single-container mode, Caddy, `cloudflared`, the office editor, the voice service, and the instance agent start in step 1, right after the env files and the box-secrets file load. They do not wait for the Joshu API. The start script also writes the output of the stack and of each of these processes to `<data root>/logs/<service>.log`, with a UTC timestamp on each line, because a host with no Docker has no `docker logs`. A file over 20 MB moves to `<service>.log.1`. Before it loads the instance config, the start script adds the office editor secret `JOSHU_OFFICE_JWT_SECRET` to it when the key is missing, so the Joshu API and the office editor read the same secret.
+In single-container mode, Caddy, `cloudflared`, the office editor, the voice service, the public app service, and the instance agent start in step 1, right after the env files and the box-secrets file load. They do not wait for the Joshu API. The start script also writes the output of the stack and of each of these processes to `<data root>/logs/<service>.log`, with a UTC timestamp on each line, because a host with no Docker has no `docker logs`. A file over 20 MB moves to `<service>.log.1`. Before it loads the instance config, the start script adds the office editor secret `JOSHU_OFFICE_JWT_SECRET` to it when the key is missing, so the Joshu API and the office editor read the same secret.
 
 In single-container mode the start script is process 1 of the container, and it can restart the box in place: on SIGUSR1 it stops every process under it and starts itself again with the environment that the container started with. The instance agent uses it for `restart`, `rotate_secrets`, and `set_aroz_password`, because it has no Docker to recreate a container. See [`instance-agent-protocol.md`](instance-agent-protocol.md), section "Restart of the box in place".
 
@@ -86,14 +92,14 @@ How the scripts stop the process of a PID file:
 2. Second, if the command line matches, the script sends SIGTERM, waits, checks the command line again, and sends SIGKILL only if the same process still runs.
 3. Third, if the command line does not match, the script sends no signal. It writes the PID and the command line to the log ("removing only the PID file") and removes the PID file. The script also does not treat the service as "already running".
 
-Code: `stop_pid_file_process` and `pid_runs_command` in [`scripts/lib/pid-file.sh`](../../scripts/lib/pid-file.sh), and `pidRunsCommand` in [`src/pidFile.ts`](../../src/pidFile.ts), which the Joshu API uses before it stops the Hermes gateway by `gateway.pid`. Test: `npm run test:pid-file-kill-check`.
+Code: `stop_pid_file_process` and `pid_runs_command` in [`scripts/lib/pid-file.sh`](../../scripts/lib/pid-file.sh), and `pidRunsCommand` in [`src/pidFile.ts`](../../src/pidFile.ts), which the Joshu API uses before it sends a signal to the Hermes gateway. Tests: `npm run test:pid-file-kill-check` and `npm run test:gateway-stop-wait`.
 
 Design decisions (2026-10):
 
 - Check the command line, and match a part of it that is unique to the service. Rejected: compare the start time of the process with the modification time of the PID file, because the check is harder to read and a clock change or a copied volume makes it wrong. Rejected: stop the service only with `pkill -f`, because on a local development machine more than one stack can run, and `pkill -f` would stop the services of the other stack.
 - Use one shell function for all scripts, so each script waits, rechecks, and logs in the same way. Each script sources the library from its own folder, so a script from the hotfix overlay uses the library of the same boot scripts folder.
 - `stop-gbrain.sh` only removes `gbrain-embed.pid` and sends no signal, because no script writes that PID file now, and the PID in an old file can belong to any process.
-- The Joshu API uses the same check in TypeScript before it sends SIGTERM to the PID of `gateway.pid`, because `gateway.pid` is on a persistent volume too.
+- The Joshu API uses the same check in TypeScript before it sends SIGTERM or SIGKILL to the PID of the Hermes gateway, because `gateway.pid` is on a persistent volume too. It sends SIGKILL only when the process outlives its stop; see the decision "A new gateway starts only after the old process ended" in [`system-overview.md`](../technical-reference/system-overview.md#design-decisions).
 
 ## Image build
 

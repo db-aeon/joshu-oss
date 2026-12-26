@@ -172,6 +172,8 @@ export type FeatureCheckDeps = {
     headers: () => Record<string, string>;
   };
   socialSourcesHealth: () => SocialSourcesHealth;
+  /** Whether the box can run public apps (change public-apps). Default: no entry `public_apps`. */
+  publicApps?: () => FeatureCheckResult;
 };
 
 /** The web search backend that the Hermes config names, or null when it names none. */
@@ -307,7 +309,14 @@ function contentRouterCheck(deps: FeatureCheckDeps): FeatureCheck {
 }
 
 export function boxFeatureChecks(deps: FeatureCheckDeps): FeatureCheck[] {
-  return [webSearchCheck(deps), hindsightRecallCheck(deps), hindsightSavesCheck(deps), contentRouterCheck(deps)];
+  const publicApps = deps.publicApps;
+  return [
+    webSearchCheck(deps),
+    hindsightRecallCheck(deps),
+    hindsightSavesCheck(deps),
+    contentRouterCheck(deps),
+    ...(publicApps ? [{ name: "public_apps", config: () => publicApps() }] : []),
+  ];
 }
 
 export function hermesConfigPath(hermesHome: string): string {

@@ -65,7 +65,11 @@ type SafetySettings = {
     cloudConfigured: boolean;
     requiresStackRestart: boolean;
   };
+  office: { changes: OfficeChanges };
 };
+
+/** Whether the companion asks before it changes an open Word, Excel, or PowerPoint file. */
+type OfficeChanges = "ask" | "apply" | "off";
 
 /** Whether approvals work. Without an approval channel, a guarded write does not run. */
 function approvalsLabel(status: SafetySettings["status"]): string {
@@ -114,6 +118,7 @@ function App() {
   const [slackAllowedChannels, setSlackAllowedChannels] = useState("");
   const [gatewayRunning, setGatewayRunning] = useState<boolean | null>(null);
   const [browserBackend, setBrowserBackend] = useState<"local" | "cloud">("local");
+  const [officeChanges, setOfficeChanges] = useState<OfficeChanges>("ask");
 
   const applyToForm = useCallback((s: SafetySettings) => {
     setEnabled(s.actionGuard.enabled);
@@ -132,6 +137,7 @@ function App() {
     setSlackHomeChannel(s.hermesMessaging.slack.homeChannel);
     setSlackAllowedChannels(s.hermesMessaging.slack.allowedChannels);
     setBrowserBackend(s.browser.backend);
+    setOfficeChanges(s.office.changes);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -188,6 +194,8 @@ function App() {
           backend: browserBackend,
         },
       };
+      // An open Office window can change this setting too, so send it only when the owner changed it here.
+      if (officeChanges !== settings?.office.changes) body.office = { changes: officeChanges };
       if (hermesBotToken.trim()) {
         body.secrets = { ...(body.secrets as object), hermesTelegramBotToken: hermesBotToken.trim() };
       }
@@ -469,6 +477,22 @@ function App() {
               ? "SMS not configured. The actions that need your approval do not run until you set it up."
               : "SMS not configured."}
         </p>
+      </section>
+
+      <section className="card">
+        <h2>Changes in Office</h2>
+        <div className="field">
+          <label htmlFor="officeChanges">When your companion changes an open Word, Excel, or PowerPoint file</label>
+          <select id="officeChanges" value={officeChanges} onChange={(e) => setOfficeChanges(e.target.value as OfficeChanges)}>
+            <option value="ask">Ask me each time</option>
+            <option value="apply">Make changes without asking</option>
+            <option value="off">Don't suggest changes</option>
+          </select>
+          <p className="hint">
+            This counts for all your files in Office. With "Make changes without asking", the Office panel lists each
+            change, and you can undo it there.
+          </p>
+        </div>
       </section>
 
       <section className="card">

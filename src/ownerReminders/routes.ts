@@ -1,6 +1,7 @@
 import type { Request, Response, Router } from "express";
 
 import { isDirectLocalhostRequest } from "../httpLocalhost.js";
+import { clearProjectBlockCache } from "../ownerTasks/routes.js";
 import type { OwnerReminderService } from "./service.js";
 
 /**
@@ -9,7 +10,11 @@ import type { OwnerReminderService } from "./service.js";
  */
 export function registerOwnerReminderRoutes(router: Router, service: () => OwnerReminderService): void {
   const guard = (req: Request, res: Response): boolean => {
-    if (isDirectLocalhostRequest(req)) return true;
+    if (isDirectLocalhostRequest(req)) {
+      // The project block names the owner reminders that were sent, so a sent or stopped one makes it old.
+      if (req.method !== "GET") res.on("finish", clearProjectBlockCache);
+      return true;
+    }
     res.status(403).json({ ok: false, error: "owner reminder API is localhost-only" });
     return false;
   };

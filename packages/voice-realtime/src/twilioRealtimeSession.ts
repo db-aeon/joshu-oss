@@ -14,16 +14,13 @@ import {
   PHONE_VAD_THRESHOLD,
   resolveTwilioThinkPassword,
   VOICE_S2S_PROVIDER,
-  voiceSystemPromptFor,
+  PHONE_SYSTEM_PROMPT,
 } from "./config.js";
 import {
-  claimPhoneThinkJob,
-  detachPhoneThinkJob,
   resolveThinkUserQuote,
-  runJoshuThinkDetailed,
+  runJoshuThink,
   speakableWithLinksTexted,
   textAnswerToOwner,
-  waitPhoneThinkJob,
 } from "./brainThink.js";
 import { claimCorrection, detectDeliveryClaim } from "./deliveryClaimGuard.js";
 import { sendWorkClaimNudge, WorkClaimGuard } from "./workClaimGuard.js";
@@ -68,10 +65,8 @@ import { voiceLog, voiceWarn } from "./voiceLog.js";
 import {
   TASK_CHANNEL_TOOL_NAME,
   TASK_STATUS_TOOL_NAME,
-  ownerProjectsOn,
+  newVoiceContext,
   postVoiceTranscript,
-  refreshOwnerProjectsSwitch,
-  VoiceTaskLog,
   VoiceTranscript,
   type OwnerProjectsVoiceContext,
 } from "./ownerProjects.js";
@@ -112,10 +107,6 @@ function textOfferLine(verb: "text" | "email"): string {
 }
 /** A think still running after hang-up is abandoned after this long. */
 const DETACHED_JOB_MAX_MS = 10 * 60_000;
-/** A think answer that outlasted its budget is followed this long (then Joshu delivers it). */
-const LATE_ANSWER_MAX_MS = 10 * 60_000;
-/** Long-poll slice while following a late answer. */
-const LATE_ANSWER_POLL_MS = 20_000;
 /** Wrap-up heard via transcript and via the model's think call count once. */
 const WRAP_UP_DEDUPE_MS = 5_000;
 /** Native end_call: silence after the goodbye before hanging up, and the upper bound. */
@@ -210,10 +201,10 @@ export class TwilioRealtimeSession {
    */
   private modelAudioPlaysUntil = 0;
   private transcript: TranscriptTurn[] = [];
-  /** Switch on: the whole talk (bounded), for the pass over the transcript after the call. */
+  /** The whole talk (bounded), for the pass over the transcript after the call. */
   private fullTranscript = new VoiceTranscript();
-  /** Switch `JOSHU_OWNER_PROJECTS` was on when the call started (change owner-projects). */
-  private ownerProjects: OwnerProjectsVoiceContext | null = null;
+  /** The tasks and the chat of this call (change owner-projects). */
+  private ownerProjects: OwnerProjectsVoiceContext = newVoiceContext("voice", "", "");
   private assistantPartial = "";
   /** Legacy path: the single brain job the handler owns speech for. */
   private activeJob: ActiveJoshuJob | null = null;
@@ -247,8 +238,6 @@ export class TwilioRealtimeSession {
   private ownerMobileOffer: OwnerMobileOffer | undefined;
   /** save_owner_mobile already ran on this call (one try per call). */
   private ownerMobileSaveTried = false;
-  /** Phone think jobs past their budget, followed until the answer lands (jobId → quote). */
-  private lateJobs = new Map<string, { quote?: string }>();
   /** Sends the model claimed while a think job was still running (deliveryClaimGuard). */
   private pendingDeliveryClaims: string[] = [];
   /** Native: work claims that no tool call backs (workClaimGuard). */
@@ -317,24 +306,16 @@ export class TwilioRealtimeSession {
     // The gate authenticated this caller before the stream opened, so the model
     // joins an unlocked call and hears nothing stale. Its context is fetched now
     // and goes into the system instruction at setup.
-    // The switch is read once for the call; the read below keeps it fresh for the next call.
-    this.ownerProjects = ownerProjectsOn()
-      ? { channel: "voice", chatId: callSid, callId: callSid, tasks: new VoiceTaskLog() }
-      : null;
+    this.ownerProjects = newVoiceContext("voice", callSid, callSid);
     this.fullTranscript = new VoiceTranscript();
-    void refreshOwnerProjectsSwitch();
-    voiceLog(callSid, "owner-projects", this.ownerProjects ? "switch on: voice scribe" : "switch off");
-    this.openerPromise = fetchOpener(callSid, metadata.gate.mode, undefined, {
-      ownerProjects: Boolean(this.ownerProjects),
-    });
+    this.openerPromise = fetchOpener(callSid, metadata.gate.mode);
     voiceLog(callSid, "gate", `stream unlocked by gate via=${metadata.gate.via} mode=${metadata.gate.mode}`);
 
     const provider = voiceS2sProviderLabel();
     this.s2s = createVoiceS2sClient(
       {
         audioFormat: "pcmu",
-        systemPrompt: voiceSystemPromptFor("phone", Boolean(this.ownerProjects)),
-        ownerProjects: Boolean(this.ownerProjects),
+        systemPrompt: PHONE_SYSTEM_PROMPT,
         systemPromptExtra: this.openerPromise.then((opener) =>
           buildOpenerContext(metadata.gate.mode, opener, this.ownerMobileOffer),
         ),
@@ -503,7 +484,6 @@ export class TwilioRealtimeSession {
     // must not throw away work the caller asked for (e.g. "email me that").
     this.detachActiveJob();
     this.detachNativeJobs();
-    this.detachLateJobs();
     this.dictation = null;
     this.passOverTranscript();
     voiceLog(this.callSid, "twilio", "stream close", this.metrics);
@@ -916,7 +896,7 @@ export class TwilioRealtimeSession {
     if (!this.nativeTools) return;
     const nudge = this.workClaims.onInteractionEnd({
       functionCalls,
-      toolRunning: this.hasPendingJob() || this.lateJobs.size > 0,
+      toolRunning: this.hasPendingJob(),
       callEnding: this.hangingUp || this.endCallRequested || this.hangUpAfterSpeech,
     });
     sendWorkClaimNudge(this.s2s, this.callSid, nudge);
@@ -924,12 +904,11 @@ export class TwilioRealtimeSession {
 
   /** A send claimed while the answer is still being worked on is a guess. */
   private checkDeliveryClaim(text: string, source: ResponseSpeechReason): void {
-    // Joshu's own relays (late answers, updates) carry real send notes.
+    // Joshu's own relays (updates of background work) carry real send notes.
     if (!this.nativeTools || source === "hermes_inject") return;
     const toolPending = [...this.nativeJobs.values()].some((job) => !job.detached);
-    // A finished result can back a claim — unless the answer is still coming ("working").
-    const pending = this.lateJobs.size > 0 || (toolPending && source !== "function_result");
-    if (!pending) return;
+    // A finished result can back a claim.
+    if (!toolPending || source === "function_result") return;
     const claim = detectDeliveryClaim(text);
     if (!claim) return;
     this.pendingDeliveryClaims.push(claim);
@@ -940,8 +919,8 @@ export class TwilioRealtimeSession {
   }
 
   /** Correction to attach to a result that does not back an earlier claim (clears the claims). */
-  private takeClaimCorrection(answer: string, delivered: import("./brainThink.js").DeliveredFact[] | undefined): string | undefined {
-    const correction = claimCorrection(this.pendingDeliveryClaims, answer, delivered);
+  private takeClaimCorrection(answer: string): string | undefined {
+    const correction = claimCorrection(this.pendingDeliveryClaims, answer);
     this.pendingDeliveryClaims = [];
     return correction;
   }
@@ -1043,10 +1022,10 @@ export class TwilioRealtimeSession {
   private logSpeechWhileToolPending(text: string, source: ResponseSpeechReason): void {
     if (!this.nativeTools || source === "function_result") return;
     const pending = [...this.nativeJobs.values()].filter((job) => !job.detached);
-    if (pending.length === 0 && this.lateJobs.size === 0) return;
+    if (pending.length === 0) return;
     voiceLog(this.callSid, "eval", "owner-fact-before-result candidate", {
       spoke: text.slice(0, 300),
-      pendingTools: [...pending.map((job) => job.tool), ...[...this.lateJobs.keys()].map(() => "think(late)")],
+      pendingTools: pending.map((job) => job.tool),
     });
   }
 
@@ -1092,12 +1071,12 @@ export class TwilioRealtimeSession {
   }
 
   /**
-   * Switch on: the call ended, so Joshu gets the whole talk. Joshu records the owner turns and runs
+   * The call ended, so Joshu gets the whole talk. Joshu records the owner turns and runs
    * one pass that makes a task for each request that the call did not start (capability voice-scribe).
    */
   private passOverTranscript(): void {
     const ctx = this.ownerProjects;
-    if (!ctx || !this.fullTranscript.ownerSpoke) return;
+    if (!this.fullTranscript.ownerSpoke) return;
     const transcript = this.fullTranscript;
     this.fullTranscript = new VoiceTranscript();
     void postVoiceTranscript(ctx, transcript).then((ok) => {
@@ -1259,11 +1238,7 @@ export class TwilioRealtimeSession {
       return;
     }
 
-    // task_channel and task_status are declared only while the switch is on.
-    const nativeJobTool =
-      this.nativeTools &&
-      NATIVE_JOB_TOOL_NAMES.has(toolName) &&
-      ((toolName !== TASK_CHANNEL_TOOL_NAME && toolName !== TASK_STATUS_TOOL_NAME) || Boolean(this.ownerProjects));
+    const nativeJobTool = this.nativeTools && NATIVE_JOB_TOOL_NAMES.has(toolName);
     if (toolName !== "think" && !nativeJobTool) {
       // Not declared to the model on PSTN (see PHONE_TOOL_NAMES) — hallucinated call.
       voiceWarn(this.callSid, "tool", `unsupported tool on phone: ${call.name}`);
@@ -1575,17 +1550,17 @@ export class TwilioRealtimeSession {
     this.metrics.joshuJobCount += 1;
 
     const ref = { callSid: this.callSid, jobId, presentation: "phone" as const };
-    const ownerProjects = this.ownerProjects ?? undefined;
+    const ownerProjects = this.ownerProjects;
     const request: NativeToolRequest =
-      tool === TASK_STATUS_TOOL_NAME && ownerProjects
+      tool === TASK_STATUS_TOOL_NAME
         ? { kind: "task_status", args: params.args }
-        : tool === TASK_CHANNEL_TOOL_NAME && ownerProjects
+        : tool === TASK_CHANNEL_TOOL_NAME
         ? { kind: "task_channel", args: params.args, ownerProjects }
         : tool === "start_task"
         ? {
             kind: "start_task",
             task: {
-              ...ref,
+              jobId,
               title: this.sanitizeTextForThinkContext(String(params.args.title ?? "")),
               objective: this.sanitizeTextForThinkContext(
                 String(params.args.objective ?? params.userQuote ?? params.summary),
@@ -1623,12 +1598,6 @@ export class TwilioRealtimeSession {
     const elapsedMs = Math.round(performance.now() - t0);
 
     if (job.detached) {
-      if (outcome.jobId) {
-        // Joshu's inline job: the owner outbox delivers it (texted — the call is over).
-        const handed = await detachPhoneThinkJob(outcome.jobId);
-        voiceLog(this.callSid, "joshu", `detached job=${job.jobId} → Joshu delivers`, { inlineJob: outcome.jobId, handed });
-        return;
-      }
       // Queue confirmations and errors are not worth a text; real answers are.
       if (outcome.source !== "hermes") return;
       const texted = await textAnswerToOwner(outcome.rawText);
@@ -1636,17 +1605,8 @@ export class TwilioRealtimeSession {
       return;
     }
 
-    if (outcome.pending && outcome.jobId) {
-      voiceLog(this.callSid, "turn", `#${this.turn} THINK WORKING job=${job.jobId} ms=${elapsedMs} — past budget, following`, {
-        inlineJob: outcome.jobId,
-      });
-      this.s2s?.sendFunctionResult(job.callId, outcome.result);
-      this.followLateAnswer(outcome.jobId, request.kind === "think" ? request.think.userQuote : undefined);
-      return;
-    }
-
     if (outcome.result.status === "done") {
-      const correction = this.takeClaimCorrection(outcome.rawText, outcome.delivered);
+      const correction = this.takeClaimCorrection(outcome.rawText);
       if (correction) outcome.result = { ...outcome.result, correction };
     }
 
@@ -1657,61 +1617,6 @@ export class TwilioRealtimeSession {
       { preview: JSON.stringify(outcome.result).slice(0, 200) },
     );
     this.s2s?.sendFunctionResult(job.callId, outcome.result);
-  }
-
-  /**
-   * A phone think outlasted its budget: wait for Joshu's job, then speak the
-   * answer at the next idle moment. If the call cannot take it (ended, or the
-   * job was delivered elsewhere), Joshu's owner outbox has it.
-   */
-  private followLateAnswer(jobId: string, quote?: string): void {
-    this.lateJobs.set(jobId, { quote });
-    const startedAt = Date.now();
-    void (async () => {
-      try {
-        let job = await waitPhoneThinkJob(jobId, LATE_ANSWER_POLL_MS);
-        while (job.status === "running" && this.lateJobs.has(jobId) && Date.now() - startedAt < LATE_ANSWER_MAX_MS) {
-          job = await waitPhoneThinkJob(jobId, LATE_ANSWER_POLL_MS);
-        }
-        if (!this.lateJobs.has(jobId) || !this.s2s) return; // call ended — detached in close()
-        if (job.status === "running") {
-          this.lateJobs.delete(jobId);
-          await detachPhoneThinkJob(jobId);
-          return;
-        }
-        const claimed = await claimPhoneThinkJob(jobId);
-        this.lateJobs.delete(jobId);
-        if (!claimed.claimed || !this.s2s) {
-          voiceLog(this.callSid, "joshu", `late answer job=${jobId} not claimed (delivered elsewhere)`);
-          return;
-        }
-        const answer =
-          claimed.status === "done"
-            ? claimed.answer?.trim() || "I couldn't find an answer to that."
-            : "I couldn't finish that one — ask me again in a moment.";
-        const correction = this.takeClaimCorrection(answer, claimed.delivered);
-        voiceLog(this.callSid, "turn", `#${this.turn} THINK DONE (late) inlineJob=${jobId} ms=${Date.now() - startedAt}`, {
-          preview: answer.slice(0, 200),
-          delivered: claimed.delivered,
-          corrected: Boolean(correction),
-        });
-        this.s2s.injectAssistantMessage(correction ? `${correction}
-
-${answer}` : answer, "late_answer");
-      } catch (error) {
-        voiceWarn(this.callSid, "joshu", `late answer job=${jobId} failed`, { error: (error as Error).message });
-        if (this.lateJobs.delete(jobId)) await detachPhoneThinkJob(jobId);
-      }
-    })();
-  }
-
-  /** Call ended: Joshu delivers every answer still being followed (owner outbox). */
-  private detachLateJobs(): void {
-    for (const jobId of this.lateJobs.keys()) {
-      voiceLog(this.callSid, "joshu", `late answer job=${jobId} — call ended, Joshu delivers`);
-      void detachPhoneThinkJob(jobId);
-    }
-    this.lateJobs.clear();
   }
 
   /** Call ended mid-tool: let native jobs finish and text their answers (bounded). */
@@ -1755,7 +1660,7 @@ ${answer}` : answer, "late_answer");
     const { abort } = job;
     const t0 = performance.now();
     try {
-      const result = await runJoshuThinkDetailed({
+      const answer = await runJoshuThink({
         callSid: this.callSid,
         jobId: params.jobId,
         intent: params.intent,
@@ -1763,25 +1668,21 @@ ${answer}` : answer, "late_answer");
         userQuote: params.userQuote,
         signal: abort.signal,
         presentation: "phone",
-        ownerProjects: Boolean(this.ownerProjects),
       });
       if (abort.signal.aborted) return;
       const elapsedMs = Math.round(performance.now() - t0);
 
       if (job.detached) {
-        // Broker intake lines ("I'll call you back…") are not worth a text.
-        if (result.source !== "hermes") return;
-        const texted = await textAnswerToOwner(result.text);
+        const texted = await textAnswerToOwner(answer);
         voiceLog(this.callSid, "joshu", `detached job=${params.jobId} finished ms=${elapsedMs}`, { texted });
         return;
       }
 
       // Links cannot be spoken: Joshu texts them and returns speakable text.
-      const spoken =
-        result.source === "hermes" ? await speakableWithLinksTexted(result.text) : result.text;
+      const spoken = await speakableWithLinksTexted(answer);
       if (abort.signal.aborted) return;
       if (job.detached) {
-        await textAnswerToOwner(result.text);
+        await textAnswerToOwner(answer);
         return;
       }
       voiceLog(this.callSid, "turn", `#${this.turn} THINK DONE job=${params.jobId} ms=${elapsedMs} → injecting`, {

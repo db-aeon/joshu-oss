@@ -4,12 +4,12 @@ description: EA chat and crons. Mail workers use ea-mail-*.
 metadata:
   hermes:
     category: executive-assistant
-    version: "3.0.0"
+    version: "3.0.1"
 ---
 
 # EA Playbook — chat and crons
 
-Joshu mirrors mail every **10 minutes** (`connectors/mail/…`) and creates **`Triage/*.stub.md`** stubs plus one **`ea-mail-ingress`** Kanban task per actionable message. Mail ingress workers **file** each email — skill **`ea-mail-ingress`**. Mail track workers and the filing rules — skill **`ea-mail-track`**. **Scheduling** is a **child workflow** after filing (`ea-scheduling` + `scheduling_*` MCP). **Owner→agent asks** (non-meeting) spawn **`ea-owner-reply`** via **`owner_reply_*` MCP** — ingest no longer opens `ea-sched-ingress`.
+Joshu mirrors mail every **10 minutes** (`connectors/mail/…`) and creates **`Triage/*.stub.md`** stubs plus one **`ea-mail-ingress`** Kanban task per actionable message. Mail ingress workers **file** each email — skill **`ea-mail-ingress`**. Mail track workers and the filing rules — skill **`ea-mail-track`**. **Scheduling** is a **child workflow** after filing (`ea-scheduling` + `scheduling_*` MCP). An email of the owner to you alone is a companion turn, not a mail ingress task.
 
 Layout: `docs/executive-assistant.md` · `docs/executive-assistant.md#gtd-workspace` · `${JOSHU_FILES_ROOT}/FILING.md`
 

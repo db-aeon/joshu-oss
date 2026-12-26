@@ -1,10 +1,10 @@
 ---
 name: joshu-manual
-description: How Joshu works or how to use it: read the online manual.
+description: "How Joshu works or how to use it: read the online manual."
 metadata:
   hermes:
     category: joshu
-    version: "1.1.0"
+    version: "1.1.1"
 ---
 
 # Joshu user's manual

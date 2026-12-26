@@ -127,6 +127,11 @@ export type OwnerOutboxTaskFields = {
   handoff?: { brokerItemId: string; at: string };
 };
 
+/** A question or a nudge about a task: jChat shows it only while the task waits on the owner. */
+export function isTaskQuestion(item: OwnerOutboxItem): boolean {
+  return Boolean(item.task?.taskId) && (item.task?.kind === "question" || item.task?.kind === "nudge");
+}
+
 export type OwnerOutboxSmsPending = {
   /** Twilio message SID of each SMS part. */
   sids: string[];

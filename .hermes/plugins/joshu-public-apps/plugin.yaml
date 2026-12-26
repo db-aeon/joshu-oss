@@ -1,0 +1,12 @@
+name: joshu-public-apps
+version: 1.0.0
+description: Public apps (change public-apps). Make a public app, rename it, restart it, make a preview link for the owner, ask the owner to put it online, read its status, take it offline, and delete it. Skill public-apps has the rules for the code of a public app.
+provides_tools:
+  - public_app_create
+  - public_app_rename
+  - public_app_restart
+  - public_app_preview_link
+  - public_app_publish
+  - public_app_status
+  - public_app_offline
+  - public_app_delete

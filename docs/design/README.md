@@ -18,7 +18,7 @@ Tokens and base styles live under [`packages/design-system/`](../../packages/des
 
 Vite subservices import typography → tokens → base, then local `styles.css`.
 
-jChat (`apps/hermes-chat`) is the exception: it uses the newer tokens in `packages/design-system/box-ui/` with Tailwind 4, and it serves Inter and JetBrains Mono itself. See [`../technical-reference/jchat.md`](../technical-reference/jchat.md).
+jChat (`packages/jchat`, `apps/hermes-chat`) and the Office panel (`apps/office`) are the exception. The chat uses the newer tokens in `packages/design-system/box-ui/` with Tailwind 4, and it serves Inter and JetBrains Mono itself. See [`../technical-reference/jchat.md`](../technical-reference/jchat.md).
 
 After changing the package, run:
 

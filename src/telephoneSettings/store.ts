@@ -10,7 +10,7 @@ import path from "node:path";
 import { joshuConfigDir } from "../nylas/paths.js";
 
 export type TelephoneSettings = {
-  /** E.164 (e.g. +17625839074). Optional override when not in instance.env. */
+  /** E.164 (e.g. +15555550123). Optional override when not in instance.env. */
   phoneNumber?: string;
   /** Spoken unlock passphrase for PSTN think/Hermes. */
   thinkPassword?: string;

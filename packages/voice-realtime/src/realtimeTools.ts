@@ -102,17 +102,18 @@ export const REALTIME_TOOL_DEFINITIONS = [
 /**
  * Native async path (Gemini 3.8 Live): `think` runs in the background and its result comes back
  * as a function response the model speaks, so a brief natural ack is fine — inventing the answer
- * is not.
+ * is not. `think` is for a quick answer only, and `start_task` makes a task on Kanban for
+ * everything else (change owner-projects).
  */
 const NATIVE_THINK_DESCRIPTION =
-  "Ask your brain (Hermes: files, calendar, email, memory, desktop, past work) for ANY information about the owner, or a quick personal action that finishes in about a minute. You know nothing about the owner without this tool — never guess personal data. Runs in the background: you may say one short natural line like \"Let me check\", but never state owner facts until the result arrives. Also call it for follow-ups on queued work (status, answers to its questions, changes, \"never mind\"). Do NOT use for general world knowledge, or for long multi-step work — use start_task for that.";
+  "Ask your brain (Hermes: files, calendar, email, memory, contacts, and the tasks of the owner) for a QUICK answer about the owner: one quick look, such as the next meeting or one email. You know nothing about the owner without this tool — never guess personal data. Runs in the background: you may say one short natural line like \"Let me check\", but never state owner facts until the result arrives. Also call it for follow-ups on a task (its status, an answer to its question, a change, \"never mind\"). Do NOT use it for general world knowledge, or for anything that is not a quick answer — use start_task for that.";
 
-/** Native async path only — long work goes straight to a durable background job. */
+/** Native async path only. */
 const START_TASK_TOOL = {
   type: "function" as const,
   name: "start_task",
   description:
-    "Start a long background task for the owner: multi-site browsing, travel search or booking, multi-step research, anything that will take more than about a minute. Joshu queues it as a background job and reports back later (phone: a callback; chat: a message). Returns right away with a confirmation to relay. Do NOT use for quick lookups about the owner (use think) or for follow-ups on a job that is already running (use think).",
+    "Start a task for the owner for anything that is not a quick answer: booking, sending, buying, browsing several sites, research, a change in an account, anything that takes more than a quick look. Joshu files the task on the project board of the right project and a worker does it in the background. Returns within a second with the task id and the project. Then tell the owner that you started on it and keep the conversation going; never wait on the work. Do NOT use it for a quick answer (use think), or for a request that already has a task (use think to add to it).",
   parameters: {
     type: "object",
     properties: {
@@ -155,30 +156,12 @@ const NATIVE_TOOL_DEFINITIONS: Array<Record<string, unknown> & { name: string }>
 ];
 
 /**
- * Native path while switch `JOSHU_OWNER_PROJECTS` is on (change owner-projects): `think` is for a
- * quick answer only, and `start_task` makes a task on Kanban for everything else.
- */
-const OWNER_PROJECTS_THINK_DESCRIPTION =
-  "Ask your brain (Hermes: files, calendar, email, memory, contacts, and the tasks of the owner) for a QUICK answer about the owner: one quick look, such as the next meeting or one email. You know nothing about the owner without this tool — never guess personal data. Runs in the background: you may say one short natural line like \"Let me check\", but never state owner facts until the result arrives. Also call it for follow-ups on a task (its status, an answer to its question, a change, \"never mind\"). Do NOT use it for general world knowledge, or for anything that is not a quick answer — use start_task for that.";
-
-const OWNER_PROJECTS_START_TASK_DESCRIPTION =
-  "Start a task for the owner for anything that is not a quick answer: booking, sending, buying, browsing several sites, research, a change in an account, anything that takes more than a quick look. Joshu files the task on the project board of the right project and a worker does it in the background. Returns within a second with the task id and the project. Then tell the owner that you started on it and keep the conversation going; never wait on the work. Do NOT use it for a quick answer (use think), or for a request that already has a task (use think to add to it).";
-
-const OWNER_PROJECTS_NATIVE_TOOL_DEFINITIONS: Array<Record<string, unknown> & { name: string }> = [
-  ...REALTIME_TOOL_DEFINITIONS.map((tool) =>
-    tool.name === "think" ? { ...tool, description: OWNER_PROJECTS_THINK_DESCRIPTION } : tool,
-  ),
-  { ...START_TASK_TOOL, description: OWNER_PROJECTS_START_TASK_DESCRIPTION },
-];
-
-/**
- * Phone only, while the switch is on (change owner-direct-channels): `start_task` takes the channel
+ * Phone only (change owner-direct-channels): `start_task` takes the channel
  * that the owner named with the request. A task from jChat comes back in jChat, so the screen
  * keeps the tool without it.
  */
 const PHONE_START_TASK_TOOL: Record<string, unknown> & { name: string } = {
   ...START_TASK_TOOL,
-  description: OWNER_PROJECTS_START_TASK_DESCRIPTION,
   parameters: {
     ...START_TASK_TOOL.parameters,
     properties: {
@@ -210,14 +193,11 @@ export const PHONE_TOOL_NAMES = [
 ] as const;
 
 export type RealtimeToolOptions = {
-  /** Native async path: native `think` description + `start_task`. */
-  nativeAsyncTools?: boolean;
   /**
-   * Switch `JOSHU_OWNER_PROJECTS` is on (native path only): owner-projects descriptions of
-   * `think` and `start_task`, and `task_channel` with `send_by` on `start_task` when the surface
-   * names `task_channel` (phone).
+   * Native async path: native `think` description, `start_task`, and `task_status`, and
+   * `task_channel` with `send_by` on `start_task` when the surface names `task_channel` (phone).
    */
-  ownerProjects?: boolean;
+  nativeAsyncTools?: boolean;
 };
 
 /** Base tool definitions filtered to `names` (all when omitted), plus app-specific extras. */
@@ -227,19 +207,17 @@ export function selectRealtimeTools(
   options: RealtimeToolOptions = {},
 ): Array<Record<string, unknown>> {
   const defs: Array<Record<string, unknown> & { name: string }> = options.nativeAsyncTools
-    ? options.ownerProjects
-      ? OWNER_PROJECTS_NATIVE_TOOL_DEFINITIONS
-      : NATIVE_TOOL_DEFINITIONS
+    ? NATIVE_TOOL_DEFINITIONS
     : REALTIME_TOOL_DEFINITIONS;
-  // Opt-in too: only the phone records a named channel, and only while the switch is on.
-  const namedChannels = Boolean(options.nativeAsyncTools && options.ownerProjects && names?.includes(TASK_CHANNEL_TOOL_NAME));
+  // Opt-in too: only the phone records a named channel.
+  const namedChannels = Boolean(options.nativeAsyncTools && names?.includes(TASK_CHANNEL_TOOL_NAME));
   const selected = names ? defs.filter((tool) => names.includes(tool.name)) : defs;
   const base = namedChannels ? selected.map((tool) => (tool.name === "start_task" ? PHONE_START_TASK_TOOL : tool)) : selected;
   // Opt-in only: a surface that implements hang-up has to name it.
   const endCall = options.nativeAsyncTools && names?.includes("end_call") ? [END_CALL_TOOL] : [];
   const taskChannel = namedChannels ? [TASK_CHANNEL_TOOL] : [];
-  // A fast read of the task list for status questions, on every surface while the switch is on.
-  const taskStatus = options.nativeAsyncTools && options.ownerProjects ? [TASK_STATUS_TOOL] : [];
+  // A fast read of the task list for status questions, on every surface.
+  const taskStatus = options.nativeAsyncTools ? [TASK_STATUS_TOOL] : [];
   return [...base, ...endCall, ...taskChannel, ...taskStatus, ...extraTools];
 }
 

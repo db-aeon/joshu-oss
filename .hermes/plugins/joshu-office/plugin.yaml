@@ -1,0 +1,6 @@
+name: joshu-office
+version: 1.0.0
+description: Read the Word, Excel, or PowerPoint file that the owner has open in the Office app, and suggest changes that the owner approves or denies.
+provides_tools:
+  - office_read
+  - office_suggest

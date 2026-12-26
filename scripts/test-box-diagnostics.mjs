@@ -119,6 +119,113 @@ db.commit()
 `, join(home, "kanban/boards/ea-mail-ingress/kanban.db")]);
 const runProbe = (...args) =>
   JSON.parse(execFileSync("python3", ["-c", DIAGNOSTICS_PROBE, ...args], { env: { ...process.env, HERMES_HOME: home }, encoding: "utf8" }));
+
+// Query public_apps (change public-apps, spec box-diagnostics): the public apps, the host test, and
+// the count of temporary tunnels, with no app passcode, no preview link, and no secret.
+{
+  const state = mkdtempSync(join(tmpdir(), "box-diagnostics-public-apps-"));
+  const proc = join(state, "proc");
+  const runPublicApps = () =>
+    JSON.parse(
+      execFileSync("python3", ["-c", DIAGNOSTICS_PROBE, "public_apps"], {
+        env: { ...process.env, HERMES_HOME: home, JOSHU_STATE_DIR: state, JOSHU_DIAGNOSTICS_PROC: proc },
+        encoding: "utf8",
+      }),
+    );
+  // A box that never had a public app: an empty answer, not an error.
+  mkdirSync(proc);
+  const empty = runPublicApps();
+  assert.deepEqual(empty.apps, []);
+  assert.equal(empty.service.running, false);
+  assert.equal(empty.hostTest, null);
+  assert.equal(empty.temporaryTunnels, 0);
+
+  const day = (back) => {
+    const d = new Date(Date.now() - back * 86_400_000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  mkdirSync(join(state, "public-apps"));
+  writeFileSync(
+    join(state, "public-apps/apps.json"),
+    JSON.stringify({
+      version: 1,
+      nextUid: 20002,
+      apps: [
+        {
+          name: "shipping-calculator",
+          uid: 20000,
+          hostname: "maya-shipping-calculator.box.joshu.me",
+          state: "online",
+          access: "passcode",
+          passcode: { hash: "PASSCODE-HASH", salt: "PASSCODE-SALT", version: 2 },
+          previewLinks: [{ tokenHash: "PREVIEW-HASH", expiresAt: "2999-01-01T00:00:00Z" }],
+          restartNonce: 3,
+        },
+        { name: "price-quotes", uid: 20001, hostname: "maya-price-quotes.box.joshu.me", state: "offline", previewLinks: [], restartNonce: 0 },
+      ],
+      openDeletes: [],
+    }),
+  );
+  writeFileSync(
+    join(state, "public-apps/status.json"),
+    JSON.stringify({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      pid: 1,
+      host: { ok: true, checkedAt: "2026-12-20T00:00:00Z" },
+      apps: {
+        "shipping-calculator": {
+          running: true,
+          answering: true,
+          failing: false,
+          starts: 4,
+          restartsLastDay: 3,
+          restartNonce: 3,
+          lastExit: { at: "2026-12-20T01:00:00Z", code: 1, reason: "memory" },
+          memoryMb: 120,
+          visitorsToday: 4,
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(state, "public-apps/visitors.json"),
+    JSON.stringify({ version: 1, days: { [day(0)]: { "shipping-calculator": 4 }, [day(2)]: { "shipping-calculator": 9, "price-quotes": 1 }, [day(20)]: { "shipping-calculator": 50 } } }),
+  );
+  // The tunnel of the box has a token and no --url. A temporary tunnel has --url.
+  const cmdline = (pid, argv) => {
+    mkdirSync(join(proc, String(pid)));
+    writeFileSync(join(proc, String(pid), "cmdline"), `${argv.join("\0")}\0`);
+  };
+  cmdline(10, ["cloudflared", "tunnel", "--no-autoupdate", "run"]);
+  cmdline(11, ["/usr/local/bin/cloudflared", "tunnel", "--url", "http://127.0.0.1:8766"]);
+  cmdline(12, ["python3", "serve.py", "--url", "x"]);
+
+  const answer = runPublicApps();
+  assert.equal(answer.service.running, true);
+  assert.deepEqual(answer.hostTest, { ok: true, reason: null, checkedAt: "2026-12-20T00:00:00Z" });
+  assert.equal(answer.temporaryTunnels, 1);
+  const [calculator, quotes] = answer.apps;
+  assert.equal(calculator.state, "online");
+  assert.equal(calculator.access, "passcode");
+  assert.equal(calculator.failing, false);
+  assert.equal(calculator.restartsLastDay, 3);
+  assert.deepEqual(calculator.lastStop, { at: "2026-12-20T01:00:00Z", reason: "memory" });
+  assert.equal(Object.keys(calculator.visitors).length, 7, "the visitors of each of the last 7 days");
+  assert.equal(calculator.visitors[day(0)], 4);
+  assert.equal(calculator.visitors[day(2)], 9);
+  assert.equal(calculator.visitors[day(1)], 0);
+  assert.equal(quotes.state, "offline");
+  assert.equal(quotes.running, false);
+  const text = JSON.stringify(answer);
+  for (const hidden of ["PASSCODE-HASH", "PASSCODE-SALT", "PREVIEW-HASH", "passcode\":{", "previewLinks", "tokenHash", "uid"]) {
+    assert.ok(!text.includes(hidden), `the answer does not hold ${hidden}`);
+  }
+  assert.deepEqual(parseDiagnosticsPayload({ queries: [{ query: "public_apps" }] }), [{ query: "public_apps", args: {} }]);
+  assert.throws(() => parseDiagnosticsPayload({ queries: [{ query: "public_apps", args: { name: "x" } }] }), /no argument/);
+  console.log("ok public_apps query");
+}
+
 const probeCron = runProbe("cron_jobs");
 assert.equal(probeCron.jobs[0].name, "EA morning");
 assert.equal(probeCron.jobs[0].prompt, undefined, "the probe drops the prompt of a cron job");

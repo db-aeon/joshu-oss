@@ -91,6 +91,11 @@ See [excalidraw-sandbox.md](excalidraw-sandbox.md). Markdown **file** editing is
 | **Upstream** | [ONLYOFFICE/DocumentServer](https://github.com/ONLYOFFICE/DocumentServer), tag `v10.0.0` |
 | **In the image** | Debian package `onlyoffice-documentserver` 10.0.0, installed unchanged (`deploy/Dockerfile`, `ONLYOFFICE_VERSION`) |
 | **License** | AGPL v3. No trademark rights are granted; the editor keeps the ONLYOFFICE name and logo |
+| **Joshu changes** | None. The editor loads one plugin of ours, the office bridge, from `apps/office/public/bridge/`. It is Joshu code under the license of this repository, and its [README](../apps/office/public/bridge/README.md) lists the editor functions that it uses outside the documented plugin interface |
+
+The three blank files in `arozos/new-files/` are the files `new/en-US/new.docx`, `new.xlsx`, and `new.pptx` of [ONLYOFFICE/document-templates](https://github.com/ONLYOFFICE/document-templates) (Apache License 2.0), with other file names and no other change. The Office app and the menu **New** of the desktop copy them for a new file.
+
+Before you change `ONLYOFFICE_VERSION`, run `npm run test:office-bridge` and `npm run test:office-panel` against a container of the new version.
 
 See [office-arozos-app.md](office-arozos-app.md) and [technical-reference/office-editor.md](technical-reference/office-editor.md).
 
@@ -151,8 +156,8 @@ Applied automatically via `npm run prepare`.
 | **Tango PNG library** | Public domain |
 | **`arozos/icons/telephone.png`** (Telephone app) | **CC BY-SA 3.0 US** — `call-start` from the [GNOME icon theme](https://github.com/GNOME/adwaita-icon-theme), © GNOME Project ([source](https://commons.wikimedia.org/wiki/File:Gnome-call-start.svg)). Tango has no handset glyph. |
 | **Inter** and **JetBrains Mono** fonts (jChat, `apps/hermes-chat`) | **SIL Open Font License 1.1**. The font files come from the npm packages `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`, and the box serves them with the jChat window. |
-| **shadcn/ui** components (jChat, `apps/hermes-chat/src/components/ui/`) | **MIT**. Copied from the shadcn/ui registry and changed to the box UI tokens. Each file names its source. |
-| **Beautiful UI** (jChat step card, `apps/hermes-chat/src/parts.tsx`) | **MIT**, © 2026 Shane Levine. The step card follows the row pattern of the component Tool Chips; the code is written for jChat. |
+| **shadcn/ui** components (jChat, `packages/jchat/src/components/ui/`) | **MIT**. Copied from the shadcn/ui registry and changed to the box UI tokens. Each file names its source. |
+| **Beautiful UI** (jChat step card, `packages/jchat/src/parts.tsx`) | **MIT**, © 2026 Shane Levine. The step card follows the row pattern of the component Tool Chips; the code is written for jChat. |
 | **Newsreader**, **Work Sans**, and **Silkscreen** fonts (Research reports, `src/research/fonts.ts`) | **SIL Open Font License 1.1**. The Latin font files come from the npm packages `@fontsource-variable/newsreader`, `@fontsource/work-sans`, and `@fontsource/silkscreen`, and each Research report embeds them. |
 
 ---

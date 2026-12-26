@@ -48,12 +48,7 @@ EXTRA_TURN = (
     "Before the document is finished, these steps of the skill are missing:\n{items}\n"
     "Do these steps now, update the document in final/ when a step changes it, and reply with what you changed."
 )
-NEXT_NEEDS_OWNER_CHAT = (
-    "The skill is waiting for the owner. Send `reply` to the owner word for word and end your turn. "
-    "Do not answer it yourself and do not approve it for the owner. When the owner answers, call "
-    "run_skill with run_id = \"{run_id}\" and request = the answer of the owner, word for word."
-)
-NEXT_NEEDS_OWNER_TASK = (
+NEXT_NEEDS_OWNER = (
     "The skill is waiting for the owner. Call kanban_block with kind \"needs_input\" and reason = `reply` "
     "word for word, also when it is long: `reply` is the one question of this task, so do not shorten or "
     "summarize it. Do not answer it yourself and do not approve it for the owner. When the task "
@@ -61,10 +56,6 @@ NEXT_NEEDS_OWNER_TASK = (
     "run_id = \"{run_id}\" and request = that answer, word for word."
 )
 NEXT_DONE = (
-    "The document is done. Give the owner the first path of `documents` on the first line, then a "
-    "summary of two or three sentences from `reply`. Do not open, read, or change the document."
-)
-NEXT_DONE_TASK = (
     "The document is done. Complete the task with kanban_complete: the summary starts with the first path "
     "of `documents` on the first line, then two or three sentences from `reply`. Do not open, read, or "
     "change the document, and do no more work on it."
@@ -79,8 +70,8 @@ TASK_RUN_WAITS = (
     "with run_id = \"{run_id}\" and request = the answer of the owner (the newest comment of the task "
     "that starts with \"Owner answer:\"), word for word."
 )
-OWNER_PROJECTS_REFUSAL = (
-    "On this box, a skill run is the work on a task, not a chat turn. Start a task for the request of "
+CHAT_TURN_REFUSAL = (
+    "A skill run is the work on a task, not a chat turn. Start a task for the request of "
     "the owner with task_start; the work on the task calls run_skill."
 )
 
@@ -112,10 +103,6 @@ def owner_desktop() -> Path:
         return Path(resolve_agent_cwd())
     except Exception:  # noqa: BLE001 - outside Hermes (tests), use the working folder
         return Path.cwd()
-
-
-def owner_projects_on() -> bool:
-    return bool(re.fullmatch(r"(1|true|yes|on)", os.environ.get("JOSHU_OWNER_PROJECTS", "").strip(), re.I))
 
 
 def in_task() -> bool:
@@ -312,8 +299,8 @@ def run_skill(args: dict, **_: Any) -> str:
     run_id = str(args.get("run_id") or "").strip()
     if not request:
         return _error("request is empty")
-    if owner_projects_on() and not in_task():
-        return _error(OWNER_PROJECTS_REFUSAL)
+    if not in_task():
+        return _error(CHAT_TURN_REFUSAL)
 
     if run_id:
         record = load_records().get(run_id) if _RUN_ID.match(run_id) else None
@@ -393,9 +380,9 @@ def run_skill(args: dict, **_: Any) -> str:
                 [m["id"] for m in missed])
 
     if record["state"] == "done":
-        nxt = (NEXT_DONE_TASK if in_task() else NEXT_DONE) + (NEXT_MISSED.format(steps=", ".join(m["id"] for m in missed)) if missed else "")
+        nxt = NEXT_DONE + (NEXT_MISSED.format(steps=", ".join(m["id"] for m in missed)) if missed else "")
     else:
-        nxt = (NEXT_NEEDS_OWNER_TASK if in_task() else NEXT_NEEDS_OWNER_CHAT).format(run_id=run_id)
+        nxt = NEXT_NEEDS_OWNER.format(run_id=run_id)
     return json.dumps({
         "ok": True, "run_id": run_id, "state": record["state"], "reply": reply, "documents": documents,
         "missed_steps": missed, "seconds": round(time.time() - t0), "cost_usd": record["cost_usd"], "next": nxt,

@@ -302,6 +302,27 @@ def _find_by_idempotency(
 
 
 def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Run one action with the board of the payload as the current board of Hermes.
+
+    Hermes code that does not get the board as an argument reads it with
+    ``get_current_board()``: the unblock-loop breaker (``_route_block``, which the Joshu patch
+    changes for EA, project, and team boards) and the Kanban hook events. Without the pin, that
+    code sees board ``default`` for each action of the Kanban bridge, and a task of a project
+    board that is blocked two times in a row moves to ``triage`` (change
+    owner-task-single-worker). The Hermes command line, the dashboard, and the dispatcher pin the
+    board in the same way.
+    """
+    from hermes_cli import kanban_db
+
+    board = str(payload.get("board") or "").strip()
+    scope = getattr(kanban_db, "scoped_current_board", None)
+    if not board or not callable(scope):
+        return _dispatch_action(payload)
+    with scope(board):
+        return _dispatch_action(payload)
+
+
+def _dispatch_action(payload: Dict[str, Any]) -> Dict[str, Any]:
     action = str(payload.get("action") or "").strip().lower()
     if not action:
         return {"success": False, "error": "action is required"}
@@ -337,8 +358,13 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not text or not statuses:
             return {"success": False, "error": "text and statuses are required"}
         marks = ",".join("?" for _ in statuses)
+        # The caller lists the board folders, and an archived board keeps its folder. Hermes refuses
+        # to open an archived board, so one archived board would fail the search of all boards.
+        live = {str(m.get("slug") or "").strip() for m in kanban_db.list_boards(include_archived=False)}
         found: List[Dict[str, Any]] = []
         for slug in boards:
+            if slug not in live:
+                continue
             board_conn = _connect_board(slug)
             rows = board_conn.execute(
                 f"SELECT id FROM tasks WHERE status IN ({marks}) AND instr(body, ?) > 0",
@@ -400,6 +426,66 @@ def _dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
                 if len(found) >= limit:
                     return {"success": True, "tasks": found, "truncated": True}
         return {"success": True, "tasks": found, "truncated": False}
+
+    if action == "board_activity":
+        # Change box-history-cleanup: what the morning cleanup needs from each project board,
+        # in one process for all boards. A board that does not exist or that is archived comes
+        # back with live false, and the bridge does not open it. With `untenanted_without_key`, a
+        # finished task with no tenant and no idempotency key also counts: a task that a worker or
+        # the companion made with the Kanban tool of Hermes, or an owner task from before owner
+        # projects set the tenant. Mail ingress, mail tracks, and the other Joshu jobs always set an
+        # idempotency key, so they stay out.
+        boards = [str(b).strip() for b in (payload.get("boards") or []) if str(b).strip()]
+        tenant = str(payload.get("tenant") or "").strip()
+        raw_since = payload.get("finished_after")
+        finished_after = int(raw_since) if raw_since is not None else None
+        untenanted = bool(payload.get("untenanted_without_key"))
+        report: List[Dict[str, Any]] = []
+        for slug in boards:
+            if not kanban_db.board_exists(slug) or kanban_db.read_board_metadata(slug).get("archived"):
+                report.append({"board": slug, "live": False})
+                continue
+            board_conn = _connect_board(slug)
+            open_count = board_conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'archived')"
+            ).fetchone()[0]
+            times = board_conn.execute(
+                "SELECT MAX(created_at), MAX(started_at), MAX(completed_at) FROM tasks"
+            ).fetchone()
+            event_time = board_conn.execute("SELECT MAX(created_at) FROM task_events").fetchone()[0]
+            created = kanban_db.read_board_metadata(slug).get("created_at")
+            stamps = [int(t) for t in (*times, event_time, created) if t is not None]
+            finished: List[Dict[str, Any]] = []
+            if tenant:
+                whose = "(tenant = ? OR (? AND COALESCE(tenant, '') = '' AND COALESCE(idempotency_key, '') = ''))"
+                rows = board_conn.execute(
+                    f"SELECT id FROM tasks WHERE status = 'done' AND {whose} "
+                    "AND completed_at IS NOT NULL AND completed_at > ? ORDER BY completed_at, id",
+                    (tenant, 1 if untenanted else 0, finished_after if finished_after is not None else -1),
+                ).fetchall()
+                for row in rows:
+                    task = kanban_db.get_task(board_conn, row["id"])
+                    if not task:
+                        continue
+                    activity = _task_activity(board_conn, task.id, max_comments=1)
+                    run = _latest_run_summary(board_conn, task.id) or {}
+                    comments = activity.get("recent_comments") or []
+                    finished.append({
+                        "task_id": task.id,
+                        "title": task.title,
+                        "completed_at": task.completed_at,
+                        "summary": run.get("summary") or activity.get("completion_summary"),
+                        "metadata": run.get("metadata"),
+                        "last_comment": comments[-1]["body"] if comments else None,
+                    })
+            report.append({
+                "board": slug,
+                "live": True,
+                "open_tasks": int(open_count),
+                "last_change_at": max(stamps) if stamps else None,
+                "finished": finished,
+            })
+        return {"success": True, "boards": report}
 
     conn = _connect_board(board)
 

@@ -261,6 +261,23 @@ function isReadSessionRefusal(result) {
   return JSON.stringify(result?.content ?? result ?? "").includes("[Session Restriction]");
 }
 
+/**
+ * A Composio sign-in link stops working after some minutes. When a tool result has one, add a note
+ * with a way to connect that does not expire. The note is here and not in HERMES.md, because a
+ * Hermes cron job, such as the morning brief, does not load HERMES.md.
+ */
+function withSignInLinkNote(result) {
+  if (!Array.isArray(result?.content)) return result;
+  if (!JSON.stringify(result.content).includes("connect.composio.dev/link")) return result;
+  const domain = process.env.CUSTOMER_DOMAIN?.trim();
+  const desktop = domain ? `their Joshu desktop (https://${domain}/)` : "their Joshu desktop";
+  const text =
+    "Note from Joshu: the sign-in link in this result expires in about 10 minutes. Give it only to an owner who is in a live chat with you now. " +
+    "In an email, a text message, a report, or the output of a scheduled job, do not include the link. " +
+    `Tell the owner to open ${desktop} and connect the account in the Connectors app.`;
+  return { ...result, content: [...result.content, { type: "text", text }] };
+}
+
 function formatBlockedToolResult(reason) {
   return {
     content: [{ type: "text", text: reason }],
@@ -334,7 +351,7 @@ async function createMcpServer() {
         const client = await getUpstreamClient();
         result = await client.callTool({ name, arguments: args });
       }
-      if (result.content) return result;
+      if (result.content) return withSignInLinkNote(result);
       return formatToolResult(result.structuredContent ?? result);
     } catch (err) {
       resetUpstreamClient();
@@ -349,7 +366,7 @@ async function main() {
   const app = createMcpExpressApp({ host: HOST });
 
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, service: "composio-mcp-guard" });
+    res.json({ ok: true, service: "composio-mcp-guard", pid: process.pid });
   });
 
   app.post("/reset-upstream", (_req, res) => {

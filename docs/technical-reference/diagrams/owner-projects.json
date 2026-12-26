@@ -438,11 +438,11 @@
     },
     {
       "dot": "rose",
-      "title": "Switch JOSHU_OWNER_PROJECTS",
+      "title": "Every box runs it",
       "items": [
-        "Off by default, and every path here runs only while it is on",
-        "With it off, the realtime-goal broker runs as before",
-        "Rollback: turn it off and restart the gateway"
+        "No setting turns owner projects off",
+        "The first start moves each open realtime goal to a task",
+        "Rollback: release 0.1.70 with JOSHU_OWNER_PROJECTS=1"
       ]
     }
   ]

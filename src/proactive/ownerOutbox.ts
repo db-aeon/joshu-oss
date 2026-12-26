@@ -1,10 +1,7 @@
 /**
  * The owner outbox as the nudge and the team messages use it (change owner-projects, task 6.4).
- * While switch JOSHU_OWNER_PROJECTS is on, a nudge and a team message go through the owner outbox
- * and not through `sendOwnerText`. The outbox module is loaded on first use, so the old paths
- * load nothing new while the switch is off. Tests pass a fake with `setOwnerOutboxForTests`.
+ * The outbox module is loaded on first use. Tests pass a fake with `setOwnerOutboxForTests`.
  */
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import type { OwnerChannel, TaskOrigin } from "../ownerTasks/types.js";
 import { OwnerMessageRecord, latestWrittenOwnerChannel } from "../ownerChannel/messageRecord.js";
 import { ownerTextChannelFor } from "../ownerTextChannel.js";
@@ -48,11 +45,6 @@ async function loadOutbox(): Promise<OutboxModule> {
     console.warn(`[owner-outbox] module not loaded: ${(error as Error).message}`);
     return {};
   }
-}
-
-/** True while the nudges and the team messages go through the owner outbox. */
-export function ownerMessagesUseOutbox(): boolean {
-  return isOwnerProjectsEnabled();
 }
 
 /** Hand one message to the owner outbox, which routes it, sends it, and records it. */

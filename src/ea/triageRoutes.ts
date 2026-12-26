@@ -2,6 +2,7 @@ import type { Request, Response, Router } from "express";
 import { callKanbanBridge, eaKanbanCreateDefaults } from "../hermesKanbanBridge.js";
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
 import {
+  HELD_BY_TASK_NOTE,
   commentSchedulingMeetingTask,
   handoffIngressReplyToMeeting,
   listSchedulingMeetingTasks,
@@ -13,6 +14,7 @@ import {
   handoffMailToTrackTask,
   listMailTrackTasks,
   queueMailTrackTask,
+  THREAD_HOLDER_HANDOFF_NOTE,
 } from "./mailCron.js";
 import {
   countPendingIngressEvents,
@@ -27,14 +29,11 @@ import {
   reconcileLegacySchedulingStubs,
 } from "./triageSchedulingBridge.js";
 import { archiveTriageStub } from "./triageStub.js";
-import { resolveOwnerEmails, resolveSchedulingMailAuthorization } from "./agentAuthorization.js";
+import { resolveSchedulingMailAuthorization } from "./agentAuthorization.js";
 import {
   handoffOwnerReplyTask,
   listOwnerReplyTasks,
-  queueOwnerReplyTask,
 } from "./ownerReplyCron.js";
-import { isOwnerReplyEligible } from "./ownerReplyEligibility.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import {
   listActiveCoordinationForScope,
   resolveCoordinationScope,
@@ -227,9 +226,21 @@ export function registerEaTriageRoutes(router: Router, opts: { projectRoot: stri
         body: readString(body.body) || readString(body.taskBody) || undefined,
         threadId: readString(body.threadId) || readString(body.thread_id) || undefined,
         provider: readString(body.provider) || undefined,
+        projectRoot: opts.projectRoot,
       });
       if (!result.taskId) {
         res.status(502).json({ ok: false, error: result.reason });
+        return;
+      }
+      if (result.reason === "held_by_task") {
+        // A task of the owner holds the thread: no meeting task (spec owner-tasks, thread holder).
+        res.json({
+          ok: true,
+          board: result.board,
+          task_id: result.taskId,
+          action: "held_by_task",
+          note: HELD_BY_TASK_NOTE,
+        });
         return;
       }
       const coordinationConflict =
@@ -451,86 +462,6 @@ export function registerEaTriageRoutes(router: Router, opts: { projectRoot: stri
     try {
       const tasks = await listOwnerReplyTasks({ filesRoot, threadId });
       res.json({ ok: true, board: "ea-owner-reply", count: tasks.length, tasks });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  /** Create ready owner_reply task (ingress — do not use Hermes kanban_create). */
-  router.post("/api/ea/owner-reply/tasks", async (req: Request, res: Response) => {
-    // With switch JOSHU_OWNER_PROJECTS on, mail ingress makes no new owner-reply task (change
-    // owner-email-companion-turn); the handoff route stays for tasks that were open at the release.
-    if (isOwnerProjectsEnabled()) {
-      res.status(410).json({
-        error: "owner_reply_retired",
-        detail: "An email of the owner to the companion alone is a companion turn; mail ingress makes no owner-reply task.",
-      });
-      return;
-    }
-    const filesRoot = filesRootFromProject(opts.projectRoot);
-    if (!filesRoot) {
-      res.status(503).json({ error: "JOSHU_FILES_ROOT unavailable" });
-      return;
-    }
-
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const messageId = readString(body.messageId) || readString(body.message_id);
-    const sourcePath = readString(body.sourcePath) || readString(body.source_path);
-    if (!messageId) {
-      res.status(400).json({ error: "messageId required" });
-      return;
-    }
-    if (!sourcePath) {
-      res.status(400).json({ error: "sourcePath required" });
-      return;
-    }
-
-    const providerRaw = readString(body.provider);
-    const provider =
-      providerRaw || (sourcePath.includes("/mail/nylas/") ? "nylas" : providerRaw);
-    const from = readString(body.from);
-    const owners = resolveOwnerEmails(opts.projectRoot);
-    const gate = isOwnerReplyEligible({
-      provider,
-      agentInbox: provider === "nylas" || sourcePath.includes("/mail/nylas/"),
-      from,
-      ownerEmails: owners,
-    });
-    if (!gate.eligible) {
-      res.status(403).json({
-        error: "owner_reply_not_eligible",
-        reason: gate.reason,
-      });
-      return;
-    }
-
-    try {
-      const result = await queueOwnerReplyTask({
-        filesRoot,
-        messageId,
-        sourcePath,
-        subject: readString(body.subject) || undefined,
-        from: from || undefined,
-        title: readString(body.title) || undefined,
-        body: readString(body.body) || readString(body.taskBody) || undefined,
-        threadId: readString(body.threadId) || readString(body.thread_id) || undefined,
-        provider: provider || undefined,
-      });
-      if (!result.taskId) {
-        res.status(502).json({ ok: false, error: result.reason });
-        return;
-      }
-      const coordinationConflict =
-        result.reason === "existing_scheduling" ||
-        result.reason === "existing_owner_reply" ||
-        result.reason === "existing_coordination";
-      res.json({
-        ok: true,
-        board: "ea-owner-reply",
-        task_id: result.taskId,
-        action: coordinationConflict ? "existing_coordination" : result.reason,
-        ...(coordinationConflict ? { conflict_reason: result.reason } : {}),
-      });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
@@ -862,6 +793,7 @@ export function registerEaTriageRoutes(router: Router, opts: { projectRoot: stri
         messageId,
         from: readString(body.from) || undefined,
         summary,
+        projectRoot: opts.projectRoot,
       });
       if (!result.ok) {
         res.status(502).json({ ok: false, error: result.error });
@@ -871,6 +803,8 @@ export function registerEaTriageRoutes(router: Router, opts: { projectRoot: stri
         ok: true,
         task_id: taskId,
         evaluation_queued: result.evaluation_queued === true,
+        // A task of the owner now holds the thread (spec owner-tasks, thread holder).
+        ...(result.thread_holder ? { thread_holder: true, note: THREAD_HOLDER_HANDOFF_NOTE } : {}),
         ...(result.error ? { warning: result.error } : {}),
       });
     } catch (err) {

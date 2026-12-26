@@ -291,9 +291,11 @@ prepare_arozos_template() {
   rsync -a "${AROZOS_SOURCE_DIR}/src/web/" "${AROZ_TEMPLATE}/web/"
   python3 "${ROOT_DIR}/scripts/apply_arozos_joshu_theme.py" "${AROZ_TEMPLATE}/web"
   rsync -a "${AROZOS_SOURCE_DIR}/src/system/" "${AROZ_TEMPLATE}/system/"
+  rsync -a "${ROOT_DIR}/arozos/new-files/" "${AROZ_TEMPLATE}/system/newitem/"
   rsync -a "${ROOT_DIR}/arozos/subservice/joshu/" "${AROZ_TEMPLATE}/subservice/joshu/"
   rsync -a "${ROOT_DIR}/arozos/subservice/excalidraw/" "${AROZ_TEMPLATE}/subservice/excalidraw/"
   rsync -a "${ROOT_DIR}/arozos/subservice/md-editor/" "${AROZ_TEMPLATE}/subservice/md-editor/"
+  rsync -a "${ROOT_DIR}/arozos/subservice/office-app/" "${AROZ_TEMPLATE}/subservice/office-app/"
   rsync -a "${ROOT_DIR}/arozos/subservice/hermes-chat/" "${AROZ_TEMPLATE}/subservice/hermes-chat/"
   rsync -a "${ROOT_DIR}/arozos/subservice/hindsight-viewer/" "${AROZ_TEMPLATE}/subservice/hindsight-viewer/"
   rsync -a "${ROOT_DIR}/arozos/subservice/file-brain-viewer/" "${AROZ_TEMPLATE}/subservice/file-brain-viewer/"
@@ -307,12 +309,14 @@ prepare_arozos_template() {
   rsync -a "${ROOT_DIR}/arozos/subservice/telephone/" "${AROZ_TEMPLATE}/subservice/telephone/"
   rsync -a "${ROOT_DIR}/arozos/subservice/boss-mode/" "${AROZ_TEMPLATE}/subservice/boss-mode/"
   rsync -a "${ROOT_DIR}/arozos/subservice/research/" "${AROZ_TEMPLATE}/subservice/research/"
+  rsync -a "${ROOT_DIR}/arozos/subservice/public-apps/" "${AROZ_TEMPLATE}/subservice/public-apps/"
   rsync -a "${ROOT_DIR}/arozos/subservice/placeholder-image/" "${AROZ_TEMPLATE}/subservice/placeholder-image/"
   bash "${ROOT_DIR}/scripts/install-proprietary-apps.sh" "${AROZ_TEMPLATE}/subservice"
   (
     cd "${ROOT_DIR}"
     npm run build:excalidraw
     npm run build:md-editor
+    npm run build:office-app
     npm run build:hermes-chat
     npm run build:hindsight-viewer
     npm run build:file-brain-viewer
@@ -325,11 +329,14 @@ prepare_arozos_template() {
     npm run build:telephone
     npm run build:boss-mode
     npm run build:research
+    npm run build:public-apps
   )
   mkdir -p "${AROZ_TEMPLATE}/subservice/excalidraw/app"
   rsync -a --delete "${ROOT_DIR}/dist/excalidraw/" "${AROZ_TEMPLATE}/subservice/excalidraw/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/md-editor/app"
   rsync -a --delete "${ROOT_DIR}/dist/md-editor/" "${AROZ_TEMPLATE}/subservice/md-editor/app/"
+  mkdir -p "${AROZ_TEMPLATE}/subservice/office-app/app"
+  rsync -a --delete "${ROOT_DIR}/dist/office-app/" "${AROZ_TEMPLATE}/subservice/office-app/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/hermes-chat/app"
   rsync -a --delete "${ROOT_DIR}/dist/hermes-chat/" "${AROZ_TEMPLATE}/subservice/hermes-chat/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/hindsight-viewer/app"
@@ -354,9 +361,12 @@ prepare_arozos_template() {
   rsync -a --delete "${ROOT_DIR}/dist/boss-mode/" "${AROZ_TEMPLATE}/subservice/boss-mode/app/"
   mkdir -p "${AROZ_TEMPLATE}/subservice/research/app"
   rsync -a --delete "${ROOT_DIR}/dist/research-app/" "${AROZ_TEMPLATE}/subservice/research/app/"
+  mkdir -p "${AROZ_TEMPLATE}/subservice/public-apps/app"
+  rsync -a --delete "${ROOT_DIR}/dist/public-apps-app/" "${AROZ_TEMPLATE}/subservice/public-apps/app/"
   chmod +x "${AROZ_TEMPLATE}/subservice/joshu/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/excalidraw/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/md-editor/start.sh"
+  chmod +x "${AROZ_TEMPLATE}/subservice/office-app/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/hermes-chat/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/hindsight-viewer/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/file-brain-viewer/start.sh"
@@ -370,6 +380,7 @@ prepare_arozos_template() {
   chmod +x "${AROZ_TEMPLATE}/subservice/telephone/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/boss-mode/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/research/start.sh"
+  chmod +x "${AROZ_TEMPLATE}/subservice/public-apps/start.sh"
   chmod +x "${AROZ_TEMPLATE}/subservice/placeholder-image/start.sh"
 }
 
@@ -464,6 +475,8 @@ echo "[dev-arozos] starting ArozOS on http://127.0.0.1:${PUBLIC_AROZ_PORT}"
     -disable_ip_resolver=true \
     -enable_docker=false \
     -arozcast_turn=false \
+    -allow_mdns=false \
+    -allow_ssdp=false \
     -hostname="${AROZ_HOSTNAME:-Joshu-HITL-Local}" \
     -tmp="${AROZ_DATA}" \
     -root="${AROZ_DATA}/files"

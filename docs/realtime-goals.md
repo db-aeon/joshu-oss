@@ -5,19 +5,21 @@ durable Hermes Kanban worker. The owner receives an immediate same-channel
 acknowledgment, may continue chatting or queue more work, and receives blocked
 questions and completion results on the originating channel.
 
-**Realtime goals run only while switch `JOSHU_OWNER_PROJECTS` is off**, which is
-the default. With the switch on, each owner message is one companion turn on the
-Hermes gateway, work becomes a task on a project board, and results come back
-through the owner inbox and the owner outbox of tasks: see
-[`owner-projects.md`](technical-reference/owner-projects.md). When the switch
-turns on, each open realtime goal moves to a task, and board `realtime-goals` is
-archived. A follow-up change removes realtime goals. The owner outbox code moved
-from `src/realtimeGoals/` to `src/ownerChannel/outbox/`, and the realtime-goal
-broker uses it from there.
+**Realtime goals are retired.** No box starts them since the first release after
+0.1.70. Each owner message is one companion turn on the Hermes gateway, work becomes
+a task on a project board, and results come back through the owner inbox and the
+owner outbox of tasks: see [`owner-projects.md`](technical-reference/owner-projects.md).
+The first start on that release moves each open realtime goal to a task and archives
+board `realtime-goals`.
+
+Some parts that this page describes still run from `src/realtimeGoals/`: the call
+presence, the callbacks, the opener and the pending results of a phone call, and the
+`voice/*` routes. The rest of the page describes the old path, and the next release
+removes it with its code.
 
 **Theory of operation** (a short pointer now):
 [`realtime-goals-theory-of-operation.md`](technical-reference/realtime-goals-theory-of-operation.md).
-This page is the implementation reference for the box with the switch off.
+This page is the implementation reference of the old path and of the parts that still run.
 
 ## Scope
 
@@ -430,25 +432,18 @@ the outbox, once, after copying `state.json` to `state.json.bak-owner-outbox`.
 Implementation: [`outbox.ts`](../src/ownerChannel/outbox/outbox.ts),
 [`outboxDispatcher.ts`](../src/ownerChannel/outbox/outboxDispatcher.ts),
 [`ownerOutboxSenders.ts`](../src/ownerChannel/outbox/ownerOutboxSenders.ts).
-With switch `JOSHU_OWNER_PROJECTS` on, the items about tasks use the routing of
+The items about tasks use the routing of
 [`taskPolicy.ts`](../src/ownerChannel/outbox/taskPolicy.ts) and
-[`taskDispatcher.ts`](../src/ownerChannel/outbox/taskDispatcher.ts) instead
+[`taskDispatcher.ts`](../src/ownerChannel/outbox/taskDispatcher.ts)
 ([owner-projects.md, "The owner outbox"](technical-reference/owner-projects.md#the-owner-outbox)),
 and the realtime-goal broker runs only a pass of its outbox every 10 seconds, for
 live call offers and callbacks.
 Tests, including a replay of the 2026-09-26 session: `npm run test:owner-outbox`.
 
-**Report updates use the send functions, not outbox items.** A run of a recurring report
-(see [technical-reference/research-reports.md](technical-reference/research-reports.md))
-sends its report update, failure note, or "nothing new" line with `postSlackMessage` and
-`sendTelegramMessage` of [`delivery.ts`](../src/ownerChannel/outbox/delivery.ts) to the latest
-origin of the owner on that channel in `presence.lastByChannel`, and with the owner text
-channel for a text message. It makes no outbox item, because an outbox item belongs to a
-realtime goal and carries phone callback handling that report updates do not use. When the
-Slack or Telegram origin is gone, the report update goes on the owner text channel. With
-switch `JOSHU_OWNER_PROJECTS` on, a report update by text message, Slack, or Telegram goes
-through the owner outbox of tasks, and a report update by email stays a direct send, because
-it carries the PDF. Code:
+**Report updates.** A report update, a failure note, or a "nothing new" line of a recurring
+report goes through the owner outbox of tasks when the owner gets it by text message, Slack,
+or Telegram. A report update by email is a direct send, because it carries the PDF. See
+[technical-reference/research-reports.md](technical-reference/research-reports.md). Code:
 [`src/research/recurring/delivery.ts`](../src/research/recurring/delivery.ts).
 
 ## Inline jobs (phone `think` with a time budget)
@@ -474,14 +469,16 @@ Because slow answers no longer hold anyone, phone admission queues only on
 clear long work: `JOSHU_REALTIME_GOALS_VOICE_QUEUE_CONFIDENCE` (default 0.85;
 other channels keep 0.7). Explicit `start_task` / defer commits after
 `JOSHU_REALTIME_GOALS_EXPLICIT_RELEASE_SECONDS` (default 10) instead of the
-60 s classifier window. SMS turns send one "Working on it — I'll text you when
-it's done." after `JOSHU_SMS_INTERIM_SECONDS` (default 25; 0 = off).
+60 s classifier window.
 
 Browser handoff links minted during a job
 ([`collectHandoffUrlsForSession`](../src/realtimeGoals/inlineJobs.ts)) are
 texted with the answer even when Hermes forgot to paste them.
 
-Tests: `npm run test:inline-jobs`, voice `test/lateAnswer.test.mjs`.
+Phone `think` no longer starts an inline job: past the budget, the voice service starts a
+task ([voice as a scribe](technical-reference/voice-agent-tools.md#voice-as-a-scribe)).
+
+Tests: `npm run test:inline-jobs`.
 
 ## Cancellation
 
@@ -518,10 +515,6 @@ Repo plugin `.hermes/plugins/joshu-realtime-goals/`:
 - writes the step-limit note when a worker on board `realtime-goals` reached
   the step limit (`step_limit.py`, see
   [Blocked goals](#blocked-goals-owner-questions-vs-system-stalls-2026-09-24)).
-
-The SMS gateway also defers an SMS turn that its deadline stopped, with the
-owner text and a note about partial work as the objective
-([How long an SMS turn runs](technical-reference/realtime-goals-theory-of-operation.md#how-long-an-sms-turn-runs)).
 
 The defer handler accepts only queue-capable session identities (SMS, PSTN,
 browser voice, Slack, Telegram). It rejects jChat, AG-UI, mail, public Share
@@ -591,12 +584,9 @@ JOSHU_REALTIME_GOALS_CALLBACK_AMD=1
 JOSHU_REALTIME_GOALS_BLOCKED_EXPIRY_HOURS=48
 ```
 
-Owner projects, which replace realtime goals while the switch is on:
+Owner projects, which replace realtime goals:
 
 ```dotenv
-# Off by default. true turns on owner projects; set false and restart the gateway to roll back.
-JOSHU_OWNER_PROJECTS=false
-
 # Optional state folder of task files, project names, and the owner message record.
 JOSHU_OWNER_PROJECTS_STATE_DIR=
 

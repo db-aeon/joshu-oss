@@ -6,6 +6,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import {
+  connectedAccountToolkitSlug,
+  type ComposioConnectedAccountRow,
+} from "./connectors/composio/connectedAccountsList.js";
 import { joshuConfigDir } from "./nylas/paths.js";
 
 function envTrim(name: string): string {
@@ -105,6 +109,30 @@ export function resolveComposioToolkitAuthConfigs(
   const slackbotAuthConfigId = envTrim("JOSHU_COMPOSIO_SLACKBOT_AUTH_CONFIG_ID");
   if (slackbotAuthConfigId) configs.slackbot = slackbotAuthConfigId;
 
+  return configs;
+}
+
+/**
+ * The auth configs for a Composio session, from the default auth configs and the active accounts.
+ * A session with an auth config for a toolkit uses only the accounts under that auth config, so a
+ * default auth config hides an account that the owner connected under another one. When no active
+ * account of the toolkit is under the default auth config, the session gets the auth config of the
+ * account that the owner connected last. A toolkit of COMPOSIO_CUSTOM_AUTH_TOOLKITS keeps its
+ * default auth config: the owner makes a new one to connect the app again with new credentials.
+ */
+export function sessionAuthConfigs(
+  defaults: Record<string, string>,
+  activeAccounts: ComposioConnectedAccountRow[],
+): Record<string, string> {
+  const configs = { ...defaults };
+  for (const [slug, defaultId] of Object.entries(defaults)) {
+    if (composioToolkitNeedsCustomAuth(slug)) continue;
+    const accounts = activeAccounts
+      .filter((a) => connectedAccountToolkitSlug(a) === slug && a.authConfig?.id && !a.isDisabled && !a.authConfig.isDisabled)
+      .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    if (accounts.length === 0 || accounts.some((a) => a.authConfig?.id === defaultId)) continue;
+    configs[slug] = accounts[0]!.authConfig!.id!;
+  }
   return configs;
 }
 

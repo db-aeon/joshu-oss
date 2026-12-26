@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { GeminiLiveClient } from "../dist/geminiLiveClient.js";
 import { geminiToolDefinitions, PHONE_TOOL_NAMES } from "../dist/realtimeTools.js";
-import { startVoiceTask } from "../dist/brainThink.js";
+import { newVoiceContext } from "../dist/ownerProjects.js";
 import { runNativeVoiceTool } from "../dist/nativeToolRunner.js";
 
 const ET_MODEL = "gemini-3.8-live-extended-thinking";
@@ -217,45 +217,17 @@ test("unexpected drop with a handle resumes instead of erroring", () => {
   assert.deepEqual(errors, []);
 });
 
-test("start_task defers straight to the broker with the voice origin", async (t) => {
-  const calls = [];
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    calls.push({ url: String(url), body: JSON.parse(init.body) });
-    return new Response(
-      JSON.stringify({ ok: true, goalId: "g1", reply: "I'll call you back when it's done." }),
-      { status: 200 },
-    );
-  });
-  const outcome = await runNativeVoiceTool({
-    kind: "start_task",
-    task: {
-      callSid: "CA1",
-      jobId: "j1",
-      presentation: "phone",
-      title: "Flights to Austin",
-      objective: "Find nonstop flights to Austin next Tuesday under $400.",
-      userQuote: "find me flights to austin next week",
-    },
-  });
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/api\/realtime-goals\/defer$/);
-  assert.equal(calls[0].body.origin.channel, "pstn_voice");
-  assert.equal(calls[0].body.origin.sessionKey, "pstn:owner");
-  assert.equal(calls[0].body.origin.messageId, "j1");
-  assert.equal(calls[0].body.title, "Flights to Austin");
-  assert.match(calls[0].body.text, /nonstop flights to Austin/);
-  assert.match(calls[0].body.text, /User said: find me flights/);
-  assert.equal(outcome.source, "task");
-  assert.equal(outcome.result.status, "queued");
-  assert.equal(outcome.result.goal_id, "g1");
-});
-
 test("start_task failure becomes an error result, not a fake confirmation", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
     new Response(JSON.stringify({ ok: false, error: "unavailable" }), { status: 400 }),
   );
-  const result = await startVoiceTask({ callSid: "CA1", jobId: "j2", objective: "x" });
-  assert.deepEqual(result, { ok: false, error: "unavailable" });
+  const outcome = await runNativeVoiceTool({
+    kind: "start_task",
+    task: { jobId: "j2", title: "Flights to Austin", objective: "x" },
+    ownerProjects: newVoiceContext("voice", "CA1", "CA1"),
+  });
+  assert.equal(outcome.source, "error");
+  assert.notEqual(outcome.result.status, "queued");
 });
 
 /** Open a client with deferred owner context; returns the setup message once sent. */

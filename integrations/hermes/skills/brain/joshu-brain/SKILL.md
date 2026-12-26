@@ -1,11 +1,11 @@
 ---
 name: joshu-brain
 description: Search Desktop files via gbrain; mail use joshu-mail.
-version: 1.10.1
+version: 1.12.0
 metadata:
   hermes:
     category: brain
-    version: 1.10.1
+    version: 1.12.0
 ---
 
 # Joshu File Brain
@@ -58,6 +58,7 @@ The pattern: one journal entry per date, `about.md` as the living reference, and
 3. Cite results with the **slug** from gbrain (lowercase; may not match on-disk folder casing).
 4. Use `chunk_text` from `query` results when `get_page` returns `page_not_found` for a slug.
 5. Use `hermes-cli` / `search_files` (ripgrep) on disk only when gbrain returns nothing relevant.
+6. For a question about what came out of earlier work ("what did you find about the trade-in last month?"), look for the finished task entry in the journal of the project: a section of `Projects/<slug>/journal_YYYY-MM-DD.md` that starts with `## Finished task:` and holds the summary, the task lesson on a line `Lesson:` (what worked, what did not, what to do the next time), and the last comment of the worker. Before you start work like an earlier task, read the `Lesson:` line of its entry. Hindsight memory also holds each finished task entry, so a recall can bring it back. Each morning the box writes one finished task entry for each task that finished. The box deletes worker sessions after 7 days and archives quiet project boards, so the finished task entry is often the only record of old work.
 
 MCP server URL (Joshu-supervised): `http://127.0.0.1:8794/mcp` — one shared `gbrain serve` process; do not spawn a second gbrain.
 

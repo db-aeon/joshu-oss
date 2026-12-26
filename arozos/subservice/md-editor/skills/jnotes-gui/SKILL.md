@@ -1,7 +1,7 @@
 ---
 name: jnotes-gui
 description: jNotes desktop UI — WYSIWYG markdown editing via Milkdown; GUI-first agent rules when the window is open.
-version: 0.1.0
+version: 0.1.1
 metadata:
   hermes:
     category: files
@@ -36,6 +36,10 @@ When jNotes is open, treat the **on-screen document** as the source of truth.
 
 - UI changes → **`app_gui_action(appId="md-editor", action=…, args=…)`**
 - After drafting content, put it in the editor via guiAction — do not only paste in chat.
+
+## Images
+
+Put an image file in a folder next to the note and link it from there: `![What the image shows](images/chart.png)`. Write a space in a file name as `%20`. jNotes shows PNG, JPG, GIF, and WebP files. **Never** link an image with a server path (`/var/lib/…`, `/data/…`): it does not show, and it breaks when the owner moves the folder.
 
 ## guiActions reference
 

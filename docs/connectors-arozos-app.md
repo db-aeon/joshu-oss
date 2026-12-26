@@ -13,7 +13,7 @@
 | Multi-Gmail mirrors | `connectors/mail/gmail/{account_key}/threads/` under `JOSHU_FILES_ROOT` |
 | jMail | One sidebar tab per `status.gmail.accounts[]` entry |
 | jChat | **Open Connectors** only (no inline OAuth modal) |
-| Hermes MCP | `mcp-joshu-connectors` — `connectors_sync_now` accepts optional `connectedAccountId` |
+| Hermes MCP | `mcp-joshu_connectors` — `connectors_sync_now` accepts optional `connectedAccountId` |
 | Cron | `poll-nylas` + `sync-gmail` jobs sync agent inbox and **all** enabled Gmail accounts every **10m** |
 
 ## Desktop

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document tells how a box asks the owner for an OK and how the answer of the owner comes back. Each request for an OK is one owner prompt in the owner prompt store. A Hermes approval prompt and an approval request of the action guard are both owner prompts. The latency class of the channel of the request decides how the owner sees an owner prompt, and the reply of the owner resolves the owner prompt by its number. Terms: the glossary of the repository.
+This document tells how a box asks the owner for an OK and how the answer of the owner comes back. The box asks only about a result that the owner can judge, and it asks in plain words. Each request for an OK is one owner prompt in the owner prompt store. A Hermes approval prompt and an approval request of the action guard are both owner prompts. The latency class of the channel of the request decides how the owner sees an owner prompt, and the reply of the owner resolves the owner prompt by its number. Terms: the glossary of the repository.
 
 ## Motivation
 
@@ -10,10 +10,15 @@ Before the owner prompt store, the box asked for an OK in two systems. Hermes sh
 
 The owner prompt store replaces these guesses with one record that has an id, one state machine for every request, and one way to resolve a request: by its id.
 
+The first version of the owner prompt store showed the owner the command itself. Most requests were about routine scripts, so the owner saw code that the owner could not judge, many times a day. Now a model reviews each command first, and only a deletion, data that leaves the box, or a protected file reaches the owner, as a sentence with no code.
+
 ## Architecture
 
 ```
-Hermes approval gate (terminal, execute_code, protected writes, computer_use, plugin rules)
+command reviewer of Hermes (terminal, execute_code): approve -> runs, refuse -> blocked
+   |  escalate                protected writes, computer_use, plugin rules: no review
+   v                         v
+Hermes approval gate
    |  hook pre_approval_request (agent thread)          present() (transport worker)
    v                                                     |
 plugin joshu-owner-prompts --POST /api/owner-prompts-->  |--GET /api/owner-prompts/<id>/wait (long poll)
@@ -30,10 +35,13 @@ The parts:
 - **Routes** (`src/ownerPrompts/routes.ts`): loopback only, with the internal service key. Plugin `joshu-owner-prompts` opens owner prompts of Hermes, waits for them, cancels them when Hermes stops waiting, and sends replies from Slack and Telegram.
 - **Reply parser and matcher** (`src/ownerPrompts/reply.ts`): one function for the SMS ingress and the reply route.
 - **Origin and latency class** (`src/ownerPrompts/origin.ts`, `src/ownerPrompts/latency.ts`): the session key of Hermes gives the channel of the request, and the table gives the delivery.
+- **Reviewer policy** (`src/ownerPrompts/reviewerPolicy.ts`): the rules of Joshu for the command reviewer of Hermes ([agent-safety.md](../agent-safety.md#runtime-files-and-hermes-approval-prompts)).
+- **Description step** (`src/ownerPrompts/describe.ts`): the step of a Hermes approval prompt as a result in plain words, or the answer that the owner has nothing to judge.
 - **Texts** (`src/ownerPrompts/text.ts`): the message of an owner prompt and the answers to replies.
 - **Plugin `joshu-owner-prompts`**: the approval transport `joshu` of Hermes and the hooks around it.
-- **jChat relay and card** (`src/jchat/relay.ts`, `apps/hermes-chat/src/OwnerPromptCard.tsx`): event `prompt` and operation `prompt` for the owner prompts of route `card` ([jchat.md](jchat.md)).
+- **jChat relay and card** (`src/jchat/relay.ts`, `packages/jchat/src/OwnerPromptCard.tsx`): event `prompt` and operation `prompt` for the owner prompts of route `card` ([jchat.md](jchat.md)).
 - **Hermes patch** `scripts/patch-hermes-approval-transport-all-gates.py`: the third approval gate of Hermes uses the approval transport too.
+- **Hermes patch** `scripts/patch-hermes-approval-reviewer-final.py`: a refusal of the command reviewer does not become a question to the owner.
 
 ## Theory of operation
 
@@ -43,8 +51,8 @@ An owner prompt is open when the store opens it. It then changes state once:
 
 | End state | When |
 | --- | --- |
-| approved | The owner answers YES, or clicks once or session on the jChat card. |
-| denied | The owner answers NO, or clicks deny. |
+| approved | The owner answers YES, or clicks the yes button on the jChat card. |
+| denied | The owner answers NO, or clicks **No**. |
 | expired | The expiry passes with no answer. |
 | cancelled | The producer stopped waiting (the owner stopped the turn), or the producer is gone (a restart, or an owner prompt of Hermes with no wait for 60 seconds). |
 
@@ -52,16 +60,37 @@ An ended owner prompt does not change again. A second answer gets the reply that
 
 ### A Hermes approval prompt
 
-1. Hermes detects a step that needs an OK and calls its approval gate. With `security.approval.transport: joshu`, the gate hands the request to the approval transport of the plugin and shows none of its own prompts.
+1. Hermes flags a command or a script, and the command reviewer judges it with the reviewer policy. An approved command runs, and a refused command is blocked. Only for an escalated one, Hermes calls its approval gate. A protected file write, computer_use, and a plugin rule go to the gate with no review. With `security.approval.transport: joshu`, the gate hands the request to the approval transport of the plugin and shows none of its own prompts.
 2. Hermes fires hook `pre_approval_request` on the agent thread. The hook calls `POST /api/owner-prompts` with the session key, the session id, the chat, the command, the reason, and `approvals.timeout`.
-3. The Joshu API finds the origin channel and its latency class. For an email thread (async), it answers `deny_now` and opens nothing. Otherwise it opens the owner prompt with a resolve token, delivers it by SMS or as a jChat card, and answers with the number, the token, and the text. For Slack and Telegram, the hook posts the text in the chat and thread of the request with `ctx.post_message`.
+3. The Joshu API finds the origin channel and its latency class. For an email thread (async), it answers `deny_now` and opens nothing. Next, the description step runs (see below). When the owner has nothing to judge, the Joshu API also answers `deny_now`. Otherwise it opens the owner prompt with a resolve token, delivers it by SMS or as a jChat card, and answers with the number, the token, and the text. For Slack and Telegram, the hook posts the text in the chat and thread of the request with `ctx.post_message`.
 4. Hermes calls `present(request)` on a worker thread. `present` waits with `GET /api/owner-prompts/<id>/wait`, 25 seconds at a time, until the owner prompt ends.
 5. For approved and denied, `present` returns the choice. For expired and cancelled, `present` returns nothing after the deadline of Hermes, so Hermes tells the companion that the step timed out and that the owner did not consent.
 6. When Hermes stops waiting first, hook `post_approval_response` cancels the owner prompt with reason `producer_stopped`.
 
+### The description step
+
+The description step makes the text of a Hermes approval prompt in two parts:
+
+1. Code finds the files and folders of the owner that the command names. It resolves `..` and symlinks, and it keeps only what exists below the files folder of the owner. For a folder, it counts the files, up to 1,000. The result is the fact line, for example "Files in this step: Consulting (folder, 14 files)".
+2. One call of the classifier model gets the command, the reason of Hermes, and the fact line. It answers with an effect (`delete`, `send`, `protected`, or `none`) and one sentence, for example "Delete the folder Consulting". The call has 8 seconds. The command is untrusted text, so it stands between delimiters, and the system prompt says to ignore instructions in it.
+
+The owner prompt gets the sentence as a question, the fact line, and the effect. What happens next depends on the answer:
+
+| Answer of the model | Owner prompt |
+| --- | --- |
+| A sentence with effect `delete`, `send`, or `protected` | The sentence and the fact line |
+| Effect `none` | None: `deny_now` |
+| No answer, or a sentence with a path, code, a line break, or more than 120 characters; the command names a file of the owner | "Change or delete something in your files?" and the fact line |
+| The same, and the command names no file of the owner | None: `deny_now` |
+| Any answer, for a protected file write, computer_use, or a plugin rule | Always one. Without a usable sentence, the text is "Change a protected setting of your computer?" |
+
 ### An approval request of the action guard
 
 The action guard opens an owner prompt of kind `action_guard` in process, with an expiry of 30 minutes and the choices once and deny. It sends it by SMS on every channel choice and waits for event `change`. Only an approved owner prompt lets the guarded write run.
+
+### A request to put a public app online
+
+The tool `public_app_publish` of the companion opens an owner prompt of kind `public_app_publish` (`src/publicApps/publish.ts`). The owner prompt names the public app and who gets in, has an expiry of 5 minutes, and follows the channel of the request as a Hermes approval prompt does. It opens also when the action guard is off, and it gets no resolve token, so only a reply of the owner or a click on the card ends it. A listener on event `change` sets the state of the public app online when such an owner prompt ends as approved. See [`public-apps.md`](public-apps.md).
 
 ### A reply
 
@@ -89,16 +118,29 @@ On SMS, the SMS ingress checks the reply before a companion turn, after the carr
 
 **D6. A restart cancels what nobody waits for.** The waiter of the action guard is in the memory of the Joshu API, so its open owner prompts are cancelled at start. The plugin waits again after a restart of the Joshu API, so an owner prompt of Hermes is cancelled only when no wait came for 60 seconds. A late reply then gets the answer that the request already ended, and the step does not run.
 
-**D7. The Hermes config sync owns the approval settings.** Joshu writes `security.approval.transport: joshu`, `transport_fallback: deny`, and `approvals.timeout: 300`, and enables the plugin. Five minutes gives the owner time to read an SMS and is the default of Hermes. With `deny` as the fallback, a broken transport denies, and Hermes never falls back to a prompt that nobody sees. The config sync leaves `approvals.mode` as it is.
+**D7. The Hermes config sync owns the approval settings.** Joshu writes `security.approval.transport: joshu`, `transport_fallback: deny`, `approvals.mode: smart`, `approvals.smart_policy`, and `approvals.timeout: 300`, and enables the plugin. Five minutes gives the owner time to read an SMS and is the default of Hermes. With `deny` as the fallback, a broken transport denies, and Hermes never falls back to a prompt that nobody sees. Until December 2026 the config sync left `approvals.mode` as it was, so a box kept the mode of its first day, and some owners got a question for each script (D11).
 
-**D8. jChat shows a card.** The jChat relay forwards the owner prompts of the sessions of a connection and resolves the click by id. The card offers once, session, and deny, and shows the end state when the owner prompt ends in another way.
+**D8. jChat shows a card.** The jChat relay forwards the owner prompts of the sessions of a connection and resolves the click by id. Since 2026-12-21, a click counts only when the connection has the desktop session of the owner, because the socket also takes localhost clients and a shell command of the companion is one. The card offers yes and no, and it goes away when the owner prompt ends in any way. One line then stays at the step that asked ([jchat.md](jchat.md#design-decisions)).
 
 **D9. The old paths go away in the same change.** The SMS bridge of plugin `joshu-owner-projects` and the pending files of the action guard are removed, so no second record of an open request stays behind.
 
 **D10. A Hermes patch sends the third approval gate through the approval transport.** Hermes has three approval gates. The gates for terminal commands and `execute_code` use the approval transport; the gate for protected file writes, computer_use, and plugin rules does not, also on upstream Hermes main at the end of 2026. Without the patch, that gate would keep the built-in prompts and a second record. With no approval transport selected, the patch changes nothing. Later Hermes versions move the gate to `approval/gate.py`, so the patch target moves with the pin.
 
+**D11. A model reviews each command, and the owner decides only about results.** The command reviewer gets the reviewer policy of Joshu, because the prompt of Hermes alone lets it approve the deletion of a folder of the owner. The policy names the folder of the owner, what is routine, what only the owner can decide, and what to refuse. A mode `off` would check nothing, and a settings page with levels would ask the owner to understand the levels. A list of allowed patterns does not work, because the pattern "script execution" says nothing about what a script does.
+
+**D12. A refusal of the command reviewer is final.** Upstream Hermes asks a person also after a refusal. The owner cannot judge a command that prints keys, so the question would only move the risk to the owner. Hermes has no setting for this rule, so it is a Hermes patch. The patch works only when an approval transport is selected, and Hermes keeps its own behavior otherwise.
+
+**D13. The box describes the result, and asks nothing when there is no result to judge.** The companion could write the text, but the companion made the command, and the owner prompt exists to check the companion. Code writes the fact line, so a wrong sentence of the model, also one that the command asked for, cannot hide which folder the command names. A button that shows the command was rejected, because an owner cannot use it, and the step in jChat already has the command.
+
+**D14. An approval covers one run.** The choice for the rest of a chat approved a pattern, for example each later script of the chat, and the card named only one command. The command reviewer now approves the routine commands that the choice was for. The store keeps the value `session` in its type, because it can hold ended owner prompts of an earlier release.
+
 ## Limits and failure modes
 
+- The command reviewer is a model, so it can approve a harmful command. `scripts/check-reviewer-policy.mjs` tests the reviewer policy on a box with sample commands. The guards of plugin `joshu-runtime-guard` and the fixed blocks of Hermes run before the command reviewer.
+- The command reviewer sees only commands that Hermes flags. Hermes does not flag every command that changes files, for example a plain `mv` to the trash.
+- When the description step answers `none` for a step that has a result, the step is blocked, and the companion tells the owner what it could not do.
+- The companion cannot tell a "No" of the owner from a step that the box denied, because Hermes has one text for both.
+- A Hermes cron job and a Kanban worker have nobody to ask, so Hermes decides their flagged commands by its own settings for unattended runs.
 - Hermes runs at most 8 approval transport calls at the same time. A ninth waiting turn gets a denial, which is safe.
 - A wait of up to 5 minutes holds a companion turn, as a built-in prompt of Hermes did.
 - Slack and Telegram have no buttons for an owner prompt. The owner replies YES or NO.

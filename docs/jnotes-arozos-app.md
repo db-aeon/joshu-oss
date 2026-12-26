@@ -8,7 +8,7 @@ went to jWhiteboard.
 |--|--|
 | Vite app | [`apps/md-editor/`](../apps/md-editor/) |
 | ArozOS module | [`arozos/subservice/md-editor/`](../arozos/subservice/md-editor/) |
-| Editor | [Milkdown Crepe](https://milkdown.dev/) **7.22.1** (ProseMirror + remark) |
+| Editor | [Milkdown Crepe](https://milkdown.dev/) **7.25.0** (ProseMirror + remark) |
 | Agent | `@joshu/app-agent` + `jnotes-gui` skill |
 
 ## Product intent
@@ -37,10 +37,11 @@ from `@milkdown/kit/utils` — the same surface the LLM guiActions call.
 ## Dependency and build-artifact policy
 
 Milkdown is installed from npm; its source is **not vendored** into this repository.
-Both `@milkdown/crepe` and `@milkdown/kit` are pinned to exactly `7.22.1` in
+Both `@milkdown/crepe` and `@milkdown/kit` are pinned to exactly `7.25.0` in
 `package.json`, and `package-lock.json` records the resolved tarballs and integrity
-hashes. Upgrade both packages together and verify open, edit, save, contextual
-toolbars, code blocks, and guiActions before changing the pin.
+hashes. Upgrade both packages together, run `npm run test:jnotes-note`, and verify
+open, edit, save, contextual toolbars, code blocks, images, and guiActions before
+changing the pin.
 
 The maintained jNotes implementation is the small source tree in
 `apps/md-editor/`. `npm run build:md-editor` generates `dist/md-editor/`; local
@@ -69,6 +70,17 @@ The header contains document identity plus New, Open, and Save actions. Save sta
 status bar beside word and character counts. Crepe contextual controls use the
 jNotes neutral surface palette rather than Crepe’s peach default theme colors.
 
+## Images
+
+A note links to an image from its own folder, for example `![Sales chart](images/chart.png)`. jNotes loads the image through `/media?file=…`, as it loads the note (`apps/md-editor/src/imageUrl.ts`). The link in the note stays as it is, so the folder can move. A web address, a data link, and an address that starts with `/` are used as they are. A link with a server path, such as `/var/lib/arozos/files/…`, does not work.
+
+## What a save keeps
+
+- **Blocks that nobody edited.** jNotes writes them back as they were in the file (Milkdown setting `preserveSource`).
+- **Front matter.** The editor does not show the front matter at the top of a note. jNotes keeps it and puts it back at each save (`apps/md-editor/src/noteText.ts`). To change the fields, open the file in Code Studio or ask the companion.
+- **Wiki links.** `[[Acme]]` stays without backslashes, so the File Brain reads it as a link.
+- **Images.** Each image keeps its link and its alt text, also without a title.
+
 ## Agent guiActions
 
 Declared in `arozos/subservice/md-editor/joshu.app.json`:
@@ -93,7 +105,7 @@ npm run dev:md-editor          # Vite on :3014
 npm run dev:arozos             # full stack — registers jNotes + hides MDEditor
 ```
 
-Since change office-editor, the default app of `.md` is the Office app, unless the owner chose jNotes as the default before. To open a `.md` file in jNotes, choose jNotes in the open-with dialog of the file manager. jNotes lists `.md`, `.markdown`, `.mdx`, and `.txt` in `SupportedExt`, with the dot that ArozOS needs. See [`office-arozos-app.md`](office-arozos-app.md).
+jNotes is the default app of `.md`, unless the owner chose another app. The desktop script `aroz-file-type-defaults.js` sets it, and it replaces the Office app, the default before, one time for each owner. See [`office-arozos-app.md`](office-arozos-app.md). jNotes lists `.md`, `.markdown`, `.mdx`, and `.txt` in `SupportedExt`, with the dot that ArozOS needs.
 
 **Existing VPS boxes:** a `0.1.43` health pin is not enough on images whose compose still bind-mounts host `scripts/lib/`. Current images use `.image/scripts` CMD — pull + recreate installs jNotes from the template. See existing-box-image-vs-host.md.
 The full-stack command builds from `apps/md-editor/` and syncs the generated bundle

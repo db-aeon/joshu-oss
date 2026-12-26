@@ -1,16 +1,29 @@
 /**
  * Types of the owner prompt store (change owner-prompt-store). An owner prompt is one request of the
- * box for an OK of the owner: a Hermes approval prompt or an approval request of the action guard.
- * Terms: openspec/glossary.md.
+ * box for an OK of the owner: a Hermes approval prompt, an approval request of the action guard, or
+ * the request to put a public app online (change public-apps). Terms: openspec/glossary.md.
  */
 
-export type OwnerPromptKind = "hermes_approval" | "action_guard";
+export type OwnerPromptKind = "hermes_approval" | "action_guard" | "public_app_publish";
 
 /** `open` changes once, to one of the four end states, and an ended owner prompt never changes again. */
 export type OwnerPromptState = "open" | "approved" | "denied" | "expired" | "cancelled";
 
-/** The choices of the owner. A reply YES gives `once`; only the jChat card offers `session`. */
+/**
+ * The choices of the owner: yes (`once`) or no (`deny`). No owner prompt offers `session` since change
+ * plain-approvals; the store can still hold an ended owner prompt of an earlier release with it.
+ */
 export type OwnerPromptChoice = "once" | "session" | "deny";
+
+/**
+ * What a step of Hermes does to the files or the data of the owner (change plain-approvals, decision 3).
+ * `publish` is the effect of an owner prompt of kind `public_app_publish`: its buttons are
+ * **Put online** and **Not now**.
+ */
+export type OwnerPromptEffect = "delete" | "send" | "protected" | "publish";
+
+/** The public app and the setting of who gets in, for an owner prompt of kind `public_app_publish`. */
+export type OwnerPromptPublicApp = { name: string; access: "anyone" | "passcode" };
 
 export type OwnerPromptEndedBy = "reply" | "card" | "expiry" | "producer_gone" | "producer_stopped";
 
@@ -40,8 +53,11 @@ export type OwnerPrompt = {
   id: number;
   kind: OwnerPromptKind;
   origin: OwnerPromptOrigin;
-  /** The step in plain words. */
+  /** The step in plain words: for a Hermes approval prompt a question with no code ("Delete the folder X?"). */
   step: string;
+  /** The files and folders of the owner that the command of a Hermes approval prompt names. */
+  detail?: string;
+  effect?: OwnerPromptEffect;
   /** Where the request came from, in plain words, for the text of the owner prompt ("a jChat chat"). */
   requestLabel: string;
   choices: OwnerPromptChoice[];
@@ -57,12 +73,15 @@ export type OwnerPrompt = {
   tokenHash?: string;
   /** The last wait of the producer (a Hermes approval prompt), for the rule "producer gone". */
   lastPollAt?: string;
+  publicApp?: OwnerPromptPublicApp;
 };
 
 export type OpenOwnerPromptInput = {
   kind: OwnerPromptKind;
   origin: OwnerPromptOrigin;
   step: string;
+  detail?: string;
+  effect?: OwnerPromptEffect;
   requestLabel: string;
   choices: OwnerPromptChoice[];
   route: DeliveryRoute;
@@ -70,6 +89,7 @@ export type OpenOwnerPromptInput = {
   expiresInMs: number;
   /** Make a resolve token (design.md, decision 3). */
   withToken?: boolean;
+  publicApp?: OwnerPromptPublicApp;
 };
 
 export type ResolveFailure = "not_found" | "ended" | "choice_not_allowed" | "bad_token" | "wrong_kind";

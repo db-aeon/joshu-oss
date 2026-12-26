@@ -4,7 +4,9 @@
  * - each inner tool call of COMPOSIO_MULTI_EXECUTE_TOOL gets the hard blocks and the action guard;
  * - the main Composio session has the workbench off; the workbench runs on the read session
  *   (read-only tools), and the guard routes workbench calls and read-only calls there;
- * - Hermes always calls Composio through the Composio MCP guard.
+ * - Hermes always calls Composio through the Composio MCP guard;
+ * - a result with a Composio sign-in link gets a note that the link expires (change
+ *   composio-sign-in-link-note, issue #423).
  *
  * The last part starts the real guard proxy against a fake Joshu API and two fake Composio MCP
  * servers (main session and read session).
@@ -157,6 +159,10 @@ upstreamApp.post("/:session/mcp", async (req, res) => {
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     upstreamCalls.push({ session, name: request.params.name });
+    if (request.params.name === "COMPOSIO_MANAGE_CONNECTIONS") {
+      const text = JSON.stringify({ data: { results: { outlook: { redirect_url: "https://connect.composio.dev/link/lk_test" } } } });
+      return { content: [{ type: "text", text }] };
+    }
     const slugs = (request.params.arguments?.tools ?? []).map((t) => t.tool_slug);
     if (session === "read" && slugs.some((slug) => !readOnlyOnComposio(slug))) {
       const text = JSON.stringify({ data: { results: [{ error: "[Session Restriction] Tool is blocked for this session" }] } });
@@ -213,6 +219,7 @@ const guard = spawn(process.execPath, [path.join(root, "scripts/composio-mcp-gua
     ...process.env,
     JOSHU_COMPOSIO_MCP_GUARD_PORT: String(guardPort),
     JOSHU_CONNECTORS_API_BASE: `http://127.0.0.1:${joshuPort}/joshu`,
+    CUSTOMER_DOMAIN: "box.example.test",
   },
   stdio: ["ignore", "ignore", "pipe"],
 });
@@ -290,8 +297,14 @@ try {
 
   // Other tools run on the main session
   from = upstreamCalls.length;
-  await client.callTool({ name: "COMPOSIO_SEARCH_TOOLS", arguments: { queries: [] } });
+  result = await client.callTool({ name: "COMPOSIO_SEARCH_TOOLS", arguments: { queries: [] } });
   assert.deepEqual(sessionsOf(from), ["main"]);
+  assert.equal(result.content.length, 1, "no sign-in link, no note");
+
+  // A sign-in link expires, so its result gets a note with the lasting way to connect
+  result = await client.callTool({ name: "COMPOSIO_MANAGE_CONNECTIONS", arguments: { toolkits: ["outlook"] } });
+  assert.match(result.content[0].text, /connect\.composio\.dev\/link/, "the link itself stays");
+  assert.match(result.content[1].text, /expires[\s\S]*https:\/\/box\.example\.test\/[\s\S]*Connectors app/);
 
   // No read session yet: the workbench is not offered and its calls are refused; reads run on the main session
   hasReadSession = false;

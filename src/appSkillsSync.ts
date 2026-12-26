@@ -3,10 +3,11 @@
  * skill_view can load agent.skill names declared on joshu.app.json manifests.
  */
 
-import { cp, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { resolveSubserviceRoots } from "./appRegistry.js";
 import { registerAppSkill } from "./appSkillsRegistry.js";
 
 export type AppSkillsSyncResult = {
@@ -31,73 +32,48 @@ async function readManifestSkillName(manifestPath: string): Promise<string | und
   }
 }
 
-/** Copy every arozos/subservice/<app>/skills tree into Hermes and register agent.skill names. */
+/** Copy the skills of every desktop app into Hermes and register the agent.skill names. */
 export async function syncBundledAppSkillsToHermes(
   projectRoot: string,
 ): Promise<AppSkillsSyncResult> {
-  const subRoot = path.join(projectRoot, "arozos", "subservice");
   const hermesSkillsRoot = path.join(hermesHomeDir(), "skills", "apps");
-  const copiedApps: string[] = [];
+  const copiedApps = new Set<string>();
   const registeredSkills = new Set<string>();
 
-  let entries: string[] = [];
-  try {
-    entries = await readdir(subRoot);
-  } catch {
-    return { hermesSkillsRoot, copiedApps, registeredSkills: [] };
-  }
+  for (const subRoot of resolveSubserviceRoots(projectRoot)) {
+    const appIds = await readdir(subRoot).catch(() => []);
+    for (const appId of appIds) {
+      if (copiedApps.has(appId)) continue;
+      const appDir = path.join(subRoot, appId);
+      const skillsDir = path.join(appDir, "skills");
+      const skillEntries = await readdir(skillsDir).catch(() => []);
+      if (!skillEntries.length) continue;
 
-  await mkdir(hermesSkillsRoot, { recursive: true });
+      const dest = path.join(hermesSkillsRoot, appId);
+      await mkdir(dest, { recursive: true });
+      await cp(skillsDir, dest, { recursive: true, force: true });
+      copiedApps.add(appId);
 
-  for (const appId of entries) {
-    const appDir = path.join(subRoot, appId);
-    const skillsDir = path.join(appDir, "skills");
-    try {
-      if (!(await stat(appDir)).isDirectory()) continue;
-      if (!(await stat(skillsDir)).isDirectory()) continue;
-    } catch {
-      continue;
-    }
+      const fromManifest = await readManifestSkillName(path.join(appDir, "joshu.app.json"));
+      if (fromManifest) registeredSkills.add(fromManifest);
 
-    const skillEntries = await readdir(skillsDir);
-    if (!skillEntries.length) continue;
-
-    const dest = path.join(hermesSkillsRoot, appId);
-    await mkdir(dest, { recursive: true });
-    await cp(skillsDir, dest, { recursive: true, force: true });
-    copiedApps.push(appId);
-
-    // Also install each skill at ~/.hermes/skills/joshu/<skill>/ so Hermes
-    // discovers them beside other product skills (category/skill layout).
-    const joshuCategory = path.join(hermesHomeDir(), "skills", "joshu");
-    await mkdir(joshuCategory, { recursive: true });
-
-    const fromManifest = await readManifestSkillName(path.join(appDir, "joshu.app.json"));
-    if (fromManifest) {
-      await registerAppSkill(projectRoot, fromManifest);
-      registeredSkills.add(fromManifest);
-    }
-
-    // Also register any nested skill folder names (frontmatter may differ).
-    for (const skillEntry of skillEntries) {
-      const skillPath = path.join(skillsDir, skillEntry, "SKILL.md");
-      try {
-        if (!(await stat(skillPath)).isFile()) continue;
-      } catch {
-        continue;
+      // Also register any nested skill folder names (frontmatter may differ).
+      for (const skillEntry of skillEntries) {
+        const skillFile = await stat(path.join(skillsDir, skillEntry, "SKILL.md")).catch(() => undefined);
+        if (!skillFile?.isFile()) continue;
+        registeredSkills.add(skillEntry);
+        // Earlier versions made a second copy here. Hermes does not load a skill when two copies of it
+        // differ, and they differ as soon as the companion edits one of them.
+        await rm(path.join(hermesHomeDir(), "skills", "joshu", skillEntry), { recursive: true, force: true });
       }
-      await registerAppSkill(projectRoot, skillEntry);
-      registeredSkills.add(skillEntry);
-      await cp(path.join(skillsDir, skillEntry), path.join(joshuCategory, skillEntry), {
-        recursive: true,
-        force: true,
-      });
     }
   }
+
+  for (const skill of registeredSkills) await registerAppSkill(projectRoot, skill);
 
   return {
     hermesSkillsRoot,
-    copiedApps: copiedApps.sort(),
+    copiedApps: [...copiedApps].sort(),
     registeredSkills: [...registeredSkills].sort(),
   };
 }

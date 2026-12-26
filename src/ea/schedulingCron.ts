@@ -40,9 +40,15 @@ export type QueueInboxProcessorResult = QueueIngressTaskResult;
 
 export type QueueMeetingTaskResult = {
   queued: boolean;
+  /** `held_by_task`: a task of the owner holds the thread, and `taskId` and `board` name that task. */
   reason: string;
   taskId?: string;
+  board?: string;
 };
+
+/** What the mail worker reads when a task of the owner holds the thread of the email. */
+export const HELD_BY_TASK_NOTE =
+  "A task of the owner holds this meeting, so no meeting task was made. Make no meeting task and send no email. If you have not handed this email to that task, hand it with mail_handoff_track_task (taskId = task_id, projectSlug = the board without the prefix project-). Then file the email only.";
 
 export type SchedulingMeetingTaskSummary = {
   task_id: string;
@@ -178,6 +184,10 @@ export async function queueSchedulingMeetingTask(opts: {
   body?: string;
   threadId?: string;
   provider?: string;
+  /** Joshu app root, for the task list of the owner. Defaults to process.cwd(). */
+  projectRoot?: string;
+  /** Test seam: the open task that holds the thread. */
+  findThreadHolder?: (threadIds: string[]) => Promise<{ taskId: string; board: string } | null>;
 }): Promise<QueueMeetingTaskResult> {
   const messageId = opts.messageId.trim();
   if (!messageId) {
@@ -201,21 +211,49 @@ export async function queueSchedulingMeetingTask(opts: {
   const title = opts.title?.trim() || meetingTaskTitle(opts.subject, opts.from);
   const idempotencyKey = meetingTaskIdempotencyKeyFromMessage(messageId);
 
+  // A task of the owner holds this thread: that task has the meeting, so no meeting task
+  // (change meeting-one-worker-all-guests, design decision 3). The worker can leave out threadId,
+  // so the mail mirror gives the thread id then.
+  const mail = await import("./mailCron.js");
+  const scopeThreadId = threadId || (await mail.threadIdOfMailMirror(filesRoot, opts.sourcePath));
+  const scope = scopeThreadId
+    ? await resolveMailCoordinationScope({
+        channel: "mail",
+        filesRoot,
+        threadId: scopeThreadId,
+        provider: opts.provider,
+        sourcePath: opts.sourcePath,
+        subject: opts.subject,
+        from: opts.from,
+        projectRoot: opts.projectRoot,
+      })
+    : null;
+  if (scope) {
+    const holder = await (opts.findThreadHolder
+      ? opts.findThreadHolder(scope.threadIds)
+      : mail.openThreadHolder({
+          filesRoot,
+          projectRoot: opts.projectRoot ?? process.cwd(),
+          threadIds: scope.threadIds,
+        })
+    ).catch((err) => {
+      console.warn(`[ea-scheduling] thread holder lookup thread=${scopeThreadId}: ${(err as Error).message}`);
+      return null;
+    });
+    if (holder) {
+      console.info(
+        `[ea-scheduling] thread held by task=${holder.taskId} board=${holder.board} thread=${scopeThreadId} message=${messageId}`,
+      );
+      return { queued: false, reason: "held_by_task", taskId: holder.taskId, board: holder.board };
+    }
+  }
+
   await ensureEaSchedulingBoard(filesRoot).catch((err) => {
     console.warn(`[ea-scheduling] meeting board ensure: ${(err as Error).message}`);
   });
 
   // Safety net: one open meeting per coordination scope (cross-board + cross-provider).
-  if (threadId) {
-    const scope = await resolveMailCoordinationScope({
-      channel: "mail",
-      filesRoot,
-      threadId,
-      provider: opts.provider,
-      sourcePath: opts.sourcePath,
-      subject: opts.subject,
-      from: opts.from,
-    });
+  if (threadId && scope) {
     const openScheduling = await listSchedulingMeetingTasks({ filesRoot });
     const { listOwnerReplyTasks } = await import("./ownerReplyCron.js");
     const openOwnerReply = await listOwnerReplyTasks({ filesRoot });

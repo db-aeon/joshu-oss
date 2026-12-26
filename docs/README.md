@@ -36,7 +36,8 @@ Shortcut format: [`arozos-desktop-shortcuts.md`](arozos-desktop-shortcuts.md).
 | **Slack chat** (Connect Slack, the Slack app of a box, tokens, first direct message; how and why) | [`technical-reference/slack-chat.md`](technical-reference/slack-chat.md) |
 | **Shared browser and worker browsers** (jWeb and the handoff page, live view, active page, Browser Use tab strip, one browser for each worker; how and why) | [`technical-reference/shared-browser.md`](technical-reference/shared-browser.md) |
 | **Saved logins** (the vault of Hermes, the save question of the handoff page, the logins screen of jWeb, the import from Chrome, the fill with `browser_vault`; how and why) | [`technical-reference/saved-logins.md`](technical-reference/saved-logins.md) |
-| **Owner projects** (projects and tasks across every channel: the project block, tasks as goal-mode Kanban tasks, the owner inbox, the owner outbox, switch `JOSHU_OWNER_PROJECTS`; how and why) | [`technical-reference/owner-projects.md`](technical-reference/owner-projects.md) |
+| **Public apps** (the app sandbox, the public app service with its gate and its outbound proxy, the public app registry, the owner prompt that puts a public app online, the public app address; how and why) | [`technical-reference/public-apps.md`](technical-reference/public-apps.md) |
+| **Owner projects** (projects and tasks across every channel: the project block, tasks as goal-mode Kanban tasks, the owner inbox, the owner outbox, the migration and rollback; how and why) | [`technical-reference/owner-projects.md`](technical-reference/owner-projects.md) |
 | **Voice agent tools** (native async tool path, the delivery claim guard and the work claim guard; how and why) | [`technical-reference/voice-agent-tools.md`](technical-reference/voice-agent-tools.md) |
 | **Public docs** (self-host and hosted-only blocks of the user's manual, the OSS export, and the export for www.joshu.me; how and why) | [`technical-reference/public-docs.md`](technical-reference/public-docs.md) |
 | **Kanban boards** (every board, task kind, and file pointer; the Hermes dispatcher and the Joshu patches; with diagrams) | [`kanban/README.md`](kanban/README.md) |
@@ -50,7 +51,7 @@ Shortcut format: [`arozos-desktop-shortcuts.md`](arozos-desktop-shortcuts.md).
 | Chat with shared files | [`share-chat.md`](share-chat.md) |
 | **Runtime assets** (HTML/PNG the API reads — must land in `dist/`) | [`runtime-assets.md`](runtime-assets.md) |
 | Agent write safety | [`agent-safety.md`](agent-safety.md) |
-| **Deferred realtime goals** (SMS, voice, Slack, Telegram; jChat/AG-UI sync-only; only while switch `JOSHU_OWNER_PROJECTS` is off) | [`technical-reference/realtime-goals-theory-of-operation.md`](technical-reference/realtime-goals-theory-of-operation.md) · [`realtime-goals.md`](realtime-goals.md) |
+| **Realtime goals** (retired; owner projects replace them. The call presence and the callbacks still run) | [`technical-reference/realtime-goals-theory-of-operation.md`](technical-reference/realtime-goals-theory-of-operation.md) · [`realtime-goals.md`](realtime-goals.md) |
 | **Multiplayer teams** (companions of different owners in a team: team room, team stand-up, team cards, Multiplayer app) | [`teams.md`](teams.md) |
 | Safety desktop app | [`safety-settings-arozos-app.md`](safety-settings-arozos-app.md) |
 | Nylas agent inbox | [`nylas-agent-mailbox.md`](nylas-agent-mailbox.md) |

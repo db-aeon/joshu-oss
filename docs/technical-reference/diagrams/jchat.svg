@@ -445,12 +445,12 @@ rect.c-bg-rect { fill: var(--bg); }
           <path data-edge-from="window" data-edge-to="relay" data-edge-label="WS + desktop cookie" data-edge-key="1" data-edge-id="window-relay" data-composition-points="490,312;640,312" data-composition-crossover="halo" data-composition-independent="true" d="M 490 312 L 640 312" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 830 320.05 L 990 320.05" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="relay" data-edge-to="hermes" data-edge-label="JSON-RPC, ticket" data-edge-key="2" data-edge-id="relay-hermes" data-composition-points="830,320.05;990,320.05" data-composition-crossover="halo" data-composition-independent="true" d="M 830 320.05 L 990 320.05" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 719.95 344 L 719.95 360 Q 719.95 368 727.95 368 L 958 368 Q 966 368 966 360 L 966 320 Q 966 312 974 312 L 990 312" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="relay" data-edge-to="hermes" data-edge-label="JSON-RPC, ticket" data-edge-key="2" data-edge-id="relay-hermes" data-composition-points="719.95,344;719.95,368;966,368;966,312;990,312" data-composition-crossover="halo" data-composition-independent="true" d="M 719.95 344 L 719.95 360 Q 719.95 368 727.95 368 L 958 368 Q 966 368 966 360 L 966 320 Q 966 312 974 312 L 990 312" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 830 305 L 846 305 Q 854 305 854 297 L 854 128 Q 854 120 862 120 L 990 120" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="relay" data-edge-to="control" data-edge-label="ticket per dial" data-edge-key="3" data-edge-id="relay-control" data-composition-points="830,305;854,305;854,120;990,120" data-composition-crossover="halo" data-composition-independent="true" d="M 830 305 L 846 305 Q 854 305 854 297 L 854 128 Q 854 120 862 120 L 990 120" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 830 298 L 902 298 Q 910 298 910 290 L 910 128 Q 910 120 918 120 L 990 120" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="relay" data-edge-to="control" data-edge-label="ticket per dial" data-edge-key="3" data-edge-id="relay-control" data-composition-points="830,298;910,298;910,120;990,120" data-composition-crossover="halo" data-composition-independent="true" d="M 830 298 L 902 298 Q 910 298 910 290 L 910 128 Q 910 120 918 120 L 990 120" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
           <path data-graph-role="automatic-crossover-underlay" d="M 735 150 L 735 280" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -465,8 +465,12 @@ rect.c-bg-rect { fill: var(--bg); }
           <path data-edge-from="hermes" data-edge-to="sessiondb" data-edge-label="transcript" data-edge-key="6" data-edge-id="hermes-db" data-composition-points="1090,344;1090,470" data-composition-crossover="halo" data-composition-independent="true" d="M 1090 344 L 1090 470" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 490 500 L 629 500 Q 637 500 637 508 L 637 525 Q 637 533 645 533 L 958 533 Q 966 533 966 525 L 966 508 Q 966 500 974 500 L 990 500" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="voice" data-edge-to="sessiondb" data-edge-label="voice turns" data-edge-key="7" data-edge-id="voice-db" data-composition-points="490,500;637,500;637,533;966,533;966,500;990,500" data-composition-crossover="halo" data-composition-independent="true" d="M 490 500 L 629 500 Q 637 500 637 508 L 637 525 Q 637 533 645 533 L 958 533 Q 966 533 966 525 L 966 508 Q 966 500 974 500 L 990 500" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 490 500 L 629 500 Q 637 500 637 508 L 637 525 Q 637 533 645 533 L 958 533 Q 966 533 966 525 L 966 515 Q 966 507 974 507 L 990 507" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="voice" data-edge-to="sessiondb" data-edge-label="voice turns" data-edge-key="7" data-edge-id="voice-db" data-composition-points="490,500;637,500;637,533;966,533;966,507;990,507" data-composition-crossover="halo" data-composition-independent="true" d="M 490 500 L 629 500 Q 637 500 637 508 L 637 525 Q 637 533 645 533 L 958 533 Q 966 533 966 525 L 966 515 Q 966 507 974 507 L 990 507" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:8">
+          <path data-graph-role="automatic-crossover-underlay" d="M 830 326 L 950 326 Q 958 326 958 334 L 958 485 Q 958 493 966 493 L 990 493" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="relay" data-edge-to="sessiondb" data-edge-label="chat list" data-edge-key="8" data-edge-id="relay-db" data-composition-points="830,326;958,326;958,493;990,493" data-composition-crossover="halo" data-composition-independent="true" d="M 830 326 L 950 326 Q 958 326 958 334 L 958 485 Q 958 493 966 493 L 990 493" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
@@ -587,12 +591,12 @@ rect.c-bg-rect { fill: var(--bg); }
           <text x="565" y="302" class="t-edge-emphasis" font-size="8" text-anchor="middle">WS + desktop cookie</text>
         </g>
         <g data-edge-from="relay" data-edge-to="hermes" data-edge-label="JSON-RPC, ticket" data-edge-key="2" data-edge-id="relay-hermes">
-          <rect x="866.6" y="300.05" width="86.8" height="14" rx="3" class="c-mask"/>
-          <text x="910" y="310.05" class="t-edge-emphasis" font-size="8" text-anchor="middle">JSON-RPC, ticket</text>
+          <rect x="799.575" y="348" width="86.8" height="14" rx="3" class="c-mask"/>
+          <text x="842.975" y="358" class="t-edge-emphasis" font-size="8" text-anchor="middle">JSON-RPC, ticket</text>
         </g>
         <g data-edge-from="relay" data-edge-to="control" data-edge-label="ticket per dial" data-edge-key="3" data-edge-id="relay-control">
-          <rect x="813" y="192.5" width="82" height="14" rx="3" class="c-mask"/>
-          <text x="854" y="202.5" class="t-edge-default" font-size="8" text-anchor="middle">ticket per dial</text>
+          <rect x="869" y="189" width="82" height="14" rx="3" class="c-mask"/>
+          <text x="910" y="199" class="t-edge-default" font-size="8" text-anchor="middle">ticket per dial</text>
         </g>
         <g data-edge-from="context" data-edge-to="relay" data-edge-label="api_text" data-edge-key="4" data-edge-id="context-relay">
           <rect x="680.5999999999999" y="208" width="48.4" height="14" rx="3" class="c-mask"/>
@@ -609,6 +613,10 @@ rect.c-bg-rect { fill: var(--bg); }
         <g data-edge-from="voice" data-edge-to="sessiondb" data-edge-label="voice turns" data-edge-key="7" data-edge-id="voice-db">
           <rect x="532.1" y="480" width="62.8" height="14" rx="3" class="c-mask"/>
           <text x="563.5" y="490" class="t-edge-default" font-size="8" text-anchor="middle">voice turns</text>
+        </g>
+        <g data-edge-from="relay" data-edge-to="sessiondb" data-edge-label="chat list" data-edge-key="8" data-edge-id="relay-db">
+          <rect x="931.4" y="389.5" width="53.199999999999996" height="14" rx="3" class="c-mask"/>
+          <text x="958" y="399.5" class="t-edge-default" font-size="8" text-anchor="middle">chat list</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->

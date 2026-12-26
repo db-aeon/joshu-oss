@@ -233,6 +233,25 @@ single_container_caddy() {
   caddy run --config "${caddyfile}" --adapter caddyfile
 }
 
+# The public app service (change public-apps): the supervisor, the outbound proxy, and the gate
+# of the public apps. It starts with a short list of variables, so the process that reads the
+# requests of strangers holds no key of the box.
+single_container_public_apps() {
+  local vars=(
+    "PATH=${PATH}" "HOME=/root" "LANG=${LANG:-C.UTF-8}"
+    "JOSHU_STATE_DIR=${JOSHU_STATE_DIR:-${APP_DIR}/.joshu}"
+    "JOSHU_DATA_ROOT=${JOSHU_DATA_ROOT}"
+    "CUSTOMER_DOMAIN=${CUSTOMER_DOMAIN:-}"
+    "JOSHU_PUBLIC_APPS_DOMAIN=${JOSHU_PUBLIC_APPS_DOMAIN:-}"
+  )
+  local name
+  for name in TZ JOSHU_PUBLIC_APPS_ROOT JOSHU_PUBLIC_APP_GATE_PORT JOSHU_PUBLIC_APP_MEMORY_MB; do
+    if [[ -n "${!name:-}" ]]; then vars+=("${name}=${!name}"); fi
+  done
+  cd "${APP_DIR}/packages/public-app-service" \
+    && env -i "${vars[@]}" node dist/index.js
+}
+
 single_container_tunnel() {
   # TUNNEL_TOKEN keeps the token out of the process list.
   TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN}" cloudflared tunnel --no-autoupdate \
@@ -254,6 +273,7 @@ single_container_agent() {
 if [[ "${JOSHU_SINGLE_CONTAINER}" == "1" ]]; then
   mkdir -p /run/joshu-caddy
   run_supervised caddy single_container_caddy
+  run_supervised public-app-service single_container_public_apps
   if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
     run_supervised cloudflared single_container_tunnel
   fi
@@ -371,9 +391,9 @@ export GBRAIN_BIN="${GBRAIN_BIN:-$(command -v gbrain 2>/dev/null || echo "${HOME
 ensure_hermes_runtime_config() {
   local config="${HERMES_HOME}/config.yaml"
   local dotenv="${HERMES_HOME}/.env"
-  local model="${JOSHU_HERMES_MODEL:-deepseek/deepseek-v4.1-flash-1017}"
+  local model="${JOSHU_HERMES_MODEL:-deepseek/deepseek-v4.1-flash-1214}"
   local provider="${JOSHU_HERMES_PROVIDER:-openrouter}"
-  local toolsets="${JOSHU_HERMES_TOOLSETS:-[\"mcp-gbrain\", \"mcp-joshu-connectors\", \"kanban\", \"hermes-cli\", \"browser\"]}"
+  local toolsets="${JOSHU_HERMES_TOOLSETS:-[\"mcp-gbrain\", \"mcp-joshu_connectors\", \"kanban\", \"hermes-cli\", \"browser\"]}"
 
   mkdir -p "${HERMES_HOME}"
 
@@ -614,50 +634,23 @@ start_hermes_gbrain_config_watchdog() {
   ) &
 }
 
-start_connectors_mcp_watchdog() {
-  local port="${JOSHU_CONNECTORS_MCP_PORT:-8795}"
-  local health_url="http://127.0.0.1:${port}/health"
-  local last_ok=1
-  (
-    while true; do
-      sleep 30
-      if curl -fsS "${health_url}" >/dev/null 2>&1; then
-        if [[ "${last_ok}" -eq 0 ]]; then
-          echo "[vps-start] connectors MCP recovered — nudging Hermes gateway for MCP tool catalog" >&2
-          reload_hermes_gateway_after_config_change
-        fi
-        last_ok=1
-      else
-        echo "[vps-start] connectors MCP unhealthy — restarting (${health_url})" >&2
-        bash "${JOSHU_SCRIPTS_ROOT}/start-joshu-connectors-mcp.sh" || true
-        reload_hermes_gateway_after_config_change
-        last_ok=0
-      fi
-    done
-  ) &
-}
-
-start_composio_mcp_guard_watchdog() {
-  local port="${JOSHU_COMPOSIO_MCP_GUARD_PORT:-8796}"
-  local health_url="http://127.0.0.1:${port}/health"
-  local last_ok=1
-  (
-    while true; do
-      sleep 30
-      if curl -fsS "${health_url}" >/dev/null 2>&1; then
-        if [[ "${last_ok}" -eq 0 ]]; then
-          echo "[vps-start] composio MCP guard recovered — nudging Hermes gateway" >&2
-          reload_hermes_gateway_after_config_change
-        fi
-        last_ok=1
-      else
-        echo "[vps-start] composio MCP guard unhealthy — restarting (${health_url})" >&2
-        bash "${JOSHU_SCRIPTS_ROOT}/start-composio-mcp-guard.sh" || true
-        reload_hermes_gateway_after_config_change
-        last_ok=0
-      fi
-    done
-  ) &
+# Waits up to 90 seconds for the desktop. Stops early, with a warning, when ArozOS exits.
+# The box goes on without the desktop in both cases.
+wait_for_arozos() {
+  local pid="$1" code=0
+  for _ in $(seq 1 90); do
+    if curl -fsS -o /dev/null -w '' "http://127.0.0.1:${PUBLIC_AROZ_PORT}/" 2>/dev/null; then
+      echo "[vps-start] ArozOS desktop reachable on :${PUBLIC_AROZ_PORT}"
+      return 0
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      wait "${pid}" || code=$?
+      echo "[vps-start] WARN: ArozOS exited at start with code ${code}; the desktop is down, continuing" >&2
+      return 0
+    fi
+    sleep 1
+  done
+  echo "[vps-start] WARN: ArozOS does not answer on :${PUBLIC_AROZ_PORT} after 90 seconds; continuing" >&2
 }
 
 wait_for_mcp_http_health() {
@@ -940,19 +933,16 @@ if [[ "${AROZOS_ENABLED:-false}" =~ ^(1|true|yes)$ ]]; then
   echo "[vps-start] ArozOS :${PUBLIC_AROZ_PORT} (tmp-root=${AROZ_TMP_ROOT})"
   # A box does not use the Docker management or the Arozcast TURN relay of ArozOS.
   # Upstream turns both on by default, and the relay opens ports 3478 and 5349.
+  # It does not use mDNS and SSDP (the search for devices on the local network) either.
+  # With mDNS on, ArozOS exits at start when the network interface of the sandbox has the
+  # multicast flag but cannot join a multicast group.
   if [[ "${JOSHU_SINGLE_CONTAINER}" == "1" ]]; then
     apply_pending_aroz_password
   fi
   ( cd "${AROZ_DATA}" && "${AROZ_TEMPLATE}/arozos" -port="${PUBLIC_AROZ_PORT}" -disable_ip_resolver=true \
-    -enable_docker=false -arozcast_turn=false \
+    -enable_docker=false -arozcast_turn=false -allow_mdns=false -allow_ssdp=false \
     -hostname="${AROZ_HOSTNAME:-Joshu}" -tmp="${AROZ_TMP_ROOT}" -root="${AROZ_DATA}/files" ) &
-  for _ in $(seq 1 90); do
-    if curl -fsS -o /dev/null -w '' "http://127.0.0.1:${PUBLIC_AROZ_PORT}/" 2>/dev/null; then
-      echo "[vps-start] ArozOS desktop reachable on :${PUBLIC_AROZ_PORT}"
-      break
-    fi
-    sleep 1
-  done
+  wait_for_arozos "$!"
 else
   echo "[vps-start] ArozOS disabled; set AROZOS_ENABLED=true after slim image web assets are validated"
 fi
@@ -1061,13 +1051,15 @@ if [[ "${JOSHU_HERMES_DASHBOARD_ENABLED:-true}" =~ ^(1|true|yes)$ ]]; then
 fi
 
 # Last write wins: legacy dist/hermesApi.js may have run on health probes without mcp-gbrain.
+# The gateway already started with this config above, so only a change needs a reload.
+hermes_config_before="$(hermes_config_checksum)"
 ensure_hermes_gbrain_mcp_config
-reload_hermes_gateway_after_config_change
+reload_hermes_gateway_if_config_changed "${hermes_config_before}"
 start_hermes_gbrain_config_watchdog
 start_gbrain_mcp_watchdog
 start_gbrain_empty_index_watchdog
-start_connectors_mcp_watchdog
-start_composio_mcp_guard_watchdog
+# The MCP supervisor of the Joshu API (src/mcpSupervisor.ts) restarts the connectors MCP and the
+# Composio MCP guard. A second loop here restarted the Hermes gateway for each slow health answer.
 wait_for_hermes_gateway || true
 verify_hermes_skills_denylist
 

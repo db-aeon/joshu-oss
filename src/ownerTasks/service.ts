@@ -7,12 +7,23 @@ import {
   callKanbanBridge,
   eaSchedulingKanbanAssignee,
   OWNER_QUESTION_BLOCK_KIND,
+  type KanbanBoardActivity,
   type KanbanBridgeCall,
   type KanbanBridgeResult,
   type KanbanTaskSummary,
 } from "../hermesKanbanBridge.js";
 import { OwnerMessageRecord } from "../ownerChannel/messageRecord.js";
 import { listKanbanBoardSlugs } from "../proactive/boards.js";
+import {
+  finishedTaskEntry,
+  hasFinishedTaskEntry,
+  isQuietProjectBoard,
+  finishedTaskMemoryItem,
+  journalFileFor,
+  nextFinishedTasksToSave,
+  projectBoardArchiveDays,
+} from "./finishedTasks.js";
+import { saveHindsightMemories, type HindsightMemoryItem } from "../hindsightClient.js";
 import { projectsStatePath, taskFilesDir } from "./paths.js";
 import { ProjectsStore, resolveMergedProject, type ProjectsState } from "./projectsStore.js";
 import { defaultTaskFile, TaskFileStore } from "./taskFile.js";
@@ -68,6 +79,34 @@ export type StartTaskInput = {
   namedChannel?: DirectChannel | null;
 };
 
+/** The outcome of one run of `writeFinishedTaskEntries` (change box-history-cleanup). */
+export type FinishedTaskEntriesRun = {
+  /** Ids of the tasks that got a finished task entry in this run. */
+  written: string[];
+  /** Ids of the tasks whose finished task entry could not be written. */
+  failed: string[];
+  /**
+   * Epoch seconds of the newest finished task that has a finished task entry. When a write
+   * failed, the time that the run started from, so the next run tries the same tasks again.
+   */
+  through: number | null;
+  /** The report of action `board_activity` for the project boards, for the archive. */
+  boards: KanbanBoardActivity[];
+};
+
+/** The outcome of one run of `saveFinishedTaskEntries` (change finished-task-lessons). */
+export type FinishedTaskSavesRun = {
+  /** Ids of the tasks whose finished task entry Hindsight took in this run. */
+  saved: string[];
+  /** The error of the save, when Hindsight did not take the finished task entries. */
+  error: string | null;
+  /**
+   * Epoch seconds of the newest finished task whose finished task entry Hindsight took. When the
+   * save failed, the time that the run started from, so the next run sends the same tasks again.
+   */
+  through: number | null;
+};
+
 export type TeamNotice = (input: { teamSlug: string; task: OwnerTask; text: string }) => Promise<void>;
 
 export type OwnerTasksServiceOptions = {
@@ -81,6 +120,8 @@ export type OwnerTasksServiceOptions = {
   /** Tells the team room that the owner said no to a task of a team member (task 2.5). */
   teamNotice?: TeamNotice;
   now?: () => number;
+  /** Saves memory items to Hindsight memory. Default: `saveHindsightMemories` (src/hindsightClient.ts). */
+  saveMemories?: (items: HindsightMemoryItem[]) => Promise<void>;
   /** Whether a direct channel is set up on the box. Default: `directChannelSetUp` (channelSetup.ts). */
   channelSetUp?: (channel: DirectChannel) => boolean | Promise<boolean>;
 };
@@ -195,9 +236,11 @@ export class OwnerTasksService {
   private readonly files: TaskFileStore;
   private readonly projects: ProjectsStore;
   readonly record: OwnerMessageRecord;
+  readonly projectRoot: string;
 
   constructor(private readonly opts: OwnerTasksServiceOptions) {
     this.bridge = opts.bridge ?? callKanbanBridge;
+    this.projectRoot = opts.projectRoot;
     this.files = new TaskFileStore(taskFilesDir(opts.projectRoot));
     this.projects = new ProjectsStore(projectsStatePath(opts.projectRoot));
     this.record = opts.record ?? OwnerMessageRecord.forProject(opts.projectRoot);
@@ -280,6 +323,18 @@ export class OwnerTasksService {
     return all.find((p) => p.slug === live) ?? hit;
   }
 
+  /**
+   * Make the board of a project that has none yet. Project other always exists, and a folder in
+   * Projects is a project, so a project can be there before its first Kanban task.
+   */
+  private async ensureBoard(project: OwnerProject): Promise<void> {
+    const dir = this.projectDir(project.slug);
+    if (!dir || this.boards().includes(project.board)) return;
+    await fs.mkdir(dir, { recursive: true });
+    const made = await this.call({ action: "ensure_board", slug: project.board, name: project.name, description: "Joshu EA project track", default_workdir: dir });
+    if (made.success === false) console.warn(`[owner-projects] board ${project.board} not made: ${made.error}`);
+  }
+
   async createProject(name: string, opts: { slug?: string; board?: string } = {}): Promise<ToolResult<OwnerProject>> {
     const cleanName = name.trim();
     if (!cleanName) return errorResult("name is required");
@@ -287,7 +342,10 @@ export class OwnerTasksService {
     if (!filesRoot) return errorResult("the files folder of the owner is not set up", 503);
     const slug = normalizeProjectSlug(opts.slug || cleanName);
     const existing = await this.findProject(slug);
-    if (existing && !existing.archived) return okResult(existing);
+    if (existing && !existing.archived) {
+      await this.ensureBoard(existing);
+      return okResult(existing);
+    }
     let board = opts.board || "";
     if (!board) {
       board = await ensureProjectBoard(filesRoot, slug, cleanName, this.bridge);
@@ -350,6 +408,8 @@ export class OwnerTasksService {
     if (from.slug === OTHER_PROJECT_SLUG) return errorResult("project other cannot be merged");
     if (from.board.startsWith(TEAM_BOARD_PREFIX)) return errorResult("a team project cannot be merged");
 
+    await this.ensureBoard(from);
+    await this.ensureBoard(into);
     const listed = await this.call({ action: "list", board: from.board, limit: 500, include_body: true, include_activity: true });
     if (listed.success === false) return errorResult(listed.error || "could not read the project board", 502);
     const failures: string[] = [];
@@ -482,6 +542,8 @@ export class OwnerTasksService {
       if (!other.ok) return other;
       project = other.value;
     }
+
+    await this.ensureBoard(project);
 
     const assignee = kind === "work" ? this.assignee() : "";
     if (kind === "work" && !assignee) return errorResult("no assignee: a Kanban task without an assignee never runs", 500);
@@ -703,6 +765,12 @@ export class OwnerTasksService {
       // A running worker does not read new comments; the next run of the task reads all of them.
       const reclaimed = await this.call({ action: "reclaim", board: task.board, task_id: task.taskId, reason: "owner added a detail" });
       restarted = reclaimed.success !== false && (reclaimed as { reclaimed?: boolean }).reclaimed === true;
+    } else if (task.status === "blocked" && task.nextStep === "other_person") {
+      // The task waits on another person, and the detail can change what it waits for (a corrected
+      // address): the work runs again and reads the detail (change meeting-one-worker-all-guests).
+      const unblocked = await this.call({ action: "unblock", board: task.board, task_id: task.taskId });
+      restarted = unblocked.success !== false;
+      if (restarted) await this.files.write({ ...(await this.fileFor(task)), waitsOn: "" });
     }
     await this.noteProject(task, channel, `[detail] ${words}`);
     const after = await this.getTask(task.taskId);
@@ -919,8 +987,131 @@ export class OwnerTasksService {
     return { removed };
   }
 
+  /** The projects whose project boards the morning cleanup reads: all but the projects of teams. */
+  private async cleanupProjects(): Promise<OwnerProject[]> {
+    return (await this.listProjects()).filter((project) => !project.board.startsWith(TEAM_BOARD_PREFIX));
+  }
+
+  /**
+   * Morning cleanup (change box-history-cleanup): write a finished task entry for each owner task
+   * that finished after `since` (epoch seconds; null on the first run of a box) into the journal of
+   * its project for the owner-local day it finished. A task that already has its entry is skipped,
+   * so a run that failed halfway can run again. Throws when the project boards cannot be read.
+   */
+  async writeFinishedTaskEntries(opts: { since: number | null; timezone: string }): Promise<FinishedTaskEntriesRun> {
+    const filesRoot = this.opts.filesRoot();
+    if (!filesRoot) throw new Error("the files folder of the owner is not available");
+    const projects = await this.cleanupProjects();
+    const projectOfBoard = new Map(projects.map((project) => [project.board, project.slug]));
+    const report = await this.call({
+      action: "board_activity",
+      boards: projects.map((project) => project.board),
+      tenant: OWNER_TASK_TENANT,
+      // A task with no tenant and no idempotency key on a project board is work of the owner too:
+      // made with the Kanban tool of Hermes, or before owner projects set the tenant.
+      untenanted_without_key: true,
+      ...(opts.since === null ? {} : { finished_after: opts.since }),
+    });
+    if (report.success === false) throw new Error(report.error || "the project boards could not be read");
+    const boards = report.boards ?? [];
+    const finished = boards
+      .flatMap((activity) => (activity.finished ?? []).map((task) => ({ task, slug: projectOfBoard.get(activity.board) })))
+      .sort((a, b) => a.task.completed_at - b.task.completed_at);
+
+    const written: string[] = [];
+    const failed: string[] = [];
+    let newest = opts.since;
+    for (const { task, slug } of finished) {
+      try {
+        if (!slug) throw new Error(`no project for task ${task.task_id}`);
+        const dir = path.join(filesRoot, "Projects", slug);
+        const file = path.join(dir, journalFileFor(task, opts.timezone));
+        const journal = await readTextIfExists(file);
+        if (!hasFinishedTaskEntry(journal, task.task_id)) {
+          await fs.mkdir(dir, { recursive: true });
+          const gap = !journal || journal.endsWith("\n\n") ? "" : journal.endsWith("\n") ? "\n" : "\n\n";
+          await fs.appendFile(file, gap + finishedTaskEntry(task, opts.timezone));
+          written.push(task.task_id);
+        }
+        newest = Math.max(newest ?? task.completed_at, task.completed_at);
+      } catch (error) {
+        failed.push(task.task_id);
+        console.warn(`[owner-projects] finished task entry of ${task.task_id} not written: ${(error as Error).message}`);
+      }
+    }
+    return { written, failed, through: failed.length ? opts.since : newest, boards };
+  }
+
+  /**
+   * Morning cleanup (change finished-task-lessons), after `writeFinishedTaskEntries`: save the
+   * finished task entry of each task that finished after `since` to Hindsight memory, one memory
+   * item for each finished task, with the task id as the document id. It reads the report of the
+   * journal step, so it makes no call to the Kanban bridge. A failed save keeps the time `since`.
+   */
+  async saveFinishedTaskEntries(opts: {
+    boards: KanbanBoardActivity[];
+    since: number | null;
+    timezone: string;
+  }): Promise<FinishedTaskSavesRun> {
+    const projectOfBoard = new Map((await this.cleanupProjects()).map((project) => [project.board, project.slug]));
+    const finished = opts.boards.flatMap((activity) => {
+      const slug = projectOfBoard.get(activity.board);
+      return slug ? (activity.finished ?? []).map((task) => ({ task, slug })) : [];
+    });
+    const batch = nextFinishedTasksToSave(finished, opts.since);
+    if (!batch.length) return { saved: [], error: null, through: opts.since };
+    try {
+      await (this.opts.saveMemories ?? saveHindsightMemories)(
+        batch.map(({ task, slug }) => finishedTaskMemoryItem(task, slug, opts.timezone)),
+      );
+    } catch (error) {
+      return { saved: [], error: (error as Error).message, through: opts.since };
+    }
+    const newest = Math.max(...batch.map(({ task }) => task.completed_at));
+    return { saved: batch.map(({ task }) => task.task_id), error: null, through: newest };
+  }
+
+  /**
+   * Morning cleanup (change box-history-cleanup), after `writeFinishedTaskEntries`: archive each
+   * quiet project board of the report, except the project board of project other. The project
+   * keeps its folder, so it stays in the list of projects, and its next task gets a new project
+   * board (`ensureBoard`).
+   */
+  async archiveQuietProjectBoards(opts: {
+    boards: KanbanBoardActivity[];
+    through: number | null;
+    days?: number;
+  }): Promise<{ archived: string[]; failed: string[] }> {
+    const archived: string[] = [];
+    const failed: string[] = [];
+    const days = opts.days ?? projectBoardArchiveDays();
+    if (days <= 0) return { archived, failed };
+    const projectOfBoard = new Map((await this.cleanupProjects()).map((project) => [project.board, project]));
+    for (const activity of opts.boards) {
+      const project = projectOfBoard.get(activity.board);
+      const dir = project ? this.projectDir(project.slug) : null;
+      if (!project || !dir || project.slug === OTHER_PROJECT_SLUG) continue;
+      if (!isQuietProjectBoard(activity, { days, through: opts.through, nowMs: this.now() })) continue;
+      await fs.mkdir(dir, { recursive: true });
+      const out = await this.call({ action: "archive_board", slug: activity.board });
+      if (out.success === false) failed.push(activity.board);
+      else archived.push(activity.board);
+    }
+    if (archived.length) this.invalidateTaskSnapshot();
+    return { archived, failed };
+  }
+
   private now(): number {
     return (this.opts.now ?? Date.now)();
+  }
+}
+
+async function readTextIfExists(file: string): Promise<string> {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
   }
 }
 
@@ -952,7 +1143,9 @@ export function taskBody(input: {
     where,
     [
       "This is a task of the owner (change owner-projects). Work until it is done, then complete it with a short result",
-      "that the owner can read in plain words. When you need the owner, block it with kind needs_input and one plain",
+      "that the owner can read in plain words, and put key lesson in the metadata of the completion: one to three",
+      "plain sentences on what worked, what did not work, and what to do the next time a task like it comes (task",
+      "lesson, change finished-task-lessons). When you need the owner, block it with kind needs_input and one plain",
       "question. When you wait on another person, call task_wait_on with that person. Comments that start with",
       "\"Owner answer:\" or \"Owner detail:\" are the owner's words: follow them. Note your progress in a short Kanban",
       "comment after each step, because the task can restart from its comments when the owner adds a detail.",

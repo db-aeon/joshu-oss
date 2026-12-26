@@ -1,5 +1,5 @@
 /**
- * Routes of the owner outbox while switch JOSHU_OWNER_PROJECTS is on (404 while it is off):
+ * Routes of the owner outbox:
  *
  * - POST /api/owner-projects/outbox/platform-send: the `send` of platforms `joshu_sms`,
  *   `joshu_email`, and `joshu_inbox` of plugin joshu-owner-projects (localhost and Bearer $HERMES_API_KEY).
@@ -12,7 +12,6 @@ import express, { type Request, type Response, type Router } from "express";
 
 import { isDirectLocalhostRequest, isInternalServiceRequest, verifyArozosDesktopSession } from "../../httpLocalhost.js";
 import { ownerTasksService } from "../../ownerTasks/index.js";
-import { isOwnerProjectsEnabled } from "../../ownerTasks/switch.js";
 import type { OwnerTask, TaskOrigin } from "../../ownerTasks/types.js";
 import { normalizePhone, ownerSmsPhone, phonesMatch } from "../../twilioSmsSend.js";
 import {
@@ -193,7 +192,6 @@ export function registerOwnerOutboxRoutes(
   const apiKey = opts.apiKey?.trim() || ownerProjectsApiKey();
 
   router.post("/api/owner-projects/outbox/platform-send", express.json({ limit: "256kb" }), async (req: Request, res: Response) => {
-    if (!isOwnerProjectsEnabled()) return res.status(404).json({ ok: false, error: "owner projects are off" });
     if (!isInternalServiceRequest(req, apiKey)) return res.status(403).json({ ok: false, error: "internal service authentication required" });
     try {
       const out = await handlePlatformSend(projectRoot, (req.body ?? {}) as PlatformSendBody, opts.deps);
@@ -206,7 +204,6 @@ export function registerOwnerOutboxRoutes(
   // The route of the answer of a task after the call (change owner-direct-channels, design
   // decision 7). Localhost only: the voice service asks it for its intake reply.
   router.get("/api/owner-projects/tasks/:id/route", async (req: Request, res: Response) => {
-    if (!isOwnerProjectsEnabled()) return res.status(404).json({ ok: false, error: "owner projects are off" });
     if (!isDirectLocalhostRequest(req)) return res.status(403).json({ ok: false, error: "localhost only" });
     try {
       const found = await ownerTasksService(projectRoot).getTask(String(req.params.id ?? ""));
@@ -220,13 +217,11 @@ export function registerOwnerOutboxRoutes(
   });
 
   router.get("/api/owner-projects/outbox/jchat", async (req: Request, res: Response) => {
-    if (!isOwnerProjectsEnabled()) return res.status(404).json({ events: [] });
     if (!(await verifyArozosDesktopSession(req))) return res.status(403).json({ error: "desktop session only" });
-    res.json({ events: await jchatOutboxEvents(projectRoot) });
+    res.json(await jchatOutboxEvents(projectRoot));
   });
 
   router.post("/api/owner-projects/outbox/jchat/:itemId/seen", express.json({ limit: "4kb" }), async (req: Request, res: Response) => {
-    if (!isOwnerProjectsEnabled()) return res.status(404).json({ ok: false });
     if (!(await verifyArozosDesktopSession(req))) return res.status(403).json({ error: "desktop session only" });
     const itemId = readString(req.params.itemId);
     const sessionKey = readString(req.body?.sessionKey);

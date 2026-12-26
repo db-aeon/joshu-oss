@@ -18,6 +18,8 @@ const plan = {
   route: "callback",
   routeDelayMs: 0,
   notSetUp: new Set(),
+  /** Joshu does not answer. */
+  down: false,
 };
 const requests = [];
 let nextTask = 0;
@@ -28,12 +30,13 @@ const server = http.createServer((req, res) => {
   req.on("end", async () => {
     const url = new URL(req.url, "http://x");
     const body = raw ? JSON.parse(raw) : undefined;
-    requests.push({ method: req.method, path: url.pathname, body, auth: req.headers.authorization });
+    requests.push({ method: req.method, path: url.pathname, query: url.search, body, auth: req.headers.authorization });
     const reply = (status, value) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
     const p = url.pathname;
+    if (plan.down) return res.destroy();
     if (p === "/v1/chat/completions") {
       await new Promise((resolve) => setTimeout(resolve, plan.thinkDelayMs));
       if (res.destroyed) return;
@@ -42,7 +45,6 @@ const server = http.createServer((req, res) => {
       res.end("data: [DONE]\n\n");
       return;
     }
-    if (p === "/joshu/api/owner-projects/status") return reply(200, { ok: true, enabled: true });
     if (p === "/joshu/api/owner-projects/block") return reply(200, { ok: true, text: plan.block });
     if (p === "/joshu/api/owner-projects/tasks" && req.method === "POST") {
       await new Promise((resolve) => setTimeout(resolve, plan.taskDelayMs));
@@ -85,7 +87,6 @@ Object.assign(process.env, {
   JOSHU_API_BASE_URL: `${base}/joshu`,
   JOSHU_OWNER_NAME: "Dan",
 });
-delete process.env.JOSHU_OWNER_PROJECTS;
 
 const { GeminiLiveClient } = await import("../dist/geminiLiveClient.js");
 const { TwilioRealtimeSession } = await import("../dist/twilioRealtimeSession.js");
@@ -94,7 +95,7 @@ const { WorkClaimGuard } = await import("../dist/workClaimGuard.js");
 const { selectRealtimeTools, PHONE_TOOL_NAMES } = await import("../dist/realtimeTools.js");
 const { buildVoiceSystemPrompt, resolveJoshuIdentity, ownerProjectsVoiceRules } = await import("../dist/joshuIdentity.js");
 const { buildOpenerContext, fetchOpener } = await import("../dist/opener.js");
-const { runJoshuThinkDetailed } = await import("../dist/brainThink.js");
+const { runJoshuThink } = await import("../dist/brainThink.js");
 const own = await import("../dist/ownerProjects.js");
 
 class FakeSocket extends EventEmitter {
@@ -141,8 +142,8 @@ beforeEach(() => {
   plan.route = "callback";
   plan.routeDelayMs = 0;
   plan.notSetUp = new Set();
+  plan.down = false;
   requests.length = 0;
-  own.setOwnerProjectsSwitchForTest(undefined);
 });
 after(() => server.close());
 
@@ -195,16 +196,6 @@ test("7.1 a slow task API still answers in under a second; the task log keeps th
   assert.equal(settled.taskIds.length, 1, "the task is known once Joshu made it");
 });
 
-test("7.1 with the switch off, start_task keeps the realtime-goal path", async () => {
-  const outcome = await runNativeVoiceTool({
-    kind: "start_task",
-    task: { callSid: "CA-73", jobId: "j3", presentation: "phone", title: "Flights", objective: "Flights to Austin" },
-  });
-  assert.equal(outcome.result.goal_id, "g1");
-  assert.equal(posts("/joshu/api/realtime-goals/defer").length, 1);
-  assert.equal(posts("/joshu/api/owner-projects/tasks").length, 0);
-});
-
 test("7.1 the work claim check counts start_task as a tool call", () => {
   const guard = new WorkClaimGuard();
   guard.noteReply("I'm working on your Chicago flight now.", false);
@@ -213,24 +204,19 @@ test("7.1 the work claim check counts start_task as a tool call", () => {
   assert.ok(guard.onInteractionEnd({ functionCalls: [], toolRunning: false }), "without the call, the note comes");
 });
 
-test("7.1 + 6.1 start_task is declared on the phone and in jChat; task_channel and send_by only on the phone with the switch on", () => {
+test("7.1 + 6.1 start_task is declared on the phone and in jChat; task_channel and send_by only on the phone", () => {
   const names = (tools) => tools.map((tool) => tool.name);
-  const phoneTools = selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true, ownerProjects: true });
+  const phoneTools = selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true });
   const phone = names(phoneTools);
   assert.ok(phone.includes("start_task"));
   assert.ok(phone.includes("task_channel"));
   assert.ok(!phone.includes("callback_yes"), "6.1: callback_yes is gone");
   assert.ok(!PHONE_TOOL_NAMES.includes("callback_yes"));
-  const webTools = selectRealtimeTools(undefined, [], { nativeAsyncTools: true, ownerProjects: true });
+  const webTools = selectRealtimeTools(undefined, [], { nativeAsyncTools: true });
   const web = names(webTools);
   assert.ok(web.includes("start_task"));
   assert.ok(!web.includes("task_channel"));
   assert.equal(webTools.find((t) => t.name === "start_task").parameters.properties.send_by, undefined, "jChat: no send_by");
-  const offTools = selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true });
-  const off = names(offTools);
-  assert.ok(off.includes("start_task"));
-  assert.ok(!off.includes("task_channel"), "switch off: no new tool");
-  assert.equal(offTools.find((t) => t.name === "start_task").parameters.properties.send_by, undefined, "switch off: no send_by");
   const startTask = phoneTools.find((t) => t.name === "start_task");
   assert.match(startTask.description, /never wait on the work/);
   assert.deepEqual(startTask.parameters.properties.send_by.enum, ["sms", "email", "call", "dont_call"]);
@@ -289,38 +275,49 @@ test("7.2 a think call within the budget answers in the call and starts no task"
 // --- 7.3 project block ------------------------------------------------------------------------
 
 test("7.3 each think call gets the project block and skips the realtime-goal broker", async () => {
-  await runJoshuThinkDetailed({ callSid: "CA-76", jobId: "k3", intent: "status", summary: "flight status", userQuote: "Where is the flight?", presentation: "phone", ownerProjects: true });
+  await runJoshuThink({ callSid: "CA-76", jobId: "k3", intent: "status", summary: "flight status", userQuote: "Where is the flight?", presentation: "phone" });
   const [run] = posts("/v1/chat/completions");
   const system = run.body.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
   assert.match(system, /Project Chicago trip: 1 open task/);
   assert.match(system, /Do not start a new task here/);
+  const block = requests.find((r) => r.path === "/joshu/api/owner-projects/block");
+  assert.equal(block.query, "?setup_mention=pstn_voice", "a call asks for the setup mention of the day");
   assert.equal(posts("/joshu/api/realtime-goals/route").length, 0);
   assert.equal(posts("/joshu/api/realtime-goals/context").length, 0);
 
-  requests.length = 0;
-  await runJoshuThinkDetailed({ callSid: "CA-77", jobId: "k4", intent: "status", summary: "s", userQuote: "q", presentation: "phone" });
-  assert.equal(posts("/joshu/api/realtime-goals/route").length, 1, "switch off: the broker as before");
-  assert.ok(!requests.some((r) => r.path === "/joshu/api/owner-projects/block"));
 });
 
-test("7.3 the opener gets the project block while the switch is on", async () => {
-  const on = await fetchOpener("CA-78", "inbound", 2_500, { ownerProjects: true });
+test("7.3 a think call in an app skips the realtime-goal broker too, and has no time budget", async () => {
+  plan.thinkDelayMs = 300;
+  const outcome = await runNativeVoiceTool({
+    kind: "think",
+    think: {
+      callSid: "app-1", jobId: "k4", intent: "board", summary: "the open board", userQuote: "What is on this board?", presentation: "screen",
+      appContext: { appId: "demo", appName: "Demo", threadId: "app-thread-1", guiActions: [], skills: [], voiceCommands: [] },
+    },
+    ownerProjects: ctx("app-1", "jchat_voice"),
+    budgetMs: 100,
+  });
+  assert.equal(outcome.result.status, "done");
+  assert.equal(outcome.result.answer, plan.thinkAnswer);
+  assert.ok(!requests.some((r) => r.path.startsWith("/joshu/api/realtime-goals/")), "no goal, no broker context");
+  assert.equal(posts("/joshu/api/owner-projects/tasks").length, 0);
+});
+
+test("7.3 the opener gets the project block", async () => {
+  const on = await fetchOpener("CA-78", "inbound");
   assert.equal(on.projectBlock, plan.block);
   const context = buildOpenerContext("inbound", on);
   assert.match(context, /Projects and tasks of the owner/);
   assert.match(context, /Project Chicago trip/);
 
-  requests.length = 0;
-  const off = await fetchOpener("CA-79", "inbound");
-  assert.equal(off.projectBlock, undefined);
-  assert.ok(!requests.some((r) => r.path === "/joshu/api/owner-projects/block"));
 });
 
 // --- 7.4 prompt and callback yes ---------------------------------------------------------------
 
 test("7.4 + 6.2 the voice prompt: start the task, keep talking, no callback offer on the phone", () => {
   const identity = resolveJoshuIdentity();
-  const phone = buildVoiceSystemPrompt(identity, "phone", { nativeAsyncTools: true, ownerProjects: true });
+  const phone = buildVoiceSystemPrompt(identity, "phone", { nativeAsyncTools: true });
   assert.match(phone, /call start_task/);
   assert.match(phone, /keep the conversation going/);
   assert.match(phone, /Never wait on the work of a task/);
@@ -333,13 +330,10 @@ test("7.4 + 6.2 the voice prompt: start the task, keep talking, no callback offe
   assert.doesNotMatch(phone, /callback_yes/);
   assert.doesNotMatch(phone, /Want me to call you back/);
   assert.doesNotMatch(phone, /answer follows on its own/, "no late answers");
-  const web = buildVoiceSystemPrompt(identity, "web", { nativeAsyncTools: true, ownerProjects: true });
+  const web = buildVoiceSystemPrompt(identity, "web", { nativeAsyncTools: true });
   assert.match(web, /comes here in the chat/);
   assert.match(web, /Do not offer a phone call/);
   assert.doesNotMatch(web, /task_channel|send_by/);
-  const off = buildVoiceSystemPrompt(identity, "phone", { nativeAsyncTools: true });
-  assert.match(off, /confirm it is queued/);
-  assert.doesNotMatch(off, /task_channel|callback_yes/);
 });
 
 // --- 6.1 named channel on the phone ------------------------------------------------------------
@@ -484,8 +478,7 @@ test("7.5 the transcript keeps the whole talk within its limits", () => {
   assert.ok(long.all.reduce((sum, turn) => sum + turn.text.length, 0) <= own.TRANSCRIPT_MAX_CHARS);
 });
 
-test("7.5 phone call with the switch on: owner-projects setup, and the whole transcript goes to Joshu at the end", async () => {
-  own.setOwnerProjectsSwitchForTest(true);
+test("7.5 phone call: owner-projects setup, and the whole transcript goes to Joshu at the end", async () => {
   const session = new TwilioRealtimeSession(new FakeSocket());
   session.handleStart("CA-call-1", "MZ-1", { gate: { mode: "inbound", via: "trusted" } });
   const gemini = geminiSockets.at(-1);
@@ -522,8 +515,8 @@ test("7.5 phone call with the switch on: owner-projects setup, and the whole tra
   assert.equal(posts("/joshu/api/realtime-goals/defer").length, 0);
 });
 
-test("7.5 phone call with the switch off: no transcript post, no new tool", async () => {
-  own.setOwnerProjectsSwitchForTest(false);
+test("7.5 a call that starts while Joshu does not answer still gets the owner-projects tools", async () => {
+  plan.down = true;
   const session = new TwilioRealtimeSession(new FakeSocket());
   session.handleStart("CA-call-2", "MZ-2", { gate: { mode: "inbound", via: "trusted" } });
   const gemini = geminiSockets.at(-1);
@@ -531,20 +524,14 @@ test("7.5 phone call with the switch off: no transcript post, no new tool", asyn
   await waitFor(() => gemini.sent.some((msg) => msg.setup), "setup");
   const setup = gemini.sent.find((msg) => msg.setup).setup;
   const tools = setup.tools.flatMap((tool) => tool.functionDeclarations ?? []).map((decl) => decl.name);
-  assert.ok(!tools.includes("task_channel"));
-  gemini.server({ setupComplete: {} });
-  gemini.server({ serverContent: { inputTranscription: { text: "Hello there" } } });
-  gemini.server({ serverContent: { turnComplete: true } });
+  for (const name of ["start_task", "task_channel", own.TASK_STATUS_TOOL_NAME]) assert.ok(tools.includes(name), name);
+  assert.match(setup.systemInstruction.parts[0].text, /Never wait on the work of a task/);
   session.close();
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(posts("/joshu/api/owner-projects/voice/transcript").length, 0);
-  assert.ok(!requests.some((r) => r.path === "/joshu/api/owner-projects/block"));
 });
-
 
 // --- task_status (walkthrough on the canary box: a status question must not wait on think) ---------
 
-test("task_status lists open tasks and tasks done in the last 24 hours, and is declared while the switch is on", async () => {
+test("task_status lists open tasks and tasks done in the last 24 hours, and is declared on the phone and in jChat", async () => {
   const { taskStatusLines, TASK_STATUS_TOOL_NAME } = await import("../dist/ownerProjects.js");
   const now = Date.parse("2026-11-30T15:30:00Z");
   const lines = taskStatusLines([
@@ -561,9 +548,8 @@ test("task_status lists open tasks and tasks done in the last 24 hours, and is d
     'Marketing: "Blog posts" is a to-do; nobody works on it until the owner says to start it.',
   ]);
   const names = (tools) => tools.map((tool) => tool.name);
-  assert.ok(names(selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true, ownerProjects: true })).includes(TASK_STATUS_TOOL_NAME));
-  assert.ok(names(selectRealtimeTools(undefined, [], { nativeAsyncTools: true, ownerProjects: true })).includes(TASK_STATUS_TOOL_NAME));
-  assert.ok(!names(selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true })).includes(TASK_STATUS_TOOL_NAME));
+  assert.ok(names(selectRealtimeTools(PHONE_TOOL_NAMES, [], { nativeAsyncTools: true })).includes(TASK_STATUS_TOOL_NAME));
+  assert.ok(names(selectRealtimeTools(undefined, [], { nativeAsyncTools: true })).includes(TASK_STATUS_TOOL_NAME));
   const rules = ownerProjectsVoiceRules("phone").join("\n");
   assert.match(rules, /call task_status/);
   assert.match(rules, /Never say it twice/);

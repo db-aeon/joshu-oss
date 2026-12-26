@@ -1,14 +1,12 @@
 /**
  * "The link has been texted" — said on a call on the canary box (2026-09-26)
- * while nothing had been sent. Sends are facts Joshu records (`delivered` on
- * think results); the model saying so is not one.
+ * while nothing had been sent. Only the answer of the think call tells what was
+ * sent; the model saying so is not a send.
  *
  * The guard watches what the model says while a think job is still running.
  * A send claimed then is logged (`ANTIPATTERN delivery-claim-before-result`),
  * and if the result shows nothing was sent, the model is told to correct it.
  */
-import type { DeliveredFact } from "./brainThink.js";
-
 const CLAIM_PATTERNS: RegExp[] = [
   /\b(?:i|we)(?:'ve| have)?\s+(?:just\s+|already\s+)?(texted|sent|emailed|e-mailed|messaged|forwarded|booked|scheduled)\b/i,
   /\b(?:it|that|the (?:link|details|confirmation|email|text))(?:'s| is| has been| was)\s+(?:just\s+|already\s+)?(texted|sent|emailed|booked|scheduled)\b/i,
@@ -26,16 +24,10 @@ export function detectDeliveryClaim(text: string): string | undefined {
 
 /**
  * Correction for a claim made before the result, or undefined when the result
- * backs it (Joshu sent something, or the answer itself reports a send its tools
- * made).
+ * backs it (the answer itself reports a send its tools made).
  */
-export function claimCorrection(
-  claims: string[],
-  answer: string,
-  delivered: DeliveredFact[] | undefined,
-): string | undefined {
+export function claimCorrection(claims: string[], answer: string): string | undefined {
   if (claims.length === 0) return undefined;
-  if (delivered?.some((fact) => fact.ok)) return undefined;
   if (detectDeliveryClaim(answer)) return undefined;
   return (
     `Correction: while this was running you told the owner it was already ${claims[0]} — nothing was sent. ` +

@@ -31,3 +31,13 @@ facts:
       The Joshu MCP policy hard-blocks every Gmail draft tool for agents ("Principal Gmail mail send is
       disabled for agents"), so the companion can't put drafts in the owner's Gmail and must write the emails
       to files that a person pastes into Gmail.
+  - id: browser-upload-file-of-the-box
+    introducedIn: "0.1.76"
+    fact: >-
+      In browser_exec, upload_file(target, path) uploads a file of the box to any page, also when the browser
+      runs on Browser Use Cloud. target is a CSS selector, or the backendDOMNodeId of the file input when it
+      is in a shadow root or a frame of the same site. One call is enough, also for a video.
+    wasBelieved: >-
+      The cloud browser cannot take files of the box ("Files must exist in the downloads directory"), so an
+      upload needs own code that sends the file as base64 in small chunks and builds a File object with
+      DataTransfer, or a download of the file inside the browser.

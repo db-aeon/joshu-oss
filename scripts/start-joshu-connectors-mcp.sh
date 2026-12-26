@@ -26,7 +26,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pid-file.sh"
 
 connectors_mcp_health_ok() {
   # Liveness: process responds (Joshu may still be booting — readiness is HTTP 200 on /health).
-  curl -sS "${HEALTH_URL}" 2>/dev/null | grep -q 'joshu-connectors-mcp'
+  # The server waits up to 3 s for the Joshu API, so 10 s without an answer means that it hangs.
+  curl -sS --max-time 10 "${HEALTH_URL}" 2>/dev/null | grep -q 'joshu-connectors-mcp'
 }
 
 stop_stale_connectors_mcp() {

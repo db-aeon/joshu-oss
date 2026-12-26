@@ -2,8 +2,7 @@
 /**
  * Unit tests: release facts (factory/release-facts.yaml) and the one-time Hermes job that checks
  * Hermes memory and the box-made skills after an upgrade.
- * Specs: openspec/changes/release-facts-memory-check/specs/release-facts/spec.md and
- * openspec/changes/release-facts-memory-tool/specs/release-facts/spec.md
+ * Spec: openspec/specs/release-facts/spec.md
  *
  * Usage: npm run test:release-facts
  */
@@ -53,12 +52,11 @@ assert.deepEqual(ids(selectFactsToCheck(FACTS, null, "0.1.55")), ["a", "b"], "fi
 assert.deepEqual(ids(selectFactsToCheck(FACTS, "0.1.55", "0.1.55")), [], "same release: nothing");
 assert.deepEqual(ids(selectFactsToCheck(FACTS, null, "0.0.0-dev")), [], "dev build: nothing");
 
-// --- The factory skill folders: each factory skill and each app skill, as the box has them ---
+// --- The factory skill folders: each factory skill, as the box has them ---
 {
   const folders = factorySkillFolders(root);
   assert.ok(folders.includes("joshu/executive-assistant/ea-playbook"), "a factory skill in a category folder");
   assert.ok(folders.includes("joshu/mail/joshu-mail"), "a factory skill");
-  assert.ok(folders.includes("joshu/whiteboard-gui"), "an app skill, which src/appSkillsSync.ts copies to skills/joshu/");
   assert.ok(!folders.includes("joshu/executive-assistant"), "a category folder is not a skill");
   assert.ok(!folders.some((f) => f.includes("references")), "the folders inside a skill are not skills");
 }

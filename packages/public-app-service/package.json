@@ -1,0 +1,24 @@
+{
+  "name": "@joshu/public-app-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs the public apps of a box: the app sandboxes, the public app gate, and the outbound proxy",
+  "main": "dist/shared/index.js",
+  "types": "dist/shared/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/shared/index.d.ts",
+      "default": "./dist/shared/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "start": "node dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.6.3"
+  }
+}

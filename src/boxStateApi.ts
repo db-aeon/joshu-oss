@@ -11,56 +11,89 @@ import {
   runHardResetPreflight,
   stopGbrainStack,
   writeDefaultIdentity,
+  type BoxPaths,
+  type SnapshotManifest,
 } from "@joshu/box-state";
+import { boxStateGate } from "./boxStateAccess.js";
 import { isDirectLocalhostRequest } from "./httpLocalhost.js";
 
 function isBoxMutatingAllowed(req: Request): boolean {
   return isDirectLocalhostRequest(req);
 }
 
+/**
+ * The status that the Box State page shows. It names each field on purpose: the full status of
+ * `getBoxStatus` holds the address of the Hindsight database with its password.
+ */
+function boxStatusAnswer(paths: BoxPaths) {
+  const { releaseVersion, storage } = getBoxStatus(paths);
+  return {
+    releaseVersion,
+    user: paths.arozUser,
+    storage: { mode: storage.mode },
+    paths: {
+      desktop: paths.desktopRoot,
+      files: paths.filesRoot,
+      gbrain: paths.gbrainHome,
+      snapshots: paths.snapshotDir,
+    },
+  };
+}
+
+/**
+ * One snapshot as the Box State page shows it. A shared snapshot can come from the box of another
+ * owner, so the answer leaves out the owner email and the storage address of the manifest.
+ */
+function snapshotAnswer(manifest: SnapshotManifest) {
+  return {
+    snapshotId: manifest.snapshotId,
+    label: manifest.label,
+    createdAt: manifest.createdAt,
+    releaseVersion: manifest.releaseVersion,
+    storageBackend: manifest.storageBackend,
+    storageBoxId: manifest.storageBoxId,
+    memoryIncluded: manifest.memoryIncluded,
+    bytes: manifest.components?.find((component) => component.name === "archive")?.bytes,
+  };
+}
+
 export function registerBoxStateRoutes(
   router: Router,
-  deps?: { onHardResetComplete?: () => void | Promise<void> },
+  deps?: { onHardResetComplete?: () => void | Promise<void>; allowRequest?: (req: Request) => Promise<boolean> },
 ): void {
-  router.get("/api/box/status", (req: Request, res: Response) => {
-    if (!isDirectLocalhostRequest(req)) {
-      res.status(403).json({ error: "box status is localhost-only" });
-      return;
-    }
+  const ownerGate = boxStateGate(deps?.allowRequest);
+
+  router.get("/api/box/status", ownerGate, (_req: Request, res: Response) => {
     try {
-      const paths = resolveBoxPaths(process.cwd());
-      res.json(getBoxStatus(paths));
+      res.json(boxStatusAnswer(resolveBoxPaths(process.cwd())));
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
   });
 
-  router.get("/api/box/snapshots", async (req: Request, res: Response) => {
-    if (!isDirectLocalhostRequest(req)) {
-      res.status(403).json({ error: "box snapshots is localhost-only" });
-      return;
-    }
+  router.get("/api/box/snapshots", ownerGate, async (_req: Request, res: Response) => {
     try {
       const paths = resolveBoxPaths(process.cwd());
       const snapshots = await listSnapshots(paths);
-      res.json({ snapshots });
+      res.json({ snapshots: snapshots.map(snapshotAnswer) });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
   });
 
-  router.post("/api/box/snap", async (req: Request, res: Response) => {
-    if (!isBoxMutatingAllowed(req)) {
-      res.status(403).json({ error: "box snap is localhost-only" });
+  router.post("/api/box/snap", ownerGate, async (req: Request, res: Response) => {
+    const shared = Boolean(req.body?.shared);
+    // Every box can read a shared snapshot, so only a command on the box makes one.
+    if (shared && !isDirectLocalhostRequest(req)) {
+      res.status(403).json({ error: "a shared snapshot is localhost-only" });
       return;
     }
     try {
       const paths = resolveBoxPaths(process.cwd());
       const label = typeof req.body?.label === "string" ? req.body.label : undefined;
       const includeGbrain = Boolean(req.body?.includeGbrain);
-      const shared = Boolean(req.body?.shared);
-      const result = await createSnapshot(paths, { label, includeGbrain, shared });
-      res.json(result);
+      const { manifest } = await createSnapshot(paths, { label, includeGbrain, shared });
+      res.json(snapshotAnswer(manifest));
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
@@ -88,7 +121,7 @@ export function registerBoxStateRoutes(
     }
   });
 
-  router.post("/api/box/factory-apply", (_req: Request, res: Response) => {
+  router.post("/api/box/factory-apply", ownerGate, (_req: Request, res: Response) => {
     try {
       const paths = resolveBoxPaths(process.cwd());
       const result = factoryApplySoft(paths);

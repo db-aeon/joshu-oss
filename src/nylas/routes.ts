@@ -35,6 +35,7 @@ import { gateNylasSendRequest, isJmailOwnerSend } from "../actionGuard/nylasSend
 import { respondNylasSendGate } from "../actionGuard/nylasSendGateResponse.js";
 import { applySchedulingSendFollowup } from "../ea/schedulingSendFollowup.js";
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
+import { claimOwnerOkQuestion, type OwnerOkQuestionClaim } from "../ea/ownerOkQuestionClaim.js";
 import { authorizeCompanionSend, OWNER_OK_NOT_NEEDED, recordCompanionSend } from "./sendAuthorization.js";
 import {
   ensureOwnerCcOnExternalSend,
@@ -44,7 +45,6 @@ import { buildReplySubjectMismatchError, replySubjectsMatch } from "./replySubje
 import { loadNylasSendAttachments } from "./attachments.js";
 import { TaskFileStore } from "../ownerTasks/taskFile.js";
 import { taskFilesDir } from "../ownerTasks/paths.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -53,12 +53,12 @@ function readString(value: unknown): string {
 /**
  * The task of the owner whose worker sends this email, or undefined (change
  * owner-email-companion-turn, task 3.1). The worker passes kanbanTaskId; it counts only when the
- * owner-projects switch is on and the Kanban task has a task file, so a send of another worker
+ * Kanban task has a task file, so a send of another worker
  * records no task.
  */
 async function ownerTaskOfSend(projectRoot: string, body: Record<string, unknown>): Promise<string | undefined> {
   const id = readString(body.kanbanTaskId) || readString(body.kanban_task_id);
-  if (!id || !isOwnerProjectsEnabled()) return undefined;
+  if (!id) return undefined;
   try {
     const file = await new TaskFileStore(taskFilesDir(projectRoot)).read(id);
     return file ? file.taskId : undefined;
@@ -326,6 +326,20 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
     if (!respondNylasSendGate(res, gate)) {
       return;
     }
+    // One owner-OK question for one matter: claim it right before the send, so that a worker that
+    // asks about another thread of the same matter at the same time gets the refusal.
+    let ownerOkClaim: OwnerOkQuestionClaim | undefined;
+    if (sendAuth.needsOwnerOkClaim && sendAuth.ownerOkQuestionThreadId && filesRoot) {
+      ownerOkClaim = await claimOwnerOkQuestion({
+        filesRoot,
+        projectRoot: opts.projectRoot,
+        threadId: sendAuth.ownerOkQuestionThreadId,
+      });
+      if (!ownerOkClaim.claimed) {
+        res.status(409).json({ error: OWNER_OK_NOT_NEEDED, reason: ownerOkClaim.reason });
+        return;
+      }
+    }
     try {
       const identity = resolveJoshuIdentity(opts.projectRoot);
       const signedHtml = buildJoshuSignedEmailHtml(text, {
@@ -357,6 +371,7 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
         sourcePath,
         subject,
         ownerTaskId: await ownerTaskOfSend(opts.projectRoot, body),
+        matterThreadIds: ownerOkClaim?.claimed ? ownerOkClaim.matterThreadIds : undefined,
       });
       // After sync approval (or guard off), rewrite meeting block_reason so
       // "awaiting owner approval" does not linger once mail has left.
@@ -379,6 +394,8 @@ export function registerNylasRoutes(router: Router, opts: { projectRoot: string 
       });
     } catch (err) {
       res.status(502).json({ error: (err as Error).message });
+    } finally {
+      if (ownerOkClaim?.claimed) ownerOkClaim.release();
     }
   });
 

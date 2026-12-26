@@ -6,7 +6,6 @@ import type { OwnerMessageInput, OwnerMessageRecord } from "../ownerChannel/mess
 import { resolveOwnerTimezone } from "../ownerLocalTime.js";
 import { ownerTasksService } from "./index.js";
 import { buildBlockFor } from "./routes.js";
-import { isOwnerProjectsEnabled } from "./switch.js";
 import type { OwnerTask, ToolResult } from "./types.js";
 
 /**
@@ -248,7 +247,7 @@ function voiceServiceAuthorized(req: Request): boolean {
   return Boolean(expected && String(req.headers.authorization ?? "") === `Bearer ${expected}`);
 }
 
-/** Routes of the voice scribe. While switch `JOSHU_OWNER_PROJECTS` is off, each route answers 404. */
+/** Routes of the voice scribe. */
 export function registerVoiceScribeRoutes(router: Router, options: VoiceScribeOptions): void {
   const service = () => ownerTasksService(options.projectRoot);
   const listTasks = options.listTasks ?? (() => service().listTasks({ includeClosed: true }));
@@ -264,10 +263,6 @@ export function registerVoiceScribeRoutes(router: Router, options: VoiceScribeOp
   router.post("/api/owner-projects/voice/transcript", async (req: Request, res: Response) => {
     if (!voiceServiceAuthorized(req)) {
       res.status(403).json({ ok: false, error: "voice service only" });
-      return;
-    }
-    if (!isOwnerProjectsEnabled()) {
-      res.status(404).json({ ok: false, error: "owner projects are off on this box (JOSHU_OWNER_PROJECTS)" });
       return;
     }
     const parsed = parseVoiceTranscriptBody(req.body);

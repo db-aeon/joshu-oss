@@ -14,7 +14,7 @@ export type HygieneRecordInput = {
   summary?: string;
 };
 
-/** Persist hygiene run results into proactive state (and ambiguous queue for stale_review nudges). */
+/** Persist hygiene run results into proactive state with the cards that the run was not sure about. */
 export function recordHygieneRun(
   projectRoot: string,
   input: HygieneRecordInput,
@@ -58,23 +58,4 @@ export function recordHygieneRun(
   };
   writeProactiveState(next, projectRoot);
   return next;
-}
-
-/** Convert queued ambiguous card to a proactive candidate for stale_review SMS. */
-export function pickTopStaleReviewCandidate(state: ProactiveState): {
-  taskId: string;
-  board: string;
-  title: string;
-  blockReason: string | null;
-} | null {
-  for (const item of state.hygieneAmbiguousQueue ?? []) {
-    if (state.nudgedTaskIds.includes(item.taskId)) continue;
-    return {
-      taskId: item.taskId,
-      board: item.board,
-      title: item.title,
-      blockReason: item.blockReason,
-    };
-  }
-  return null;
 }

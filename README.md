@@ -132,7 +132,7 @@ A box runs as one container. You need a Linux machine with Docker and 8 GB of RA
 
    ```bash
    sudo mkdir -p /srv/joshu/secrets
-   sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.68 \
+   sudo docker run --rm --entrypoint cat ghcr.io/db-aeon/joshu-oss:0.1.76 \
      /opt/joshu/.image/host/deploy/.env.vps.example | sudo tee /srv/joshu/secrets/instance.env >/dev/null
    sudo chmod 600 /srv/joshu/secrets/instance.env
    sudo nano /srv/joshu/secrets/instance.env
@@ -146,7 +146,7 @@ A box runs as one container. You need a Linux machine with Docker and 8 GB of RA
      -v /srv/joshu:/data \
      -e JOSHU_DATA_ROOT=/data \
      -e CLOUDFLARE_TUNNEL_TOKEN=<token> \
-     ghcr.io/db-aeon/joshu-oss:0.1.68 \
+     ghcr.io/db-aeon/joshu-oss:0.1.76 \
      bash /opt/joshu/.image/scripts/vps-start.sh
    ```
 

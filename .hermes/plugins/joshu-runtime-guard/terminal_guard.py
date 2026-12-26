@@ -10,7 +10,8 @@ hermes-v0234-upgrade). The checks read the text; they are not a shell parser.
   ``JOSHU_TERMINAL_MAIL_GUARD=0`` turns it off.
 - The terminal secrets guard refuses reads of the secret files of the box, ``hermes config``
   changes, writes to the runtime files (Hermes, Hindsight, the code of Joshu, the Hermes
-  config, the Telephone settings), and Telephone settings changes through the Joshu API.
+  config, the Telephone settings, the settings of the Safety app with the action guard policy), and
+  changes of the Telephone settings or the Safety settings through the Joshu API.
   It also refuses each command that names the vault of saved logins (spec saved-logins).
   ``JOSHU_TERMINAL_SECRETS_GUARD=0`` turns it off.
 """
@@ -57,12 +58,13 @@ def mail_send_blocked(command: str) -> Optional[str]:
 # --- Terminal secrets guard ----------------------------------------------------------------------
 
 # Runtime files of the box: Hermes (/opt/hermes, /opt/hermes-agent, /opt/hermes-plugins), the
-# Hindsight server (/opt/hindsight), the skill harness pi (/opt/pi), the code of Joshu, the Hermes config, and the Telephone
-# settings. Joshu manages them, so the companion reports a box problem instead of changing them
+# Hindsight server (/opt/hindsight), the skill harness pi (/opt/pi), the code of Joshu, the Hermes config, the Telephone
+# settings, and the settings of the Safety app with the action guard policy. Joshu manages them, so the companion reports a box problem instead of changing them
 # (box finn, 2026-10-10).
 _RUNTIME_PATH = (
     r"/opt/(?:hermes|hindsight|pi)(?:/|\b)|/opt/joshu/(?:dist|scripts|packages)(?:/|\b)"
     r"|(?:\.hermes/|\$\{?hermes_home\}?/)config(?:\.user)?\.ya?ml|telephone/settings\.json"
+    r"|safety-settings/local-env\.json|action-guard/policy\.json"
 )
 _WRITE_PROGRAM = (
     r"^\s*(?:sudo\s+)?(?:cp|mv|rm|ln|install|tee|truncate|dd|patch|rsync|chmod|chown|touch)\b"
@@ -99,7 +101,7 @@ _READ_PROGRAM = r"\b(cat|head|tail|less|more|bat|sed|awk|nl|tac|grep|rg|ripgrep|
 
 RUNTIME_BLOCK_MESSAGE = (
     "Blocked: this changes a runtime file of the box (Hermes, Joshu, the Hermes config, "
-    "or the Telephone settings). Joshu manages these files, so do not change them and "
+    "the Telephone settings, or the settings of the Safety app). Joshu manages these files, so do not change them and "
     "do not look for a way around this block. Tell the owner what you found and that "
     "the Joshu team fixes box problems. In a Kanban task, kanban_block with a 'system:' "
     "reason. Do not save a memory entry or a skill about a way around this block."
@@ -123,10 +125,10 @@ def _runtime_write(normalized: str) -> bool:
     return bool(re.search(_PYTHON_WRITE, normalized))
 
 
-def _telephone_write(normalized: str) -> bool:
-    """True for a request that changes the Telephone settings or reads the passphrase."""
+def _owner_settings_write(normalized: str) -> bool:
+    """True for a request that changes the Telephone or Safety settings or reads the passphrase."""
     return bool(
-        re.search(r"/api/telephone", normalized)
+        re.search(r"/api/(?:telephone|safety-settings(?!/restart-gateway))", normalized)
         and re.search(r"\b(?:put|post|patch|delete)\b|\s(?:-d|--data\S*|--json|--form)\b", normalized)
     )
 
@@ -149,7 +151,7 @@ def secrets_blocked(command: str) -> Optional[str]:
     if not _enabled("JOSHU_TERMINAL_SECRETS_GUARD"):
         return None
     normalized = command.lower()
-    if _hermes_config_write(normalized) or _runtime_write(normalized) or _telephone_write(normalized):
+    if _hermes_config_write(normalized) or _runtime_write(normalized) or _owner_settings_write(normalized):
         return RUNTIME_BLOCK_MESSAGE
     if re.search(_VAULT, normalized):
         return VAULT_BLOCK_MESSAGE

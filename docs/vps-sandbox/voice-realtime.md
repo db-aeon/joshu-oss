@@ -158,7 +158,7 @@ Set `GEMINI_LIVE_MODEL=gemini-3.8-live-extended-thinking` (or `gemini-3.8-live`)
 | --- | --- | --- |
 | Tools | Blocking; silent ack + handler "One moment." + injected result | `NON_BLOCKING`; result returned as a function response the model speaks |
 | Declared PSTN tools | `think` + dictation | `think` + `start_task` + dictation |
-| Long work | Broker classifier inside `think` | Model calls `start_task` → broker `defer` (classifier still backs up `think`). With switch `JOSHU_OWNER_PROJECTS` on, `start_task` makes a task on the project board through the Joshu task API instead, and a `think` call past the voice time budget becomes a task ([voice as a scribe](../technical-reference/voice-agent-tools.md#voice-as-a-scribe)) |
+| Long work | Broker classifier inside `think` | `start_task` makes a task on the project board through the Joshu task API, and a `think` call past the voice time budget becomes a task ([voice as a scribe](../technical-reference/voice-agent-tools.md#voice-as-a-scribe)) |
 | Organic speech during a job | Dropped / cancelled | Allowed (short ack); logged as `owner-fact-before-result candidate` for eval |
 | Session limits | Not handled | `sessionResumption` + `contextWindowCompression`; reconnect on `goAway` |
 
@@ -183,11 +183,9 @@ node packages/voice-realtime/dist/geminiLivePreflightCli.js gemini-3.8-live-exte
 TWILIO_THINK_PASSWORD= node packages/voice-realtime/dist/geminiLiveNativeSmokeCli.js gemini-3.8-live-extended-thinking
 # Gated-call opener, N fresh sessions: one greeting, no tools, result not read out, English reply to Spanish
 node packages/voice-realtime/dist/geminiLiveNativeSmokeCli.js --opener 20 gemini-3.8-live-extended-thinking
-# Slow think: "working" result → no guess, not called an error; late answer relayed once
-node packages/voice-realtime/dist/geminiLiveNativeSmokeCli.js --late 10 gemini-3.8-live-extended-thinking
 ```
 
-After the switch, test the box with a scripted phone call: unlock → general question → calendar/file lookup (`think`) → long task (`start_task`, callback promised) → "how's that going?" (broker status) → barge in → stay on 15+ minutes (session resumption). Compare `firstAudioMs` and `owner-fact-before-result` against plain `gemini-3.8-live`, and keep the new model only when the call is clean.
+After the switch, test the box with a scripted phone call: unlock → general question → calendar/file lookup (`think`) → long task (`start_task`, callback promised) → "how's that going?" (project block) → barge in → stay on 15+ minutes (session resumption). Compare `firstAudioMs` and `owner-fact-before-result` against plain `gemini-3.8-live`, and keep the new model only when the call is clean.
 
 **First results (text smoke, canned tool results):** both 3.8 models passed all three rules. Extended Thinking (`low`) acks naturally before results ("Let me check your calendar for tomorrow."); plain 3.8 Live stayed silent until the result and finished the script faster (~24 s vs ~39 s).
 
@@ -267,30 +265,19 @@ The owner can view/change the passphrase (and set a keypad PIN) in the **Telepho
 
 Declared PSTN tools: `think` (+ `start_task`, `end_call` natively) and dictation (`PHONE_TOOL_NAMES` in [`realtimeTools.ts`](../../packages/voice-realtime/src/realtimeTools.ts)), plus `save_owner_mobile` on a call with an [owner mobile offer](#owner-mobile-offer). `start_dictation` is STT-gated (explicit dump cue).
 
-With switch `JOSHU_OWNER_PROJECTS` on, the voice agent also has `task_channel`, and `start_task` and the realtime-goal broker of the next section work differently: `start_task` makes a task with the Joshu task API and answers within a second, the opener and each `think` call get the project block, and the box calls back for a task from a call unless the owner named another channel. See [`voice-agent-tools.md`](../technical-reference/voice-agent-tools.md#voice-as-a-scribe) and [`owner-projects.md`](../technical-reference/owner-projects.md). The section below describes the box with the switch off.
+The voice agent also has `task_channel`. `start_task` makes a task with the Joshu task API and answers within a second, the opener and each `think` call get the project block, and the box calls back for a task from a call unless the owner named another channel. See [`voice-agent-tools.md`](../technical-reference/voice-agent-tools.md#voice-as-a-scribe) and [`owner-projects.md`](../technical-reference/owner-projects.md).
 
-### Realtime Goal Broker (same policy as chat)
+### Callbacks
 
-Every voice `think` hits `POST /joshu/api/realtime-goals/route` **before** Hermes
-([`brainThink.ts`](../../packages/voice-realtime/src/brainThink.ts)). Admission
-uses the **same classifier** as jChat/SMS — no PSTN-specific intent whitelists.
-The broker must receive the full structured think user message (`Intent` /
-`Conversation summary` / `User said`), not a thin Realtime paraphrase; otherwise
-bookings and other long work can `pass` while SMS queues the same request. See
-[realtime-goals — channel-neutral admission](../realtime-goals.md#channel-neutral-admission-coding-preference).
-
-Clearly long work is acknowledged on the call without holding the line open; the
-caller can immediately ask for something else. When PSTN-originated work finishes
-after the original call, Joshu places an outbound callback during the owner's
-configured proactive working window.
+When a task from a phone call is done or needs the owner after the call ended, Joshu places
+an outbound callback during the owner's configured proactive working window.
 
 A callback is answered at the call gate like any other call; the batch of
 results is fetched only after the caller gets through, and spoken as the first
 turn. Twilio status callbacks are signature validated. Voicemail leaves a short
-notice and the owner outbox texts the full results; missed calls back off; one
-call carries every ready result. The owner's reply to a blocked question is
-routed (status/cancel/unrelated turns are not written to the card). Details:
-[realtime-goals — Owner outbox](../realtime-goals.md#owner-outbox-2026-09-27).
+notice. When a callback does not reach the owner, the owner outbox sends the item
+on the next channel of the owner; one call carries every ready result. Details:
+[The owner outbox](../technical-reference/owner-projects.md#the-owner-outbox).
 
 ### Gate clips
 
@@ -458,7 +445,6 @@ Useful log lines:
 | `gate greeting` / `gate wrong entry` / `gate unlocked via=…` | Call gate: greeting played, wrong passphrase or PIN (attempt N of 3, `heardPreview`), caller let in |
 | `rejecting Twilio media stream … unlock token` | A stream opened without the gate's token — refused |
 | `opener call opened` | The call's one opening turn went out (`msSinceStreamStart`) |
-| `THINK WORKING` / `THINK DONE (late)` | Phone think past its 10 s budget / its answer spoken when it landed |
 | `ANTIPATTERN language-mismatch` / `ANTIPATTERN delivery-claim-before-result` | Reply in the wrong language / "I texted it" before anything was sent |
 | `ANTIPATTERN work-claim-without-tool` | Native: the model said it was checking or working on something, and the interaction ended with no tool call and nothing running; the session added a note (and, after a finished reply, asked for a turn) |
 | `tool unsupported tool on phone: <name>` | Model hallucinated a tool not declared on PSTN (`PHONE_TOOL_NAMES`) |
@@ -506,7 +492,7 @@ Full write-up: [voice-think-speak.md — OpenAI Platform observability](voice-th
 | File | Role |
 | --- | --- |
 | [`index.ts`](../../packages/voice-realtime/src/index.ts) | HTTP health, WSS upgrade, Twilio + browser protocol |
-| [`twilioRealtimeSession.ts`](../../packages/voice-realtime/src/twilioRealtimeSession.ts) | Phone ↔ S2S bridge after the call gate: opener, `think` dispatch, late answers |
+| [`twilioRealtimeSession.ts`](../../packages/voice-realtime/src/twilioRealtimeSession.ts) | Phone ↔ S2S bridge after the call gate: opener, `think` dispatch |
 | [`browserRealtimeSession.ts`](../../packages/voice-realtime/src/browserRealtimeSession.ts) | Browser ↔ OpenAI PCM24k, chat sync, turn dedupe |
 | [`openaiRealtimeClient.ts`](../../packages/voice-realtime/src/openaiRealtimeClient.ts) | Realtime WS client, tool output, inject/progress speech |
 | [`geminiLiveClient.ts`](../../packages/voice-realtime/src/geminiLiveClient.ts) | Gemini Live WS client (PSTN + browser when selected) |

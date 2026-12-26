@@ -54,11 +54,16 @@ fs.writeFileSync(path.join(goalsDir, "state.json"), `${JSON.stringify({ version:
 // Fake Kanban: tasks in memory, events in order.
 const calls = [];
 const tasks = [];
+const boards = new Set(["realtime-goals"]); // a box of the old path has no project board
 let next = 0;
 const bridge = async (payload) => {
   calls.push(payload);
   switch (payload.action) {
+    case "ensure_board":
+      boards.add(payload.slug);
+      return { success: true };
     case "create": {
+      if (!boards.has(payload.board)) return { success: false, error: `kanban board '${payload.board}' does not exist` };
       const existing = payload.idempotency_key && tasks.find((t) => t.idempotency_key === payload.idempotency_key);
       if (existing) return { success: true, task_id: existing.task_id, action_taken: "existing" };
       const task = { task_id: `t_${(0xb0000000 + next++).toString(16)}`, ...payload, status: payload.assignee ? "ready" : "todo" };
@@ -84,7 +89,7 @@ const service = new OwnerTasksService({
   filesRoot: () => filesRoot,
   bridge,
   assignee: () => "default",
-  boards: () => [...new Set(tasks.map((t) => t.board))],
+  boards: () => [...boards],
 });
 const deps = { service, bridge, filesRoot: () => filesRoot, assignee: () => "default" };
 
@@ -150,6 +155,7 @@ try {
     for (const s of subs) {
       assert.equal(s.platform, "joshu_inbox");
       assert.equal(s.chat_id, "owner");
+      assert.equal(s.user_id, "owner");
       assert.equal(s.delivery_mode, "wake");
     }
 

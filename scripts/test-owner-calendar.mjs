@@ -6,7 +6,7 @@
  * Spec: openspec/changes/archive/2026-11-18-calendar-all-accounts/specs/owner-calendar/spec.md and
  * openspec/changes/archive/2026-11-18-calendar-meet-and-event-tools/specs/owner-calendar/spec.md and
  * openspec/changes/archive/2026-11-18-calendar-event-end-timezone/specs/owner-calendar/spec.md and
- * openspec/changes/owner-availability-own-calendars/specs/owner-calendar/spec.md
+ * openspec/specs/owner-calendar/spec.md
  *
  * Usage: npm run test:owner-calendar
  */
@@ -582,6 +582,33 @@ function createArgs(input) {
 function combineAll(merged) {
   // Same union as the free-slots route: calendars.combined over all merged calendars.
   return combine(merged.calendars, merged.timeMin, merged.timeMax);
+}
+
+// Change meeting-one-worker-all-guests: the booking rule is in the description of the two tools
+// that write an event, because a worker of a task loads no scheduling skill.
+{
+  const fsMod = await import("node:fs");
+  const src = fsMod.readFileSync(new URL("./joshu-connectors-mcp-http-server.mjs", import.meta.url), "utf8");
+  for (const name of ["google_calendar_create_event", "google_calendar_update_event"]) {
+    const text = toolDescription(src, name);
+    assert.match(text, /each guest/, `${name}: each guest accepts the time`);
+    assert.match(text, /a person who schedules for the guest/, name);
+    assert.match(text, /read the calendar of the guest and the time is free/, name);
+    assert.match(text, /the owner said to (send the invite|move it) without the answer of that guest/, name);
+    assert.match(text, /An invite is not a question/, name);
+    assert.match(text, /One meeting gets one event/, name);
+  }
+  assert.match(toolDescription(src, "google_calendar_create_event"), /read the busy event before you pick another time/);
+  assert.match(toolDescription(src, "google_calendar_update_event"), /do not create a second event/);
+}
+
+/** The description of one tool in the source of the connectors MCP. */
+function toolDescription(src, name) {
+  const at = src.indexOf(`name: "${name}",`);
+  assert.ok(at > 0, `tool ${name} is in the connectors MCP`);
+  const m = /description:\s*\n?\s*"((?:[^"\\]|\\.)*)"/.exec(src.slice(at));
+  assert.ok(m, `tool ${name} has a description`);
+  return m[1];
 }
 
 console.log("test-owner-calendar: ok");

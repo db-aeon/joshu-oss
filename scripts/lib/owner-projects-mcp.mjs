@@ -2,7 +2,6 @@
  * Task tools and project tools of change owner-projects (design decision 2), served by the
  * connectors MCP server. Each tool that changes a task needs the task id and returns the state of
  * the task after the change: say a change to the owner only after the tool returned it.
- * The tools are listed only while switch JOSHU_OWNER_PROJECTS is on for the box.
  */
 
 const CHANNEL = {
@@ -91,7 +90,7 @@ export const OWNER_PROJECTS_TOOLS = [
   },
   {
     name: "task_add_detail",
-    description: "Pass a detail or a change of mind of the owner to the work on a task, for example 'nonstop only'. A running worker restarts and reads it.",
+    description: "Pass a detail or a change of mind of the owner to the work on a task, for example 'nonstop only' or a corrected address. A running worker restarts and reads it, and a task that waits on another person runs again. Use this for a correction of an open task: do not do the step of the task yourself in the chat turn.",
     inputSchema: {
       type: "object",
       properties: { taskId: TASK_ID, detail: { type: "string" }, channel: CHANNEL },

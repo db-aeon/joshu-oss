@@ -138,6 +138,72 @@ index 00000000..715b7cd1
 +		next(w, r)
 +	}
 +}
+diff --git a/src/file_system.go b/src/file_system.go
+index bfdcfe31..445d4bdf 100644
+--- a/src/file_system.go
++++ b/src/file_system.go
+@@ -36,6 +36,7 @@ import (
+ 	"imuslab.com/arozos/mod/filesystem/localversion"
+ 	metadata "imuslab.com/arozos/mod/filesystem/metadata"
+ 	"imuslab.com/arozos/mod/filesystem/shortcut"
++	"imuslab.com/arozos/mod/joshu/userfile"
+ 	module "imuslab.com/arozos/mod/modules"
+ 	prout "imuslab.com/arozos/mod/prouter"
+ 	"imuslab.com/arozos/mod/share"
+@@ -3108,7 +3109,7 @@ func system_fs_handleThumbnailLoad(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		filetype := http.DetectContentType(thumbnailBytes)
+ 		w.Header().Add("Content-Type", filetype)
+-		w.Write(thumbnailBytes)
++		userfile.Writer(w).Write(thumbnailBytes) //Joshu: see mod/joshu/userfile
+ 	} else {
+ 		thumbnailPath, err := thumbRenderHandler.LoadCache(fsh, rpath, false)
+ 		if err != nil {
+diff --git a/src/mediaServer.go b/src/mediaServer.go
+index 4833e678..25682da3 100644
+--- a/src/mediaServer.go
++++ b/src/mediaServer.go
+@@ -5,6 +5,7 @@ import (
+ 	"net/url"
+ 
+ 	"imuslab.com/arozos/mod/apt"
++	"imuslab.com/arozos/mod/joshu/userfile"
+ 	"imuslab.com/arozos/mod/media/mediaserver"
+ )
+ 
+@@ -37,8 +38,9 @@ func mediaServer_init() {
+ 	mediaServer.SetVirtualPathResolver(GetFSHandlerSubpathFromVpath)
+ 
+ 	//Register media serving endpoints
+-	http.HandleFunc("/media/", mediaServer.ServerMedia)
+-	http.HandleFunc("/media/download/", mediaServer.ServerMedia) //alias for &download=xxx
++	//Joshu: a user file that is a page runs in a sandbox, without the desktop session
++	http.HandleFunc("/media/", userfile.Handler(mediaServer.ServerMedia))
++	http.HandleFunc("/media/download/", userfile.Handler(mediaServer.ServerMedia)) //alias for &download=xxx
+ 	http.HandleFunc("/media/getMime/", mediaServer.ServeMediaMime)
+ 
+ 	//Check if ffmpeg exists
+diff --git a/src/mod/fileservers/servers/dirserv/dirserv.go b/src/mod/fileservers/servers/dirserv/dirserv.go
+index 8273272f..963a8dd3 100644
+--- a/src/mod/fileservers/servers/dirserv/dirserv.go
++++ b/src/mod/fileservers/servers/dirserv/dirserv.go
+@@ -11,6 +11,7 @@ import (
+ 	"imuslab.com/arozos/mod/database"
+ 	"imuslab.com/arozos/mod/fileservers"
+ 	"imuslab.com/arozos/mod/filesystem/arozfs"
++	"imuslab.com/arozos/mod/joshu/userfile"
+ 	"imuslab.com/arozos/mod/user"
+ )
+ 
+@@ -171,7 +172,7 @@ func (m *Manager) ServerWebFileRequest(w http.ResponseWriter, r *http.Request) {
+ 			}
+ 			defer f.Close()
+ 
+-			io.Copy(w, f)
++			io.Copy(userfile.Writer(w), f) //Joshu: see mod/joshu/userfile
+ 		}
+ 	}
+ 
 diff --git a/src/mod/joshu/owneruser/owneruser.go b/src/mod/joshu/owneruser/owneruser.go
 new file mode 100644
 index 00000000..1cd3ca04
@@ -221,11 +287,205 @@ index 00000000..a699c5d1
 +		t.Errorf("Owner() = %q, want empty", got)
 +	}
 +}
+diff --git a/src/mod/joshu/userfile/userfile.go b/src/mod/joshu/userfile/userfile.go
+new file mode 100644
+index 00000000..782fa849
+--- /dev/null
++++ b/src/mod/joshu/userfile/userfile.go
+@@ -0,0 +1,89 @@
++// Package userfile keeps a user file that a browser shows as a page away from the desktop session.
++package userfile
++
++import (
++	"io"
++	"mime"
++	"net/http"
++	"strings"
++)
++
++// SandboxPolicy lets the scripts of a page run, but gives the page an origin of its own. So the
++// scripts cannot read the desktop, and their requests to ArozOS carry no session cookie.
++const SandboxPolicy = "sandbox allow-scripts"
++
++// Joshu: Handler adds SandboxPolicy to each file that next serves and that a browser can run.
++func Handler(next http.HandlerFunc) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		next(Writer(w), r)
++	}
++}
++
++// Writer returns a response writer that adds SandboxPolicy when the answer starts. It looks at the
++// final Content-Type at that time, so it also covers a type that net/http finds in the content.
++func Writer(w http.ResponseWriter) http.ResponseWriter {
++	return &writer{ResponseWriter: w}
++}
++
++type writer struct {
++	http.ResponseWriter
++	started bool
++}
++
++func (w *writer) WriteHeader(status int) {
++	// A 1xx answer is not the final one. A 304 answer has no type, and the browser keeps the
++	// headers of its saved copy.
++	if !w.started && status >= 200 {
++		w.started = true
++		if status != http.StatusNotModified {
++			w.sandbox()
++		}
++	}
++	w.ResponseWriter.WriteHeader(status)
++}
++
++func (w *writer) Write(data []byte) (int, error) {
++	if !w.started {
++		// net/http finds the type in the same way, but only after this point.
++		if _, known := w.Header()["Content-Type"]; !known {
++			w.Header().Set("Content-Type", http.DetectContentType(data))
++		}
++		w.WriteHeader(http.StatusOK)
++	}
++	return w.ResponseWriter.Write(data)
++}
++
++// ReadFrom keeps the fast copy of net/http for a large file, for example a video.
++func (w *writer) ReadFrom(src io.Reader) (int64, error) {
++	if !w.started {
++		return io.Copy(struct{ io.Writer }{w}, src)
++	}
++	return io.Copy(w.ResponseWriter, src)
++}
++
++// Unwrap is for http.ResponseController.
++func (w *writer) Unwrap() http.ResponseWriter {
++	return w.ResponseWriter
++}
++
++func (w *writer) sandbox() {
++	header := w.Header()
++	if strings.HasPrefix(strings.ToLower(header.Get("Content-Disposition")), "attachment") {
++		return
++	}
++	if !needsNoSandbox(header.Get("Content-Type")) {
++		header.Add("Content-Security-Policy", SandboxPolicy)
++	}
++}
++
++// needsNoSandbox names the types that run no script on the desktop address. In a sandbox, a video
++// in its own tab has no session to load its content. Each other type gets the sandbox, also an empty or unknown one, because a browser
++// can guess that it is HTML. An XML type, for example SVG, can hold scripts.
++func needsNoSandbox(contentType string) bool {
++	mediaType, _, err := mime.ParseMediaType(contentType)
++	if err != nil || strings.HasSuffix(mediaType, "xml") {
++		return false
++	}
++	group, _, _ := strings.Cut(mediaType, "/")
++	return group == "image" || group == "audio" || group == "video" || mediaType == "application/pdf"
++}
+diff --git a/src/mod/joshu/userfile/userfile_test.go b/src/mod/joshu/userfile/userfile_test.go
+new file mode 100644
+index 00000000..7e68a7c9
+--- /dev/null
++++ b/src/mod/joshu/userfile/userfile_test.go
+@@ -0,0 +1,93 @@
++package userfile
++
++import (
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++const page = "<!DOCTYPE html><script>1</script>"
++
++func policy(t *testing.T, handler http.HandlerFunc, header map[string]string) *http.Response {
++	t.Helper()
++	server := httptest.NewServer(Handler(handler))
++	defer server.Close()
++	req, _ := http.NewRequest("GET", server.URL, nil)
++	for name, value := range header {
++		req.Header.Set(name, value)
++	}
++	res, err := http.DefaultClient.Do(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer res.Body.Close()
++	io.Copy(io.Discard, res.Body)
++	return res
++}
++
++func TestContentTypes(t *testing.T) {
++	sandboxed := map[string]bool{
++		"text/html": true, "Text/HTML; charset=utf-8": true, "application/xhtml+xml": true,
++		"image/svg+xml": true, "text/xml; charset=utf-8": true, "application/xml": true,
++		"application/rss+xml": true, "text/plain; charset=utf-8": true, "": true, "nonsense": true,
++		"image/png": false, "video/mp4": false, "audio/mpeg": false, "application/pdf": false,
++	}
++	for contentType, want := range sandboxed {
++		res := policy(t, func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", contentType)
++			w.Write([]byte(page))
++		}, nil)
++		if got := res.Header.Get("Content-Security-Policy") == SandboxPolicy; got != want {
++			t.Errorf("%q: sandbox %v, want %v", contentType, got, want)
++		}
++	}
++}
++
++func TestFiles(t *testing.T) {
++	dir := t.TempDir()
++	for name, want := range map[string]bool{
++		"a.html": true, "a.svg": true, "a.xhtml": true, "a.unknowntype": true, "noextension": true,
++		"a.png": false, "a.pdf": false,
++	} {
++		file := filepath.Join(dir, name)
++		os.WriteFile(file, []byte(page), 0600)
++		serve := func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, file) }
++		full := policy(t, serve, nil)
++		part := policy(t, serve, map[string]string{"Range": "bytes=0-4"})
++		if part.StatusCode != http.StatusPartialContent {
++			t.Errorf("%s: part has status %d", name, part.StatusCode)
++		}
++		for _, res := range []*http.Response{full, part} {
++			if got := res.Header.Get("Content-Security-Policy") == SandboxPolicy; got != want {
++				t.Errorf("%s: status %d, sandbox %v, want %v", name, res.StatusCode, got, want)
++			}
++		}
++		saved := policy(t, serve, map[string]string{"If-Modified-Since": full.Header.Get("Last-Modified")})
++		if saved.StatusCode != http.StatusNotModified || saved.Header.Get("Content-Security-Policy") != "" {
++			t.Errorf("%s: a 304 answer must not change the saved headers", name)
++		}
++	}
++}
++
++// A file on a remote file system arrives as a stream with no type.
++func TestStreamWithoutType(t *testing.T) {
++	body := page + strings.Repeat("x", 100000)
++	res := policy(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(w, strings.NewReader(body)) }, nil)
++	if res.Header.Get("Content-Security-Policy") != SandboxPolicy || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
++		t.Errorf("headers: %v", res.Header)
++	}
++}
++
++func TestDownloadIsUnchanged(t *testing.T) {
++	res := policy(t, func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Disposition", `attachment; filename="a.html"`)
++		w.Write([]byte(page))
++	}, nil)
++	if res.Header.Get("Content-Security-Policy") != "" {
++		t.Error("a download got the sandbox")
++	}
++}
 diff --git a/src/mod/modules/module.go b/src/mod/modules/module.go
-index f0d71f5b..870c2996 100644
+index f0d71f5b..4d28fc9b 100644
 --- a/src/mod/modules/module.go
 +++ b/src/mod/modules/module.go
-@@ -41,6 +41,80 @@ type ModuleHandler struct {
+@@ -41,6 +41,79 @@ type ModuleHandler struct {
  	OnModuleUninstall func(moduleName string)
  }
  
@@ -238,8 +498,8 @@ index f0d71f5b..870c2996 100644
 +// The second group is hidden so that the update does not change the apps the
 +// owner sees. The third group is the older stock modules that an owner does
 +// not use (change desktop-apps-and-icons). Code Studio stays shown, because
-+// it is the only app of the box for code files. To show one of them, remove
-+// its line.
++// it is the only app of the box for code files, and Photo stays shown,
++// because it opens image files. To show one of them, remove its line.
 +var HiddenModules = map[string]bool{
 +	"Browser":            true,
 +	"Clock":              true,
@@ -251,7 +511,6 @@ index f0d71f5b..870c2996 100644
 +	"Memo":               true,
 +	"Music":              true,
 +	"NotepadA":           true, // legacy text editor; jNotes owns .md/.txt
-+	"Photo":              true,
 +	"Serverless":         true,
 +	"Speedtest":          true,
 +	"Tasks Scheduler":    true,
@@ -306,7 +565,7 @@ index f0d71f5b..870c2996 100644
  func NewModuleHandler(userHandler *user.UserHandler, tmpFolderPath string) *ModuleHandler {
  	return &ModuleHandler{
  		LoadedModule:    []*ModuleInfo{},
-@@ -65,6 +139,11 @@ func (m *ModuleHandler) HandleGetExtIcons(w http.ResponseWriter, r *http.Request
+@@ -65,6 +138,11 @@ func (m *ModuleHandler) HandleGetExtIcons(w http.ResponseWriter, r *http.Request
  
  // Register endpoint. Provide moduleInfo datastructure or unparsed json
  func (m *ModuleHandler) RegisterModule(module ModuleInfo) {
@@ -318,6 +577,66 @@ index f0d71f5b..870c2996 100644
  	m.LoadedModule = append(m.LoadedModule, &module)
  
  	//Add the module into universal module if it is utilities or system tools
+diff --git a/src/mod/network/webdav/webdav.go b/src/mod/network/webdav/webdav.go
+index 7806f5dd..1c37c3cc 100644
+--- a/src/mod/network/webdav/webdav.go
++++ b/src/mod/network/webdav/webdav.go
+@@ -15,6 +15,8 @@ import (
+ 	"path"
+ 	"strings"
+ 	"time"
++
++	"imuslab.com/arozos/mod/joshu/userfile"
+ )
+ 
+ type Handler struct {
+@@ -229,7 +231,7 @@ func (h *Handler) handleGetHeadPost(w http.ResponseWriter, r *http.Request) (sta
+ 	}
+ 	w.Header().Set("ETag", etag)
+ 	// Let ServeContent determine the Content-Type header.
+-	http.ServeContent(w, r, reqPath, fi.ModTime(), f)
++	http.ServeContent(userfile.Writer(w), r, reqPath, fi.ModTime(), f) //Joshu: see mod/joshu/userfile
+ 	return 0, nil
+ }
+ 
+diff --git a/src/mod/share/share.go b/src/mod/share/share.go
+index 48ec8497..ac0df2c0 100644
+--- a/src/mod/share/share.go
++++ b/src/mod/share/share.go
+@@ -39,6 +39,7 @@ import (
+ 	"imuslab.com/arozos/mod/filesystem/arozfs"
+ 	"imuslab.com/arozos/mod/filesystem/metadata"
+ 	"imuslab.com/arozos/mod/info/logger"
++	"imuslab.com/arozos/mod/joshu/userfile"
+ 	"imuslab.com/arozos/mod/share/shareEntry"
+ 	"imuslab.com/arozos/mod/user"
+ 	"imuslab.com/arozos/mod/utils"
+@@ -904,6 +905,7 @@ func (s *Manager) HandleShareAccess(w http.ResponseWriter, r *http.Request) {
+ 					}
+ 				}
+ 			} else if directServe {
++				w = userfile.Writer(w) //Joshu: see mod/joshu/userfile
+ 				w.Header().Set("Access-Control-Allow-Origin", "*")
+ 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+ 				if metadata.IsRawImageFile(fileRuntimeAbsPath) {
+diff --git a/src/quota.go b/src/quota.go
+index a597b375..55382bd3 100644
+--- a/src/quota.go
++++ b/src/quota.go
+@@ -38,7 +38,12 @@ func system_disk_quota_updateAllUserQuotaEstimation() {
+ 	registeredUsers := authAgent.ListUsers()
+ 	for _, username := range registeredUsers {
+ 		//For each user, update their current quota usage
+-		userinfo, _ := userHandler.GetUserInfoFromUsername(username)
++		userinfo, err := userHandler.GetUserInfoFromUsername(username)
++		if err != nil || userinfo.StorageQuota == nil {
++			//Joshu: a user without a permission group has no quota handler. Upstream panics here and ArozOS stops.
++			systemWideLogger.PrintAndLog("Quota", "Skipped the quota of user "+username, err)
++			continue
++		}
+ 		userinfo.StorageQuota.CalculateQuotaUsage()
+ 	}
+ }
 diff --git a/src/setting.go b/src/setting.go
 index 2c5c4e59..0e3f677a 100644
 --- a/src/setting.go
@@ -399,6 +718,22 @@ index 3f23b9b7..de506e9c 100644
  	http.HandleFunc("/system/info/license", systemHandleListLicense)
  
  	//Handle health check ping
+diff --git a/src/web/Photo/embedded.html b/src/web/Photo/embedded.html
+index be309109..3e550688 100644
+--- a/src/web/Photo/embedded.html
++++ b/src/web/Photo/embedded.html
+@@ -595,8 +595,10 @@
+             savePath = savePath.join("/") + "/";
+             var saveFilename = selectedFiles[0].filename;
+ 
++            // Joshu: use the name from the save window. Upstream uses the name of the open image,
++            // so the edited image replaces the original.
+             // Upload the edited image using ao_module_uploadFile
+-            var file = new File([savePendingblob], currentImageFilename, { type: 'image/png' });
++            var file = new File([savePendingblob], saveFilename, { type: 'image/png' });
+             savePendingblob = null;
+             
+             ao_module_uploadFile(
 diff --git a/src/web/SystemAO/locale/system_settings.json b/src/web/SystemAO/locale/system_settings.json
 index e645993f..e74bd758 100644
 --- a/src/web/SystemAO/locale/system_settings.json
@@ -575,7 +910,7 @@ index 3768e488..89a47d6d 100644
                          url: videoURL
                      },
 diff --git a/src/web/desktop.html b/src/web/desktop.html
-index a57cc685..7411c6a3 100644
+index a57cc685..cad4ed68 100644
 --- a/src/web/desktop.html
 +++ b/src/web/desktop.html
 @@ -20,7 +20,8 @@
@@ -1127,7 +1462,16 @@ index a57cc685..7411c6a3 100644
                  }
                  
                  type = "folder";
-@@ -4163,7 +4349,8 @@
+@@ -4157,13 +4343,17 @@
+                 $(".launchIcon").each(function(){
+                     if ($(this).attr("filedata") == compressedFiledata){
+                         updateObject = $(this);
++                    }else if ($(this).attr("filepath") == filepath){
++                        //The file changed, for example a shortcut with a new name. Draw its icon again below.
++                        $(this).remove();
+                     }
+                 });
+ 
                  if (updateObject !== undefined){
                      //Check if content identical. If yes, skip rewrite
                      if (updateObject.attr("filedata") == compressedFiledata){
@@ -1137,7 +1481,7 @@ index a57cc685..7411c6a3 100644
                      }else{
                          //Update its contents
                          updateObject.attr("type", type);
-@@ -4174,6 +4361,7 @@
+@@ -4174,6 +4364,7 @@
                          updateObject.css("height", iheight + "px");
                          updateObject.css("left", screenX + "px");
                          updateObject.css("top", screenY + "px");
@@ -1145,7 +1489,16 @@ index a57cc685..7411c6a3 100644
                      }
                  }else{
                      //No exists. Append to wrapper
-@@ -5330,13 +5518,7 @@
+@@ -5231,6 +5422,8 @@
+                         url: filedata.ShortcutPath,
+                         appicon: filedata.ShortcutImage,
+                         title: filedata.ShortcutName,
++                        //White as in a browser tab, for a page that sets no background of its own.
++                        "background-color": "#ffffff",
+                         parent: filedata.ShortcutPath
+                     })
+                     //window.open(filedata.ShortcutPath);
+@@ -5330,13 +5523,7 @@
                  shiftHold = true;
              }else if (keycode == "27"){
                  //Cancel all floatwindow events and key events
@@ -1160,7 +1513,7 @@ index a57cc685..7411c6a3 100644
                  ctrlHold = false;
                  shiftHold = false;
              }else if (keycode == "46"){
-@@ -5429,6 +5611,7 @@
+@@ -5429,6 +5616,7 @@
              }else if (keycode == "27"){
                  //ESC key, stop all floatWindow operations
                  console.log("%c[Desktop] Dragging function killed. Restarting all dragging elements.", 'color: #e64747');
@@ -1168,7 +1521,7 @@ index a57cc685..7411c6a3 100644
                  movingWindow = false;
                  resizingWindow = false;
                  event.preventDefault();
-@@ -6774,6 +6957,9 @@
+@@ -6774,6 +6962,9 @@
                  //Find the correct file in the current directory and place its image
                  let thumbData = JSON.parse(event.data);
                  $(".launchIcon").each(function(){
@@ -1178,7 +1531,7 @@ index a57cc685..7411c6a3 100644
                      if (thumbData[1].length > 0){
                          if ($(this).attr("filename") == thumbData[0]){
                              let imageContainer = $(this).find(".launchIconImage");
-@@ -6815,6 +7001,9 @@
+@@ -6815,6 +7006,9 @@
  
          function startFallbackThumbnailLoader(){
                  $(".launchIcon").each(function(){

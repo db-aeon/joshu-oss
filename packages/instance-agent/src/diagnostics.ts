@@ -25,6 +25,7 @@ export const DIAGNOSTIC_QUERIES = [
   "env_keys",
   "skills",
   "joshu_api",
+  "public_apps",
 ] as const;
 export type DiagnosticQueryName = (typeof DIAGNOSTIC_QUERIES)[number];
 
@@ -120,6 +121,7 @@ export function parseDiagnosticsPayload(payload: Record<string, unknown>): Diagn
       env_keys: [],
       skills: [],
       joshu_api: ["path"],
+      public_apps: [],
     };
     for (const key of Object.keys(input)) {
       if (!allowed[query].includes(key)) fail(`query ${query} has no argument ${key}`);
@@ -367,6 +369,7 @@ async function answerQuery(deps: DiagnosticsDeps, q: DiagnosticQuery): Promise<u
     case "realtime_goals":
     case "hermes_config":
     case "skills":
+    case "public_apps":
       return probe(deps, q.query);
     case "kanban":
       return probe(deps, "kanban", [String(q.args.board ?? ""), String(q.args.limit)]);

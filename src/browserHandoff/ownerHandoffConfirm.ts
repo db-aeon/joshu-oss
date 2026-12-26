@@ -1,8 +1,8 @@
 /**
- * Owner confirmed handoff completion out-of-band (SMS / chat) — no handoff-page button required.
+ * The owner told the companion that a browser handoff is done, without the button of the handoff page.
  */
 
-import { completeHandoff, listPendingHandoffs, type BrowserHandoffRecord } from "./store.js";
+import { listPendingHandoffs, type BrowserHandoffRecord } from "./store.js";
 
 /** Normalize owner text for optional completion-intent matching (agent helper fallback). */
 function normalizeOwnerConfirmText(body: string): string {
@@ -11,7 +11,6 @@ function normalizeOwnerConfirmText(body: string): string {
 
 /**
  * Optional phrase match for agent-initiated complete when no session key is available.
- * SMS uses session-based auto-complete instead (see tryCompletePendingHandoffForOwnerSession).
  */
 export function looksLikeOwnerHandoffComplete(body: string): boolean {
   const text = normalizeOwnerConfirmText(body);
@@ -55,36 +54,6 @@ function pendingMatchesSession(
   return smsSessionKeysCompatible(bound, inbound);
 }
 
-export type OwnerHandoffConfirmInput = {
-  body: string;
-  hermesSessionKey?: string;
-};
-
-/**
- * Complete the pending handoff when the owner confirms done in chat (phrase match).
- * Prefer tryCompletePendingHandoffForOwnerSession for owner SMS.
- */
-export function tryCompletePendingHandoffFromOwnerConfirm(
-  projectRoot: string,
-  input: OwnerHandoffConfirmInput,
-): BrowserHandoffRecord | null {
-  if (!looksLikeOwnerHandoffComplete(input.body)) return null;
-  return tryCompletePendingHandoffForOwnerSession(projectRoot, input.hermesSessionKey);
-}
-
-/**
- * Complete the pending handoff for this owner session — any inbound message counts as moving on.
- * Used on owner SMS preflight so the browser unlocks before the agent's turn.
- */
-export function tryCompletePendingHandoffForOwnerSession(
-  projectRoot: string,
-  hermesSessionKey?: string,
-): BrowserHandoffRecord | null {
-  const pending = findPendingHandoffForOwnerSession(projectRoot, hermesSessionKey);
-  if (!pending) return null;
-  return completeHandoff(projectRoot, pending.id);
-}
-
 /** The pending handoff of this owner session. Two browsers can each have a pending handoff. */
 export function findPendingHandoffForOwnerSession(
   projectRoot: string,
@@ -107,8 +76,8 @@ export const OWNER_NOT_CONFIRMED_MESSAGE =
  * on a sign from the owner: a turn that a message of the owner started after the handoff was made.
  * `ownerTurnAt` is the start of that turn. Plugin joshu-browser-handoff reads it from the
  * pre_llm_call hook of Hermes, and it is empty when the turn did not start with a message of the
- * owner (a cron job, a Kanban worker, a subagent). The handoff page "I'm done" and the owner SMS
- * preflight do not go through this check: they are signs of the owner themselves.
+ * owner (a cron job, a Kanban worker, a subagent). The handoff page "I'm done" does not go through
+ * this check: it is a sign of the owner itself.
  */
 export function checkOwnerSign(record: BrowserHandoffRecord, ownerTurnAt: string | undefined): OwnerSignCheck {
   const turnMs = Date.parse(ownerTurnAt ?? "");

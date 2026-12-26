@@ -20,6 +20,7 @@ import twilio from "twilio";
 const temp = await mkdtemp(path.join(tmpdir(), "joshu-voice-gate-"));
 Object.assign(process.env, {
   JOSHU_REALTIME_GOALS_STATE_DIR: path.join(temp, "state"),
+  JOSHU_OWNER_PROJECTS_STATE_DIR: path.join(temp, "owner-projects"),
   JOSHU_REALTIME_GOALS_CALLBACK_SECRET: "unit-test-secret",
   AROZ_DATA: path.join(temp, "aroz"),
   TWILIO_AUTH_TOKEN: "auth-token",
@@ -120,6 +121,8 @@ try {
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
 
+  // This test has no ArozOS, so it turns the check of the signed-in owner off (test:telephone-auth covers it).
+  process.env.JOSHU_OFFICE_TRUST_LOCALHOST = "1";
   const put = async (body) => {
     const response = await fetch(`${base}/api/telephone`, {
       method: "PUT",
@@ -157,8 +160,8 @@ try {
   assert.equal(readTelephoneSettingsFile().ownerCaller, undefined);
   const savedOwnerEnv = process.env.TWILIO_OWNER_CALLER;
   delete process.env.TWILIO_OWNER_CALLER;
-  process.env.TWILIO_PHONE_NUMBER = "+17625839074";
-  assert.equal((await fromCall({ callSid: "CA-m1", caller: "+17625839074" })).json.status, "invalid", "the box number");
+  process.env.TWILIO_PHONE_NUMBER = "+15555550123";
+  assert.equal((await fromCall({ callSid: "CA-m1", caller: "+15555550123" })).json.status, "invalid", "the box number");
   assert.equal((await fromCall({ callSid: "CA-m1", caller: "55501" })).status, 400, "not a mobile");
   assert.equal((await fromCall({ callSid: "", caller: "+13105550199" })).status, 400);
   assert.equal(reconciles.length, 0);

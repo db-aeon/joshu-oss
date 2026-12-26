@@ -23,7 +23,7 @@ Source of the diagram: [`diagrams/skill-harness.json`](diagrams/skill-harness.js
 | Plugin `joshu-skill-harness` (`.hermes/plugins/joshu-skill-harness/`) | The hook on `skill_view` that sends a flagged skill to the skill harness, and the tool `run_skill`. | The run records (`runs.json`) and the pi sessions under `$HERMES_HOME/plugin-data/joshu-skill-harness/`. |
 | pi (`/opt/pi`) | Runs one turn of a skill run with `pi -p`, and keeps the context of the skill run in its session file. The subagent extension that the pi package ships runs the critic of a skill in a fresh context. | The session file of each skill run. |
 | Run folder (`/tmp/joshu-scratch/skill-runs/<run id>/`) | The working folder of pi for one skill run. Drafts go here, and the finished document goes in `final/`. | Drafts and the finished document until delivery. |
-| Owner projects | On a box with switch `JOSHU_OWNER_PROJECTS` on, a skill run is the work on a task, and a stop of the skill run is the question of the task (see [`owner-projects.md`](owner-projects.md)). | The task, the question, and the delivery to the owner. |
+| Owner projects | A skill run is the work on a task, and a stop of the skill run is the question of the task (see [`owner-projects.md`](owner-projects.md)). | The task, the question, and the delivery to the owner. |
 
 ## Theory of operation
 
@@ -81,7 +81,7 @@ An example `harness-checks.json` of a report skill:
 metadata:
   joshu:
     harness: pi
-    model: openrouter/deepseek/deepseek-v4.1-flash-1017   # optional; default: the main model of the box
+    model: openrouter/deepseek/deepseek-v4.1-flash-1214   # optional; default: the main model of the box
     tools: [read, write, edit, subagent]                   # optional; default: read, write, edit
     agents:                                                # optional; a model for a subagent
       reviewer: openrouter/anthropic/claude-haiku-5.5
@@ -111,9 +111,9 @@ On a miss, the plugin sends one extra turn with the fix of each missed step and 
 
 pi saves the finished document in `final/` of its run folder, and the plugin sets `done` only from a new file there. A first version looked for write calls on the owner Desktop, but pi wrote drafts with shell commands, which that test did not see. A folder of its own makes the test simple and keeps drafts off the owner Desktop.
 
-### 2026-12-05: On a box with owner projects, a skill run is the work on a task
+### 2026-12-05: A skill run is the work on a task
 
-`run_skill` refuses a call outside a Kanban worker when switch `JOSHU_OWNER_PROJECTS` is on. The Kanban worker posts a stop of the skill run as the question of the task, and the answer of the owner continues the skill run. A new worker run of the task does not see the run id, so the run record keeps the id of the Kanban task, and `run_skill` refuses a second skill run of the same skill in that task while the first one waits on the owner. The alternative was a background thread in the plugin that delivers through the owner outbox. That copies what owner projects already do, and the thread would end with the gateway.
+`run_skill` refuses a call outside a Kanban worker. The Kanban worker posts a stop of the skill run as the question of the task, and the answer of the owner continues the skill run. A new worker run of the task does not see the run id, so the run record keeps the id of the Kanban task, and `run_skill` refuses a second skill run of the same skill in that task while the first one waits on the owner. The alternative was a background thread in the plugin that delivers through the owner outbox. That copies what owner projects already do, and the thread would end with the gateway.
 
 ### 2026-12-05: A small environment, and no shell unless the skill asks
 

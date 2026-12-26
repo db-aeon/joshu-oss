@@ -11,6 +11,7 @@ import {
 } from "../hermesKanbanBridge.js";
 import { isValidIanaTimezone } from "../ianaTimezone.js";
 import { readAgentProfile } from "../nylas/profile.js";
+import { OwnerMessageRecord } from "../ownerChannel/messageRecord.js";
 import { RealtimeGoalStore } from "../realtimeGoals/store.js";
 import { readTelephoneStatus, resolveOwnerCaller } from "../telephoneSettings/resolve.js";
 import type { OnboardingPredicateId } from "./promptRegistry.js";
@@ -112,13 +113,16 @@ export async function ownerCalledBox(projectRoot = process.cwd()): Promise<boole
 }
 
 /**
- * The owner has emailed the box: board ea-owner-reply has an owner-reply task.
- * The board gets an owner-reply task only for an email from an owner address.
+ * The owner has emailed the box: the owner message record has an email of the owner. On a box from
+ * before owner projects, board ea-owner-reply can have an owner-reply task instead, which the box
+ * made only for an email from an owner address.
  */
 export async function ownerEmailedBox(
-  _projectRoot = process.cwd(),
+  projectRoot = process.cwd(),
   bridge: KanbanBridgeCall = callKanbanBridge,
 ): Promise<boolean> {
+  const messages = await OwnerMessageRecord.forProject(projectRoot).recent(Number.MAX_SAFE_INTEGER).catch(() => []);
+  if (messages.some((m) => m.channel === "email" && m.direction === "in")) return true;
   const result = await bridge({
     action: "list",
     board: EA_OWNER_REPLY_KANBAN_BOARD,
@@ -153,18 +157,4 @@ export async function evaluateOnboardingPredicate(
   const fn = PREDICATES[predicateId];
   if (!fn) return false;
   return Boolean(await fn(projectRoot, bridge));
-}
-
-/** Count required prompts still incomplete (for proactive rank boost). */
-export async function countOpenRequiredOnboardingPrompts(
-  projectRoot: string,
-  promptIds: Array<{ id: string; completeWhen: OnboardingPredicateId; required: boolean }>,
-): Promise<number> {
-  let open = 0;
-  for (const p of promptIds) {
-    if (!p.required) continue;
-    const done = await evaluateOnboardingPredicate(p.completeWhen, projectRoot);
-    if (!done) open += 1;
-  }
-  return open;
 }

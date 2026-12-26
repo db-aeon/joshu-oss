@@ -4,5 +4,8 @@
   "description": "The skill harness of Joshu boxes (pi). The box image installs it in /opt/pi.",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0"
+  },
+  "overrides": {
+    "semver": "7.8.6"
   }
 }

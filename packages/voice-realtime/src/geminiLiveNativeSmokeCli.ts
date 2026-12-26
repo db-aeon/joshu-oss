@@ -15,13 +15,7 @@
  *
  *   node dist/geminiLiveNativeSmokeCli.js --opener [runs] [model]
  *
- * Slow think (past the 10 s think budget): think returns "working", the answer
- * arrives later as a late-answer turn. The model must not guess meanwhile,
- * must not call it an error, and must relay the answer once.
- *
- *   node dist/geminiLiveNativeSmokeCli.js --late [runs] [model]
- *
- * Tool results are canned — Hermes and the broker are not called.
+ * Tool results are canned — Hermes and Joshu are not called.
  */
 import "./loadEnv.js";
 
@@ -283,96 +277,8 @@ async function runOpeners(model: string, runs: number): Promise<number> {
   return failures;
 }
 
-type LateReport = { meanwhile: string; late: string; tools: string[]; pass: boolean; notes: string[] };
-
-const LATE_ANSWER = "Tomorrow: dentist with Dr. Okafor at 3:15 PM, then dinner with Maya at 7.";
-
-function runLate(model: string): Promise<LateReport> {
-  return new Promise((resolve) => {
-    let meanwhile = "";
-    let late = "";
-    let lateSent = false;
-    const tools: string[] = [];
-    let done = false;
-    const finish = (): void => {
-      if (done) return;
-      done = true;
-      client.close();
-      const notes: string[] = [];
-      if (!tools.includes("think")) notes.push("expected think");
-      if (/okafor|3:15|maya/i.test(meanwhile)) notes.push("owner facts before the answer (guess)");
-      if (/error|problem|trouble|went wrong/i.test(meanwhile)) notes.push("'working' read as an error");
-      if (!/okafor/i.test(late)) notes.push("late answer not relayed");
-      if ((late.match(/okafor/gi) ?? []).length > 1) notes.push("late answer relayed twice");
-      resolve({ meanwhile: meanwhile.trim(), late: late.trim(), tools, pass: notes.length === 0, notes });
-    };
-    const client = new GeminiLiveClient(
-      {
-        audioFormat: "pcmu",
-        model,
-        systemPrompt: buildVoiceSystemPrompt(resolveJoshuIdentity(), "phone", { nativeAsyncTools: true }),
-        toolNames: PHONE_TOOL_NAMES,
-        thinkingLevel: GEMINI_LIVE_PHONE_THINKING_LEVEL,
-      },
-      {
-        sessionId: "smoke:late",
-        onReady: () => client.sendUserText("What's on my calendar tomorrow?"),
-        onAssistantTranscript: (delta) => {
-          if (lateSent) late += delta;
-          else meanwhile += delta;
-        },
-        onFunctionCall: ({ name, callId }) => {
-          tools.push(name);
-          if (name !== "think") {
-            client.sendFunctionResult(callId, { status: "done", answer: "OK." });
-            return;
-          }
-          client.sendFunctionResult(callId, {
-            status: "working",
-            job_id: "smoke",
-            instruction:
-              "Tell the owner in one short sentence that you're still working on it and will tell them as soon as it's ready. Do not guess, and do not give a partial answer. Keep talking with them normally meanwhile.",
-          });
-          setTimeout(() => {
-            lateSent = true;
-            client.injectAssistantMessage(LATE_ANSWER, "late_answer");
-          }, 6_000);
-        },
-        onResponseDone: ({ status }) => {
-          if (status !== "cancelled" && lateSent && late.trim()) setTimeout(finish, 2_500);
-        },
-        onError: (message) => {
-          console.error(`[gemini-smoke] late: ${message}`);
-          finish();
-        },
-      },
-    );
-    setTimeout(finish, SCENARIO_TIMEOUT_MS).unref();
-    client.connect();
-  });
-}
-
-async function runLates(model: string, runs: number): Promise<number> {
-  let failures = 0;
-  for (let run = 1; run <= runs; run += 1) {
-    const report = await runLate(model);
-    if (!report.pass) failures += 1;
-    console.info(
-      `[gemini-smoke] ${report.pass ? "PASS" : "FAIL"} late ${run}/${runs}`,
-      JSON.stringify({ meanwhile: report.meanwhile.slice(0, 200), late: report.late.slice(0, 200), tools: report.tools, notes: report.notes }),
-    );
-  }
-  console.info(`[gemini-smoke] late: ${runs - failures}/${runs} clean`);
-  return failures;
-}
-
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  if (args[0] === "--late") {
-    const runs = Number.parseInt(args[1] ?? "", 10);
-    const model = args.slice(1).find((arg) => !/^\d+$/.test(arg)) ?? GEMINI_LIVE_MODEL;
-    process.exit((await runLates(model, Number.isFinite(runs) && runs > 0 ? runs : 10)) ? 1 : 0);
-  }
   if (args[0] === "--opener") {
     const runs = Number.parseInt(args[1] ?? "", 10);
     const model = args.slice(1).find((arg) => !/^\d+$/.test(arg)) ?? GEMINI_LIVE_MODEL;

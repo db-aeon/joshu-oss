@@ -72,6 +72,20 @@ export async function verifyArozosDesktopSession(req: Request): Promise<boolean>
 }
 
 /**
+ * True only when the request has the cookie of a signed-in desktop session, also on localhost.
+ *
+ * A shell command on the box is a direct localhost request, so `verifyArozosDesktopSession` lets
+ * it through. A route that changes a rule for the companion itself, for example the action guard,
+ * needs this gate in its place (change safety-settings-owner-only). On a local install the browser
+ * sends the cookie to localhost too, so the Safety app works there.
+ */
+export async function verifySignedInDesktopOwner(req: Request): Promise<boolean> {
+  if (!isDesktopBrowserOrLocalRequest(req)) return false;
+  const cookie = String(req.headers.cookie ?? "").trim();
+  return cookie.length >= 8 && arozosCookieIsSignedIn(cookie);
+}
+
+/**
  * The desktop-session gate for a page that the owner opens from a link, for example the
  * whiteboard view from a text message (change media-studio-board, D11).
  *
@@ -113,6 +127,16 @@ export async function verifyArozosDesktopSocket(req: Request): Promise<boolean> 
   const cookie = String(req.headers.cookie ?? "").trim();
   if (cookie.length < 8) return false;
   return arozosCookieIsSignedIn(cookie);
+}
+
+/**
+ * True when the request has the cookie of a signed-in desktop session, also on localhost. For a socket
+ * that `verifyArozosDesktopSocket` let in: that gate takes each direct localhost client, and a shell
+ * command of the companion is one. An action that only the owner may take needs this check too.
+ */
+export async function hasSignedInDesktopCookie(req: Pick<Request, "headers">): Promise<boolean> {
+  const cookie = String(req.headers.cookie ?? "").trim();
+  return cookie.length >= 8 && arozosCookieIsSignedIn(cookie);
 }
 
 /** Ask ArozOS over loopback whether the cookie belongs to a signed-in desktop session. */

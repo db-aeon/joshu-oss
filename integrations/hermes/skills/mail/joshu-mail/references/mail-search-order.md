@@ -85,7 +85,7 @@ When action guard is enabled, owner approves by **SMS** (Y/N) before delivery. T
 
 **Pitfall (2026-06):** Agents that could not find the MCP tool sometimes read `joshu-connectors-mcp-http-server.mjs` and POSTed to REST directly, skipping Telegram. Use the MCP tool.
 
-## MCP tools (`mcp-joshu-connectors`)
+## MCP tools (`mcp-joshu_connectors`)
 
 | Need | MCP tool | REST equivalent |
 |------|----------|-----------------|

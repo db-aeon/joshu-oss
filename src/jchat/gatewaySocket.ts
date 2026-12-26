@@ -87,6 +87,30 @@ export async function resolveGatewayEndpoint(hermesHome: string): Promise<Gatewa
   };
 }
 
+/**
+ * How many agent turns the gateway runs now, on every channel (jChat, Telegram, Slack, api_server,
+ * cron, side agents). `undefined` when the gateway does not answer.
+ */
+export async function readActiveGatewayTurns(hermesHome: string): Promise<number | undefined> {
+  try {
+    const result = await controlRequest(path.join(canonicalHermesHome(hermesHome), "gateway.sock"), "active-work", {});
+    const turns = Number(result.active_agents);
+    return Number.isFinite(turns) ? turns : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when the gateway says that its start is finished (Hermes state `running` or `degraded`). */
+export async function gatewayStartFinished(hermesHome: string): Promise<boolean> {
+  try {
+    const result = await controlRequest(path.join(canonicalHermesHome(hermesHome), "gateway.sock"), "status", {});
+    return result.gateway_state === "running" || result.gateway_state === "degraded";
+  } catch {
+    return false;
+  }
+}
+
 /** Resolve, mint a ticket, and open the gateway socket. Each call mints a new ticket. */
 export async function dialGatewaySocket(hermesHome: string): Promise<WebSocket> {
   const home = canonicalHermesHome(hermesHome);

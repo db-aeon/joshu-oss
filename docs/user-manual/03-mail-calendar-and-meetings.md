@@ -24,6 +24,8 @@ Your companion then checks your calendar and does one of these things:
 - sends the other person some times that work for you, and waits for the answer;
 - asks you, when it needs your decision (for example, to move another meeting).
 
+**A meeting with several people.** Your companion books the meeting only when each guest has agreed to the time, or when it can see in the calendar of a guest that the time is free. When Alex answers "Tuesday at 9 or at 2" and Dana and Lee have not answered, your companion asks Dana and Lee which time works and waits. It does not send an invite to find out. If you want the invite to go out now, say so, for example "Send them the invite for Tuesday at 9, they can decline." Each meeting gets one calendar event. When the guests move the meeting, your companion moves that event.
+
 Before your companion sends an email or a calendar invite to somebody outside, it asks for your approval by text. Approvals need text messages through your Twilio number. Until you set them up, your companion does not send such an email or invite, and tells you why (see [Safety and approvals](07-safety-and-approvals.md)). Your companion also copies your work email, so you see each message.
 
 ## Ask your companion by email

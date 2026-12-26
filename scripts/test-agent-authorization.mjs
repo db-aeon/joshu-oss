@@ -185,7 +185,7 @@ function baseInput(overrides = {}) {
   assert.equal(auth.reason, "outsider_needs_owner_ok");
 
   // Owner-OK question is remembered for its thread only
-  appendOwnerOkQuestion(filesRoot, "t6");
+  appendOwnerOkQuestion(filesRoot, { threadId: "t6" });
   const record = readOutsiderSendRecord(filesRoot);
   assert.equal(ownerOkQuestionSent(record, "t6"), true);
   assert.equal(ownerOkQuestionSent(record, "t7"), false);

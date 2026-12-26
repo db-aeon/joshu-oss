@@ -109,7 +109,7 @@ If count is near zero after image upgrade: confirm `HERMES_DIR=/opt/hermes-agent
 
 See [Hermes skills denylist (after upgrade)](#hermes-skills-denylist-after-upgrade) above and [local-installation.md](../docs/local-installation.md) (factory reset).
 
-**Connectors MCP (`:8795`):** EA summary sends and connector sync actions. On boot, `vps-start.sh` starts it and runs a 60s health watchdog.
+**Connectors MCP (`:8795`):** EA summary sends and connector sync actions. On boot, `vps-start.sh` starts it, and the MCP supervisor of the Joshu API starts it again when it stops or hangs.
 
 ```bash
 curl -fsS http://127.0.0.1:8795/health

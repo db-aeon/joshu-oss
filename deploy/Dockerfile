@@ -104,13 +104,14 @@ COPY scripts/apply-arozos-patches.sh ./scripts/apply-arozos-patches.sh
 
 # Go modules of ArozOS above its go.mod, for the Trivy findings of 0.1.65 (x/crypto,
 # x/net, x/image, x/text). go get also raises what they need. The vendor/arozos pin
-# e3819d1 already has go-git v5.19.2, go-billy v5.9.0, and compress v1.18.7, so those
-# three are not in the list any more. Drop a version here when the pin reaches it.
-# github.com/pion/dtls/v3 3.1.13 fixes GHSA-7c2r-jhm9-43vf (critical, DTLS handshake signature
-# confusion); the pin has 3.1.4 as an indirect module (security bulletins of 2026-12-01).
+# e3819d1 already has go-git v5.19.2 and go-billy v5.9.0, so those two are not in the
+# list any more. Drop a version here when the pin reaches it.
+# github.com/pion/dtls/v3 3.1.14 fixes GHSA-hhpj-h56m-9f2p (critical, client authentication bypass)
+# and GHSA-cqhp-ggp7-58qj; the pin has 3.1.4 as an indirect module. klauspost/compress 1.20.2 fixes
+# GHSA-fpmh-frq8-7rj8 (zstd panic); the pin has 1.18.7 (security bulletins of 2026-12-16).
 RUN bash ${APP_DIR}/scripts/apply-arozos-patches.sh \
     && cd ${APP_DIR}/vendor/arozos/src \
-    && go get golang.org/x/net@v0.62.0 golang.org/x/image@v0.45.0 github.com/pion/dtls/v3@v3.1.13 \
+    && go get golang.org/x/net@v0.64.0 golang.org/x/image@v0.45.0 github.com/pion/dtls/v3@v3.1.14 github.com/klauspost/compress@v1.20.2 \
     && go mod download \
     && go build -o ${AROZ_TEMPLATE}/arozos . \
     && mkdir -p ${AROZ_TEMPLATE}/web ${AROZ_TEMPLATE}/system ${AROZ_TEMPLATE}/subservice \
@@ -128,9 +129,15 @@ COPY dist ./dist
 COPY arozos/subservice ./arozos-subservice-staging
 COPY arozos/icons ./arozos/icons
 COPY arozos/desktop-icons ./arozos/desktop-icons
+# The shared icon set (web/img/tango). Only the builder stage has these folders: the theme script puts the
+# icons into the ArozOS template, and each start of a box copies the template to the box. A second copy in
+# the runtime stage would add 6 MB to the image and do nothing.
+COPY arozos/tango-icons ./arozos/tango-icons
+COPY arozos/tango-icons-joshu ./arozos/tango-icons-joshu
 COPY arozos/web-overlays-vanilla ./arozos/web-overlays-vanilla
 COPY arozos/system-setting ./arozos/system-setting
 COPY arozos/locale ./arozos/locale
+COPY arozos/new-files ./arozos/new-files
 COPY scripts ./scripts
 COPY proprietary ./proprietary
 # Fleet: populated by scripts/stage-docker-design-pack.sh before build. OSS: empty marker only.
@@ -157,7 +164,9 @@ RUN rsync -a ${APP_DIR}/arozos-subservice-staging/joshu/ ${AROZ_TEMPLATE}/subser
     && rsync -a ${APP_DIR}/arozos-subservice-staging/telephone/ ${AROZ_TEMPLATE}/subservice/telephone/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/boss-mode/ ${AROZ_TEMPLATE}/subservice/boss-mode/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/research/ ${AROZ_TEMPLATE}/subservice/research/ \
+    && rsync -a ${APP_DIR}/arozos-subservice-staging/public-apps/ ${AROZ_TEMPLATE}/subservice/public-apps/ \
     && rsync -a ${APP_DIR}/arozos-subservice-staging/office-app/ ${AROZ_TEMPLATE}/subservice/office-app/ \
+    && rsync -a ${APP_DIR}/arozos/new-files/ ${AROZ_TEMPLATE}/system/newitem/ \
     && rsync -a ${APP_DIR}/dist/excalidraw/ ${AROZ_TEMPLATE}/subservice/excalidraw/app/ \
     && rsync -a ${APP_DIR}/dist/md-editor/ ${AROZ_TEMPLATE}/subservice/md-editor/app/ \
     && rsync -a ${APP_DIR}/dist/hermes-chat/ ${AROZ_TEMPLATE}/subservice/hermes-chat/app/ \
@@ -172,6 +181,7 @@ RUN rsync -a ${APP_DIR}/arozos-subservice-staging/joshu/ ${AROZ_TEMPLATE}/subser
     && rsync -a ${APP_DIR}/dist/telephone/ ${AROZ_TEMPLATE}/subservice/telephone/app/ \
     && rsync -a ${APP_DIR}/dist/boss-mode/ ${AROZ_TEMPLATE}/subservice/boss-mode/app/ \
     && rsync -a ${APP_DIR}/dist/research-app/ ${AROZ_TEMPLATE}/subservice/research/app/ \
+    && rsync -a ${APP_DIR}/dist/public-apps-app/ ${AROZ_TEMPLATE}/subservice/public-apps/app/ \
     && rsync -a ${APP_DIR}/dist/office-app/ ${AROZ_TEMPLATE}/subservice/office-app/app/ \
     && bash ${APP_DIR}/scripts/install-proprietary-apps.sh ${AROZ_TEMPLATE}/subservice \
     && chmod +x ${AROZ_TEMPLATE}/subservice/*/start.sh \
@@ -281,7 +291,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium xvfb fontconfig fonts-liberation fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -c "import requests" \
-    && python3 -m pip install --no-cache-dir --break-system-packages pypdf \
+    && python3 -m pip install --no-cache-dir --break-system-packages 'pypdf==7.4.2' \
     && curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
     && /root/.bun/bin/bun --version | grep -qx "${BUN_VERSION}" \
     && /root/.bun/bin/bun install -g "github:garrytan/gbrain#${GBRAIN_REF}" \
@@ -339,15 +349,15 @@ COPY --from=builder /usr/share/postgresql/${POSTGRES_VERSION}/extension/vector* 
 # Dependency layers come before the app files, so the build layer cache keeps them when
 # only app code changes. Each one copies only the files that its install reads.
 # browser-use pins old versions exactly, so install the security fixes after it:
-# Pillow (image decoders), aiohttp (8 advisories of 2026-10), pypdf 6.21.4 (denial of service
-# in PDF parsing), anyio (TLS host name encoding), and mcp 2.2.0 (GHSA-84m7-p3x7-pcfv).
+# Pillow (image decoders), aiohttp (8 advisories of 2026-10), pypdf 7.4.2 (denial of service
+# in PDF parsing, GHSA-vxwm-8m4v-3m2w), anyio (TLS host name encoding), and mcp 2.2.0 (GHSA-84m7-p3x7-pcfv).
 # Drop each override when browser-use reaches it. pip itself is updated first, because
 # the venv copy (25.1.1) has advisories that are fixed in 26.
 COPY browser/chromium/requirements.txt /opt/browser/
 RUN python3 -m venv /opt/browser/venv \
     && /opt/browser/venv/bin/pip install --no-cache-dir --upgrade 'pip>=26.2' \
     && /opt/browser/venv/bin/pip install --no-cache-dir -r /opt/browser/requirements.txt \
-    && /opt/browser/venv/bin/pip install --no-cache-dir 'pillow==13.0.0' 'aiohttp==3.14.5' 'pypdf==6.21.4' 'anyio==4.14.2' 'mcp==2.2.0' \
+    && /opt/browser/venv/bin/pip install --no-cache-dir 'pillow==13.0.0' 'aiohttp==3.14.5' 'pypdf==7.4.2' 'anyio==4.14.2' 'mcp==2.2.0' \
     && /opt/browser/venv/bin/python -c 'import PIL, aiohttp, pypdf, anyio, mcp, browser_use; import importlib.metadata as m; assert m.version("mcp") == "2.2.0"; print("browser venv ok", PIL.__version__, aiohttp.__version__, pypdf.__version__, m.version("mcp"))' \
     && rm -rf /root/.cache/pip
 
@@ -368,6 +378,7 @@ COPY deploy/runtime/package.json deploy/runtime/package-lock.json ./
 COPY packages/app-sdk/package.json ./packages/app-sdk/
 COPY packages/box-state/package.json ./packages/box-state/
 COPY packages/email-signature/package.json ./packages/email-signature/
+COPY packages/public-app-service/package.json ./packages/public-app-service/
 COPY packages/whiteboard-cwm/package.json ./packages/whiteboard-cwm/
 COPY patches/http-proxy+1.18.1.patch /tmp/joshu-runtime-patches/
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
@@ -397,14 +408,18 @@ COPY packages/box-state/dist ./packages/box-state/dist/
 COPY packages/email-signature/dist ./packages/email-signature/dist/
 COPY packages/hermes-gateway-client/package.json ./packages/hermes-gateway-client/
 COPY packages/hermes-gateway-client/dist ./packages/hermes-gateway-client/dist/
+COPY packages/public-app-service/dist ./packages/public-app-service/dist/
 COPY packages/whiteboard-cwm/dist ./packages/whiteboard-cwm/dist/
 COPY arozos/icons ./arozos/icons
 COPY arozos/desktop-icons ./arozos/desktop-icons
 COPY arozos/web-overlays-vanilla ./arozos/web-overlays-vanilla
 COPY arozos/system-setting ./arozos/system-setting
 COPY arozos/locale ./arozos/locale
+COPY arozos/new-files ./arozos/new-files
 COPY scripts ./scripts
 COPY deploy/scripts/vps-start.sh ${APP_DIR}/scripts/vps-start.sh
+# The app sandbox of a public app (change public-apps). The public app service runs them from /opt/joshu/.image/scripts/.
+COPY deploy/scripts/public-app-sandbox.sh deploy/scripts/public-app-bridge.py ${APP_DIR}/scripts/
 COPY deploy/RELEASE.json ${APP_DIR}/RELEASE.json
 COPY browser/chromium/supervisor.mjs browser/chromium/localProxy.mjs browser/chromium/idleTabs.mjs browser/chromium/entrypoint.sh browser/chromium/agent-service.py /opt/browser/
 
@@ -437,7 +452,10 @@ RUN chmod +x /opt/browser/entrypoint.sh \
     && test -f node_modules/@joshu/hermes-gateway-client/dist/node/gateway-client.js \
     || (echo "ERROR: @joshu/hermes-gateway-client dist missing after npm ci" >&2; exit 1) \
     && test -f node_modules/@joshu/whiteboard-cwm/dist/index.js \
-    || (echo "ERROR: @joshu/whiteboard-cwm dist missing after npm ci" >&2; exit 1)
+    || (echo "ERROR: @joshu/whiteboard-cwm dist missing after npm ci" >&2; exit 1) \
+    && test -f node_modules/@joshu/public-app-service/dist/shared/index.js \
+    && test -f node_modules/@joshu/public-app-service/dist/index.js \
+    || (echo "ERROR: @joshu/public-app-service dist missing after npm ci" >&2; exit 1)
 
 # Fail closed: every runtime-assets.json dest must be in the baked dist/.
 RUN node scripts/copy-runtime-assets.mjs --check \
@@ -449,6 +467,7 @@ RUN node scripts/copy-runtime-assets.mjs --check \
 RUN mkdir -p /opt/joshu/.image \
     && cp -a ${APP_DIR}/scripts /opt/joshu/.image/scripts \
     && chmod +x /opt/joshu/.image/scripts/vps-start.sh \
+    && chmod 755 /opt/joshu/.image/scripts/public-app-sandbox.sh /opt/joshu/.image/scripts/public-app-bridge.py \
     && chmod +x ${APP_DIR}/scripts/office-convert.mjs \
     && ln -sf ${APP_DIR}/scripts/office-convert.mjs /usr/local/bin/soffice \
     && test -f /opt/joshu/.image/scripts/vps-start.sh \

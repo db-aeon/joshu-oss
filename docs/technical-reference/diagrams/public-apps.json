@@ -1,0 +1,575 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "How a public app runs apart from the box and how a visitor reaches it",
+  "output": ".archify/technical-reference/public-apps.html",
+  "quality_profile": "showcase",
+  "locale": "en",
+  "repository": {
+   "url": "https://github.com/db-aeon/joshu.git",
+   "provider": "github",
+   "link_mode": "web",
+   "revision": "669f14df6d25e37e0106d16a4ecc01bdf31d3e14"
+  }
+ },
+ "components": [
+  {
+   "id": "visitor",
+   "type": "frontend",
+   "label": "Visitor",
+   "sublabel": "browser, not signed in",
+   "pos": [
+    40,
+    70
+   ],
+   "size": [
+    180,
+    64
+   ]
+  },
+  {
+   "id": "otherService",
+   "type": "cloud",
+   "label": "Other service",
+   "sublabel": "on the internet",
+   "pos": [
+    40,
+    410
+   ],
+   "size": [
+    180,
+    64
+   ]
+  },
+  {
+   "id": "caddy",
+   "type": "backend",
+   "label": "Caddy",
+   "sublabel": "route by hostname, :8080",
+   "pos": [
+    330,
+    70
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "deploy/scripts/render-caddyfile.sh",
+     "line": 76,
+     "end_line": 106,
+     "label": "route of public app addresses"
+    }
+   ]
+  },
+  {
+   "id": "gate",
+   "type": "security",
+   "label": "Public app gate",
+   "sublabel": "state, link, passcode, limit",
+   "pos": [
+    330,
+    240
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "127.0.0.1:8799",
+   "sources": [
+    {
+     "path": "packages/public-app-service/src/gate.ts",
+     "line": 129,
+     "end_line": 171,
+     "label": "the four checks in order"
+    },
+    {
+     "path": "packages/public-app-service/src/gate.ts",
+     "line": 173,
+     "end_line": 190,
+     "label": "a try of the app passcode"
+    },
+    {
+     "path": "packages/public-app-service/src/cookies.ts",
+     "line": 1,
+     "end_line": 40,
+     "label": "signed cookies"
+    }
+   ]
+  },
+  {
+   "id": "proxy",
+   "type": "security",
+   "label": "Outbound proxy",
+   "sublabel": "refuses box and private addresses",
+   "pos": [
+    330,
+    410
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "out.sock",
+   "sources": [
+    {
+     "path": "packages/public-app-service/src/outboundProxy.ts",
+     "line": 56,
+     "end_line": 92,
+     "label": "refused addresses and hostnames"
+    },
+    {
+     "path": "packages/public-app-service/src/outboundProxy.ts",
+     "line": 102,
+     "end_line": 121,
+     "label": "resolve, then connect"
+    },
+    {
+     "path": "packages/public-app-service/src/outboundProxy.ts",
+     "line": 131,
+     "end_line": 205,
+     "label": "HTTP and CONNECT"
+    }
+   ]
+  },
+  {
+   "id": "supervisor",
+   "type": "backend",
+   "label": "Supervisor",
+   "sublabel": "start, restart, memory share",
+   "pos": [
+    330,
+    580
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "packages/public-app-service/src/supervisor.ts",
+     "line": 267,
+     "end_line": 303,
+     "label": "brings the apps in line with the registry"
+    },
+    {
+     "path": "packages/public-app-service/src/supervisor.ts",
+     "line": 365,
+     "end_line": 424,
+     "label": "start in the app sandbox"
+    },
+    {
+     "path": "packages/public-app-service/src/hostTest.ts",
+     "line": 14,
+     "end_line": 31,
+     "label": "host test"
+    }
+   ]
+  },
+  {
+   "id": "bridge",
+   "type": "backend",
+   "label": "Bridge",
+   "sublabel": "copies bytes, holds no secret",
+   "pos": [
+    640,
+    240
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "in.sock",
+   "sources": [
+    {
+     "path": "deploy/scripts/public-app-bridge.py",
+     "line": 62,
+     "end_line": 111,
+     "label": "two listeners"
+    }
+   ]
+  },
+  {
+   "id": "app",
+   "type": "backend",
+   "label": "Public app",
+   "sublabel": "web server on $PORT",
+   "pos": [
+    640,
+    410
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "own Linux user",
+   "sources": [
+    {
+     "path": "deploy/scripts/public-app-sandbox.sh",
+     "line": 48,
+     "end_line": 122,
+     "label": "file view, root change, capability drop"
+    },
+    {
+     "path": "deploy/scripts/public-app-sandbox.sh",
+     "line": 126,
+     "end_line": 137,
+     "label": "user and namespaces"
+    },
+    {
+     "path": "packages/public-app-service/src/appEnv.ts",
+     "line": 49,
+     "end_line": 69,
+     "label": "variables of a public app"
+    }
+   ]
+  },
+  {
+   "id": "appsWindow",
+   "type": "frontend",
+   "label": "Apps",
+   "sublabel": "desktop app of the owner",
+   "pos": [
+    640,
+    70
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "apps/public-apps/src/App.tsx",
+     "line": 1,
+     "end_line": 40,
+     "label": "list, page, and chat"
+    }
+   ]
+  },
+  {
+   "id": "plugin",
+   "type": "backend",
+   "label": "Companion tools",
+   "sublabel": "plugin joshu-public-apps",
+   "pos": [
+    930,
+    70
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "Hermes plugin",
+   "sources": [
+    {
+     "path": ".hermes/plugins/joshu-public-apps/tools.py",
+     "line": 68,
+     "end_line": 151,
+     "label": "eight tools"
+    },
+    {
+     "path": "integrations/hermes/skills/apps/public-apps/SKILL.md",
+     "line": 1,
+     "end_line": 40,
+     "label": "rules for the companion"
+    }
+   ]
+  },
+  {
+   "id": "routes",
+   "type": "backend",
+   "label": "Public app routes",
+   "sublabel": "tools and Apps",
+   "pos": [
+    930,
+    240
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "src/publicApps/routes.ts",
+     "line": 4,
+     "end_line": 32,
+     "label": "list of the routes"
+    },
+    {
+     "path": "src/publicApps/routes.ts",
+     "line": 266,
+     "end_line": 308,
+     "label": "make a public app"
+    }
+   ]
+  },
+  {
+   "id": "publish",
+   "type": "security",
+   "label": "Owner prompt",
+   "sublabel": "Put online? card or text",
+   "pos": [
+    930,
+    410
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "tag": "only the owner",
+   "sources": [
+    {
+     "path": "src/publicApps/publish.ts",
+     "line": 116,
+     "end_line": 176,
+     "label": "opens the owner prompt"
+    },
+    {
+     "path": "src/publicApps/publish.ts",
+     "line": 86,
+     "end_line": 102,
+     "label": "approved: state online"
+    }
+   ]
+  },
+  {
+   "id": "registry",
+   "type": "database",
+   "label": "Public app registry",
+   "sublabel": "apps.json, hashes only",
+   "pos": [
+    930,
+    580
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "src/publicApps/registry.ts",
+     "line": 56,
+     "end_line": 98,
+     "label": "one writer behind a lock"
+    },
+    {
+     "path": "packages/public-app-service/src/shared/registryModel.ts",
+     "line": 8,
+     "end_line": 48,
+     "label": "form of an entry"
+    }
+   ]
+  },
+  {
+   "id": "controlPlane",
+   "type": "cloud",
+   "label": "Control plane",
+   "sublabel": "hostname of a public app",
+   "pos": [
+    1220,
+    240
+   ],
+   "size": [
+    180,
+    64
+   ],
+   "sources": [
+    {
+     "path": "src/publicApps/addresses.ts",
+     "line": 46,
+     "end_line": 119,
+     "label": "hostname from the control plane or apps domain"
+    }
+   ]
+  }
+ ],
+ "boundaries": [
+  {
+   "kind": "region",
+   "label": "Public app service",
+   "wraps": [
+    "gate",
+    "proxy",
+    "supervisor"
+   ]
+  },
+  {
+   "kind": "security-group",
+   "label": "App sandbox",
+   "wraps": [
+    "bridge",
+    "app"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Joshu API",
+   "wraps": [
+    "routes",
+    "publish",
+    "registry"
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "id": "visitor-caddy",
+   "from": "visitor",
+   "to": "caddy",
+   "label": "public app address"
+  },
+  {
+   "id": "caddy-gate",
+   "from": "caddy",
+   "to": "gate",
+   "label": "hostname match"
+  },
+  {
+   "id": "gate-bridge",
+   "from": "gate",
+   "to": "bridge",
+   "label": "in.sock",
+   "variant": "emphasis"
+  },
+  {
+   "id": "bridge-app",
+   "from": "bridge",
+   "to": "app",
+   "label": "127.0.0.1:$PORT"
+  },
+  {
+   "id": "app-proxy",
+   "from": "app",
+   "to": "proxy",
+   "label": "proxy variables"
+  },
+  {
+   "id": "proxy-other",
+   "from": "proxy",
+   "to": "otherService",
+   "label": "HTTP, HTTPS"
+  },
+  {
+   "id": "supervisor-app",
+   "from": "supervisor",
+   "to": "app",
+   "label": "sandbox script",
+   "fromSide": "right",
+   "toSide": "bottom"
+  },
+  {
+   "id": "apps-routes",
+   "from": "appsWindow",
+   "to": "routes",
+   "label": "desktop session",
+   "fromSide": "bottom",
+   "toSide": "left",
+   "via": [
+    [
+     730,
+     190
+    ],
+    [
+     880,
+     190
+    ],
+    [
+     880,
+     272
+    ]
+   ],
+   "labelAt": [
+    805,
+    190
+   ]
+  },
+  {
+   "id": "plugin-routes",
+   "from": "plugin",
+   "to": "routes",
+   "label": "service key"
+  },
+  {
+   "id": "routes-publish",
+   "from": "routes",
+   "to": "publish",
+   "label": "publish"
+  },
+  {
+   "id": "publish-registry",
+   "from": "publish",
+   "to": "registry",
+   "label": "approved: online",
+   "variant": "emphasis"
+  },
+  {
+   "id": "routes-cp",
+   "from": "routes",
+   "to": "controlPlane",
+   "label": "name"
+  },
+  {
+   "id": "registry-supervisor",
+   "from": "registry",
+   "to": "supervisor",
+   "label": "read each second",
+   "fromSide": "bottom",
+   "toSide": "bottom",
+   "via": [
+    [
+     1020,
+     690
+    ],
+    [
+     420,
+     690
+    ]
+   ],
+   "labelAt": [
+    720,
+    690
+   ]
+  }
+ ],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "What a visitor passes",
+   "items": [
+    "Caddy matches the hostname of a public app address",
+    "The gate checks state, preview link, app passcode, and request limit",
+    "The bridge hands the request to the web server"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "What the app sandbox holds",
+   "items": [
+    "Its own Linux user and four namespaces",
+    "The system files of the image, read only",
+    "The folder of the public app and its own secrets",
+    "No route to a loopback service of the box"
+   ]
+  },
+  {
+   "dot": "violet",
+   "title": "Who sets the state online",
+   "items": [
+    "The owner, on a card in jChat or by text message",
+    "The owner, with Put online in the app Apps",
+    "No tool of the companion"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "What the service does not hold",
+   "items": [
+    "No token of a model provider",
+    "No token of the mailbox",
+    "It reads the registry and never writes it"
+   ]
+  }
+ ]
+}

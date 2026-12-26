@@ -11,6 +11,8 @@ Connector apps sync mail and calendar into **markdown under `joshu's files`**, i
 
 **App-wide status:** `GET /joshu/api/connectors/status` returns Nylas + per-Gmail account sync/mirror stats and a `registry` object (also written to `.joshu/connectors-registry.json`). jMail, cron, and Hermes MCP use the same API.
 
+The field `connectedApps` lists each app that the owner connected in Connectors, with its number of active accounts, for example `[{"app": "gmail", "accounts": 2}, {"app": "slack", "accounts": 1}]`. The other fields cover only the apps that Joshu syncs or calls itself. The companion asks `connectors_status` which apps are connected, and without `connectedApps` it told an owner that Slack is not connected when it was. The tool description says to read the other apps with the Composio tools (`COMPOSIO_SEARCH_TOOLS`, then `COMPOSIO_MULTI_EXECUTE_TOOL`). This rule is in the tool and not in a skill, because skills can change on a box and the tool description comes with each release. `connectedApps` is `null` when Composio does not give the list or the box has no Composio key, so an error does not look like "no app is connected".
+
 ## Layout
 
 ```text
@@ -167,9 +169,10 @@ Manual disconnect without full reset: `npx tsx scripts/box-wipe-connectors.ts` (
 - **Recall** (find/search mail): load skill **`joshu-mail`** — **local cache** (`mcp__gbrain__query` over indexed `connectors/` mirrors, optional `connectors_sync_now`, disk grep) then a **live Gmail search** (`gmail_search_live`, [Live Gmail search](#live-gmail-search)) when the mail mirror misses. Not the Composio Tool Router for owner Gmail.
 - **Facts from an email:** the postal address in the sender footer of a newsletter ("This email was sent by …") is the address of the sending service, not of the business. When the email does not give a detail that the owner asked for, the worker says so and searches the web. See skill `joshu-mail`, section "Facts from an email".
 - **Refresh mirrors:** **`mcp__joshu_connectors__connectors_sync_now`** (`provider: gmail` / `nylas` / `all`), then query again.
-- **Actions** (send, live get by id): toolset **`mcp-joshu-connectors`** → `http://127.0.0.1:8795/mcp` (`mcp_servers.joshu_connectors` in `~/.hermes/config.yaml`).
+- **Actions** (send, live get by id): toolset **`mcp-joshu_connectors`** → `http://127.0.0.1:8795/mcp` (`mcp_servers.joshu_connectors` in `~/.hermes/config.yaml`).
+  Hermes names the toolset of an MCP server `mcp-<server>`, with the server name as it is in `mcp_servers`, so the toolset name has an underscore. A Hermes cron job whose `enabled_toolsets` names `mcp-joshu-connectors` (with a hyphen) gets no connectors tools, for example no `owner_reminder_create`. Joshu replaces the old hyphen name in the `toolsets` list of `~/.hermes/config.yaml` at each gateway sync (`src/composioHermesMcpPolicy.ts`).
 - **Composio MCP**: available when OAuth is connected; mail recall is skill-driven via **`joshu-mail`**; Composio is primary for Slack/GitHub/etc.
-- **Content router MCP** (`mcp-joshu-router`): the caption, transcript, and comments of one social post, prediction market odds, and other data from the catalog of Data Bodega (the Joshu content router); it also serves the social sources of Research reports the Hermes image and video tools, and the tool `media_make` for a picture, a video, a voiceover, or music (plugin `joshu-media`). Billed like fal.ai: fleet boxes use the local relay `:8798` and the usage wallet; self-hosted boxes paste a router API key (`JOSHU_ROUTER_API_KEY`) in Connectors → **AI providers**, and the cost goes to the usage wallet of that owner. Design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md).
+- **Content router MCP** (`mcp-joshu-router`): specialized data such as the caption, transcript, and comments of one social post, prediction market odds, and the domain authority of a site, from the catalog of Data Bodega (the Joshu content router); it also serves the social sources of Research reports the Hermes image and video tools, and the tool `media_make` for a picture, a video, a voiceover, or music (plugin `joshu-media`). Billed like fal.ai: fleet boxes use the local relay `:8798` and the usage wallet; self-hosted boxes paste a router API key (`JOSHU_ROUTER_API_KEY`) in Connectors → **AI providers**, and the cost goes to the usage wallet of that owner. Design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md).
 - **fal.ai MCP** (`mcp-fal`): image/video/audio/3D via hosted MCP. **Fleet (paid):** prepaid usage wallet on CP; box local relay `:8797` → CP → `mcp.fal.ai` (no `FAL_KEY` on box). **OSS:** paste `FAL_KEY` in Connectors → **AI providers**. Full design: [`technical-reference/metered-providers.md`](technical-reference/metered-providers.md) · CP [metered-providers.md](https://github.com/db-aeon/joshu-control-plane/blob/main/docs/metered-providers.md).
 
 ### Connectors MCP HTTP (`:8795`)
@@ -179,7 +182,7 @@ Thin MCP server: [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/jos
 | Hermes tool name (model / Langfuse) | MCP wire name | REST |
 |-------------------------------------|---------------|------|
 | `mcp__joshu_connectors__connectors_sync_now` | `connectors_sync_now` | `POST …/connectors/mail/{nylas\|gmail}/sync` |
-| `mcp__joshu_connectors__connectors_status` | `connectors_status` | `GET …/connectors/status` |
+| `mcp__joshu_connectors__connectors_status` | `connectors_status` | `GET …/connectors/status` — sync health, and each connected app in `connectedApps` |
 | `mcp__joshu_connectors__nylas_send_message` | `nylas_send_message` | `POST …/nylas/messages/send` — replies need matching parent `subject` or **`400` `reply_subject_mismatch`**; reply recipients must be on the parent message (reply-all) or in optional **`addRecipients`**, or **`400` `reply_recipient_not_on_thread`**, and Joshu adds the parent message as a quote ([nylas-agent-mailbox.md](nylas-agent-mailbox.md), paragraph "Reply recipients and quote"); optional **`attachments`** (Desktop paths — [nylas-agent-mailbox.md — Outbound attachments](nylas-agent-mailbox.md#outbound-attachments)); optional **`ownerOkQuestion: true`** on the owner-OK question of mail ingress ([Mail from an outsider](agent-safety.md#mail-from-an-outsider)) |
 | `mcp__joshu_connectors__nylas_get_message` | `nylas_get_message` | `GET …/nylas/messages/:id` |
 | `mcp__joshu_connectors__gmail_fetch_attachment` | `gmail_fetch_attachment` | `POST …/connectors/mail/gmail/attachments/fetch` — save one owner Gmail mail attachment to `Projects/<slug>/attachments/` ([Mail attachments](#mail-attachments)) |
@@ -195,15 +198,14 @@ Thin MCP server: [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/jos
 | `mcp__joshu_connectors__scheduling_list_meeting_tasks` | `scheduling_list_meeting_tasks` | `GET …/ea/scheduling/meetings` — includes `block_reason` + `recent_comments` per task |
 | `mcp__joshu_connectors__coordination_scope_resolve` | `coordination_scope_resolve` | `GET …/api/coordination/scope?channel=mail&threadId=…` — RFC/thread alias union; preflight before spawn |
 | `mcp__joshu_connectors__coordination_list_active` | `coordination_list_active` | Same endpoint; returns `active` tasks on scope (`meeting_negotiation`, `owner_deliverable`) |
-| `mcp__joshu_connectors__scheduling_create_meeting_task` | `scheduling_create_meeting_task` | `POST …/ea/scheduling/meetings` — returns `action: existing_coordination` on cross-board mutex |
+| `mcp__joshu_connectors__scheduling_create_meeting_task` | `scheduling_create_meeting_task` | `POST …/ea/scheduling/meetings` — returns `action: existing_coordination` on cross-board mutex, and `action: held_by_task` with the Kanban task id and the board when a task of the owner holds the thread (no meeting task is made) |
 | `mcp__joshu_connectors__scheduling_handoff_meeting_task` | `scheduling_handoff_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/handoff` |
 | `mcp__joshu_connectors__owner_reply_list_tasks` | `owner_reply_list_tasks` | `GET …/ea/owner-reply/tasks` |
-| `mcp__joshu_connectors__owner_reply_create_task` | `owner_reply_create_task` | `POST …/ea/owner-reply/tasks` — returns `action: existing_coordination` when scheduling owns scope; `410 owner_reply_retired` with switch `JOSHU_OWNER_PROJECTS` on |
 | `mcp__joshu_connectors__owner_reply_handoff_task` | `owner_reply_handoff_task` | `POST …/ea/owner-reply/tasks/:taskId/handoff` |
-| `mcp__joshu_connectors__realtime_goal_close_done_elsewhere` | `realtime_goal_close_done_elsewhere` | `POST …/realtime-goals/:goalId/done-elsewhere` (direct localhost) — switch `JOSHU_OWNER_PROJECTS` off only: mail ingress closes an open realtime goal that an email of the owner asks for again; the owner gets the `note` on the channel of the realtime goal ([realtime-goals](realtime-goals.md#realtime-goals-done-on-another-channel-2026-11)) |
+| `mcp__joshu_connectors__realtime_goal_close_done_elsewhere` | `realtime_goal_close_done_elsewhere` | `POST …/realtime-goals/:goalId/done-elsewhere` (direct localhost) — retired: no box has open realtime goals, and the next release removes the tool |
 | `mcp__joshu_connectors__mail_list_track_tasks` | `mail_list_track_tasks` | `GET …/ea/mail/tracks?projectSlug=&threadId=&taskId=` — without `threadId`/`taskId`: compact list of open tracks (no bodies); `threadId`: the open track of the thread with its body, else `done_match`; `taskId`: one track with its body |
 | `mcp__joshu_connectors__mail_create_track_task` | `mail_create_track_task` | `POST …/ea/mail/tracks` |
-| `mcp__joshu_connectors__mail_handoff_track_task` | `mail_handoff_track_task` | `POST …/ea/mail/tracks/:taskId/handoff` — unblocks a blocked track, reopens a done track (`evaluation_queued: true`) |
+| `mcp__joshu_connectors__mail_handoff_track_task` | `mail_handoff_track_task` | `POST …/ea/mail/tracks/:taskId/handoff` — unblocks a blocked track, reopens a done track (`evaluation_queued: true`); a handoff to a task of the owner answers `thread_holder: true`, and the worker then files the email only ([thread holder](technical-reference/owner-projects.md#the-thread-holder-of-a-mail-thread)) |
 | `mcp__joshu_connectors__scheduling_comment_meeting_task` | `scheduling_comment_meeting_task` | `POST …/ea/scheduling/meetings/:taskId/comment` |
 | `mcp__joshu_connectors__nylas_list_events` | `nylas_list_events` | `GET …/nylas/events` — agent **ledger** only; not owner availability |
 | `mcp__joshu_connectors__nylas_get_event` | `nylas_get_event` | `GET …/nylas/events/:id` |
@@ -215,7 +217,7 @@ Thin MCP server: [`scripts/joshu-connectors-mcp-http-server.mjs`](../scripts/jos
 | `mcp__joshu_connectors__project_kanban_ensure_board` | `project_kanban_ensure_board` | `POST …/ea/project-kanban/boards` |
 | `mcp__joshu_connectors__project_kanban_create_triage_root` | `project_kanban_create_triage_root` | `POST …/ea/project-kanban/triage-root` |
 
-**EA scheduling (v4.19+):** Universal mail ingress → file project, then **`scheduling_*`** child on `ea-scheduling`. **Owner→agent asks:** **`owner_reply_*`** child on `ea-owner-reply` (ready; worker sends). **Coordination scope (2026-09):** one owner-facing ask mutexes cross-board spawns — preflight with **`coordination_list_active`** before `scheduling_create_meeting_task` / `owner_reply_create_task`; API returns `existing_coordination` when another worker owns the scope. Ingest classifies a **quote-stripped** latest message; owner→Nylas `info` with a real ask is forced to `track` ([`ea-for-joshu.md`](hermes-integration.md#phase-1--deterministic-ingest-joshu-app)). Owner availability → **`google_calendar_find_free_slots`** (default: all calendar accounts; **`calendars.combined.free`**; respects transparent events). Book with **`google_calendar_create_event`**; move with **`google_calendar_update_event`**. Cross-board → **`scheduling_*`** / **`mail_*`** / **`owner_reply_*`** / **`coordination_*`** MCP (not Hermes `kanban_create`). Skills: [`ea-scheduling`](../integrations/hermes/skills/executive-assistant/ea-scheduling/SKILL.md), [`ea-owner-reply`](../integrations/hermes/skills/executive-assistant/ea-owner-reply/SKILL.md), [`ea-playbook`](../integrations/hermes/skills/executive-assistant/ea-playbook/SKILL.md). Tests: `npm run test:coordination-scope`, `npm run test:owner-reply`.
+**EA scheduling (v4.19+):** Universal mail ingress → file project, then **`scheduling_*`** child on `ea-scheduling`. **Owner→agent asks:** an email of the owner to the companion alone is a companion turn on platform `joshu_email` ([owner projects](technical-reference/owner-projects.md)); **`owner_reply_*`** serves only the owner-reply tasks that were open before. **Coordination scope (2026-09):** one owner-facing ask mutexes cross-board spawns — preflight with **`coordination_list_active`** before `scheduling_create_meeting_task`; API returns `existing_coordination` when another worker owns the scope. Ingest classifies a **quote-stripped** latest message; owner→Nylas `info` with a real ask is forced to `track` ([`ea-for-joshu.md`](hermes-integration.md#phase-1--deterministic-ingest-joshu-app)). Owner availability → **`google_calendar_find_free_slots`** (default: all calendar accounts; **`calendars.combined.free`**; respects transparent events). Book with **`google_calendar_create_event`**; move with **`google_calendar_update_event`**. Cross-board → **`scheduling_*`** / **`mail_*`** / **`owner_reply_*`** / **`coordination_*`** MCP (not Hermes `kanban_create`). Skills: [`ea-scheduling`](../integrations/hermes/skills/executive-assistant/ea-scheduling/SKILL.md), [`ea-owner-reply`](../integrations/hermes/skills/executive-assistant/ea-owner-reply/SKILL.md), [`ea-playbook`](../integrations/hermes/skills/executive-assistant/ea-playbook/SKILL.md). Tests: `npm run test:coordination-scope`, `npm run test:owner-reply`.
 
 #### `GET /api/connectors/calendar/google/free-slots`
 
@@ -263,6 +265,20 @@ The Composio Tool Router (`COMPOSIO_MULTI_EXECUTE_TOOL`) cannot choose a calenda
 |----------|------|---------------|
 | `POST /api/connectors/calendar/google/events` | `calendarId`, `summary`, `start`, `end` (local `YYYY-MM-DDTHH:MM:SS`, or RFC3339 with an offset), `timezone`; optional `endTimezone`, `attendees` (Joshu adds the owner, see [The owner on the guest list](#the-owner-on-the-guest-list)), `description`, `location`, `sendUpdates` (`all` / `externalOnly` / `none`), `createMeetingRoom` (default: see [Meet links](#meet-links)), `transparency`, `connectedAccountId` | `GOOGLECALENDAR_CREATE_EVENT` |
 | `PATCH /api/connectors/calendar/google/events/:eventId` | `calendarId`; optional `start`, `end`, `timezone`, `endTimezone` (needs `end`), `summary`, `attendees` (replaces the guest list; Joshu keeps the owner on it, see [The owner on the guest list](#the-owner-on-the-guest-list)), `description`, `location`, `sendUpdates`, `createMeetingRoom` (true adds Meet), `transparency` (`opaque` busy, `transparent` free), `connectedAccountId` | `GOOGLECALENDAR_PATCH_EVENT` (only the given fields change) |
+
+##### Guests accept the time before a booking
+
+The descriptions of `google_calendar_create_event` and `google_calendar_update_event` tell the caller two rules, and skill `ea-scheduling` has them in full.
+
+- **Each guest accepts the time.** The caller creates or moves an event with guests only when one of these holds for each guest other than the owner: the guest, or a person who schedules for the guest, agreed to the time in a message that the box can read; the box read the calendar of the guest and the time is free; or the owner said to send the invite without the answer of that guest. An invite is not a question.
+- **One meeting gets one event.** The caller looks for an event of the same meeting before it creates one. When a time that a guest offered is busy on the calendar of the owner, the caller reads the busy event before it picks another time, because the busy event can be this meeting.
+
+Design decisions:
+
+- **The rule is in the tool descriptions, and not only in the skill.** Three callers book with these tools: the worker of a meeting task, the worker of a task of the owner, and a companion turn. Only the first one loads skill `ea-scheduling`. On one box, two workers each booked a meeting with three guests after one guest had answered, and both wrote that the invite would ask the other guests.
+- **No code checks the rule.** Whether a guest agreed is in the words of an email, and only the model reads them. A required argument with the guests who agreed was rejected: the same model that decides to book would fill it, so it would add a step and no fact. Joshu keeps code checks for facts that the box records and leaves the reading of words to the model.
+- **No owner prompt for each event with guests.** It was rejected because each meeting would then need a second yes of the owner, also when each guest has agreed.
+- **The companion of another owner is a person who schedules for the guest.** The rule names no other boxes. An email of such a companion counts as the answer of its owner. A box that gets the question follows its own rules for an email from an outsider, so the asking box waits until the other box has the yes of its owner.
 
 `timezone` is the IANA time zone of `start`, and of `end` when the caller gives no `endTimezone`. `endTimezone` is the IANA time zone of `end` for an event that ends in another time zone, for example a flight that lands in another time zone. The companion gives the departure airport as `timezone` and the arrival airport as `endTimezone`, because airline times are local times.
 
@@ -319,7 +335,7 @@ Symptom in Langfuse / Hermes traces: `{ "error": "Unknown tool: mcp_joshu_connec
 |---------|----------------|
 | **Intermittent** — same tool worked earlier that day (e.g. morning brief OK, EOD send failed) | Connectors MCP on `:8795` **down or unreachable** for that Hermes session (process exit, stale PID, boot race). Primary hypothesis for “worked once, failed later.” |
 | **Always fails** for prefixed names | Client forwarded Hermes display name to MCP without stripping prefix (MCP server now normalizes; image **0.1.13+** or host bind-mount of `joshu-connectors-mcp-http-server.mjs`). |
-| **Always fails** even when `curl :8795/health` is OK | Hermes missing `mcp-joshu-connectors` toolset or `mcp_servers.joshu_connectors` in config — run gateway sync / check `~/.hermes/config.yaml`. |
+| **Always fails** even when `curl :8795/health` is OK | Hermes missing `mcp-joshu_connectors` toolset or `mcp_servers.joshu_connectors` in config — run gateway sync / check `~/.hermes/config.yaml`. |
 
 **Diagnose (inside `joshu-stack` container or local dev):**
 
@@ -328,7 +344,7 @@ curl -fsS http://127.0.0.1:8795/health
 cat /root/.joshu/connectors-mcp.pid    # or ~/.joshu locally
 tail -50 /root/.joshu/connectors-mcp.log
 grep -A4 'joshu_connectors:' /root/.hermes/config.yaml
-grep toolsets /root/.hermes/config.yaml   # expect mcp-joshu-connectors
+grep toolsets /root/.hermes/config.yaml   # expect mcp-joshu_connectors
 ```
 
 **Bypass MCP** (confirm Nylas + Joshu API only):
@@ -341,7 +357,7 @@ curl -s -X POST http://127.0.0.1:8788/joshu/api/nylas/messages/send \
 
 ### Multiplayer tools on the connectors MCP
 
-The same process serves the Multiplayer chat tools (`team_list`, `team_create`, `team_invite`, `team_join`, `team_leave`, `team_remove_member`, `team_set_charter`) on `/mcp`, and one team MCP for each team at `/team/<slug>/mcp` (Hermes server `joshu_team_<slug>`: `team_read`, `team_blockers`, `team_post`, `team_card`, `team_commit`, `team_tell_owner`). With switch `JOSHU_OWNER_PROJECTS` on, `team_tell_owner` sends through the owner outbox with no `Ref:` line (see [`teams.md`](teams.md)). See [`teams.md`](teams.md#the-team-mcp).
+The same process serves the Multiplayer chat tools (`team_list`, `team_create`, `team_invite`, `team_join`, `team_leave`, `team_remove_member`, `team_set_charter`) on `/mcp`, and one team MCP for each team at `/team/<slug>/mcp` (Hermes server `joshu_team_<slug>`: `team_read`, `team_blockers`, `team_post`, `team_card`, `team_commit`, `team_tell_owner`). `team_tell_owner` sends through the owner outbox with no reference line. See [`teams.md`](teams.md#the-team-mcp).
 
 ### Partial MCP catalog (jChat / Telegram)
 
@@ -353,16 +369,16 @@ Hermes registers MCP `tools/list` **once at gateway boot**. If `:8795` / `:8796`
 
 | Layer | Behavior |
 | ----- | -------- |
-| **`vps-start.sh`** | Sets `JOSHU_DEFER_HERMES_GATEWAY_WARM=true`; starts Joshu → connectors MCP → composio guard → `wait_for_mcp_http_health` → nudges `GET …/hermes-chat/status?after_mcp_boot=1` |
+| **`vps-start.sh`** | Sets `JOSHU_DEFER_HERMES_GATEWAY_WARM=true`; starts Joshu → connectors MCP → composio guard → `wait_for_mcp_http_health` → nudges `GET …/hermes-chat/status?after_mcp_boot=1` one time. A second nudge comes only when the Hermes config changed after the first one, or when the gateway does not answer |
 | **`src/server.ts`** | When defer env is set, skips gateway warm on listen; starts MCP recovery watchdog only |
-| **`src/hermesApi.ts`** | `prepareGatewayAfterMcpBoot()` waits for MCP HTTP health, then starts/restarts gateway; 30s watchdog reloads gateway when connectors recovers |
-| **`src/mcpSupervisor.ts`** | Joshu process supervises gbrain/connectors/composio MCP every 30s — restarts dead processes; nudges gateway on recovery (`JOSHU_MCP_SUPERVISOR=false` to disable) |
+| **`src/hermesApi.ts`** | `prepareGatewayAfterMcpBoot()` waits for MCP HTTP health, then starts the gateway, or restarts it once no turn runs; a 30s watchdog does each restart that waits |
+| **`src/mcpSupervisor.ts`** | The Joshu API checks the gbrain, connectors, and Composio guard MCP servers every 30s. It starts a server that stopped at once, and a server that gives no good answer after 3 failed checks in a row. It reloads the gateway only when the connectors MCP or the Composio MCP guard runs as a new process (new `pid` in `/health`). `JOSHU_MCP_SUPERVISOR=false` turns it off |
 | **`src/mcpDependencyHealth.ts`** | Shared probes for gbrain `:8794`, connectors `:8795`, composio guard `:8796` |
-| **`scripts/joshu-connectors-mcp-http-server.mjs`** | `/health` probes Joshu `GET …/api/instance/version` — reports **503** when Joshu API is down (prevents false-healthy MCP while tools would 404) |
+| **`scripts/joshu-connectors-mcp-http-server.mjs`** | `/health` probes Joshu `GET …/api/instance/version` — reports **503** with `joshu.ok: false` when the Joshu API is down or takes longer than 3s (prevents false-healthy MCP while tools would 404). The supervisor does not restart the server for this answer |
 | **`src/instanceHealth.ts`** | `components.connectorsMcp` — box `healthy: false` when `:8795` is down (unless `JOSHU_CONNECTORS_MCP_OPTIONAL=true`) |
 | **`scripts/lib/hermes-gateway.sh`** | `nudge_joshu_hermes_gateway` uses `after_mcp_boot=1`; retries up to 3× |
 
-**Local dev (`dev:arozos`):** Connectors MCP starts **before** Joshu in `start_gbrain_if_needed()` — `/health` returns **503** until Joshu listens; gateway watchdog + **`src/mcpSupervisor.ts`** reload when ready.
+**Local dev (`dev:arozos`):** Connectors MCP starts **before** Joshu in `start_gbrain_if_needed()` — `/health` returns **503** until Joshu listens; a gateway that started too early reloads once the connectors MCP is ready.
 
 ### Joshu connectors API base (local dev)
 
@@ -371,7 +387,7 @@ Connectors MCP proxies tool calls to Joshu REST via **`JOSHU_CONNECTORS_API_BASE
 | Misconfiguration | Symptom |
 |------------------|---------|
 | `JOSHU_CONNECTORS_API_BASE=http://127.0.0.1:8787/joshu` in `~/.hermes/.env` | ArozOS `:8787` returns HTML 404 for `/joshu/api/*`; `:8795/health` may still look alive while every tool fails |
-| Joshu not listening on `:8788` | `/health` **503**; supervisor restarts MCP when Joshu recovers |
+| Joshu not listening on `:8788` | `/health` **503** until Joshu listens; the MCP server keeps running |
 
 [`scripts/start-joshu-connectors-mcp.sh`](../scripts/start-joshu-connectors-mcp.sh) warns and rewrites when the base URL contains `:8787`. After fixing, restart connectors MCP and nudge gateway (`GET …/hermes-chat/status?after_mcp_boot=1`).
 
@@ -464,6 +480,10 @@ flowchart LR
 
 When Composio is on, `~/.hermes/config.yaml` sets `mcp_servers.composio.url` to `http://127.0.0.1:8796/mcp` (not the Composio cloud URL), also when the action guard is off, so the hard blocks always run. Upstream Composio credentials stay in `.joshu/composio-session.json`; the proxy reads them via localhost-only `GET …/api/connectors/composio/mcp-upstream`, which returns the main session (`mcp`) and the read session (`readMcp`).
 
+### Built-in connectors of Hermes
+
+Hermes also brings connectors of its own: the tool `manage_connections` and the tools with names `connectors__<app>__<tool>`. They run through the tool gateway of Nous, under a Nous account that Hermes makes at the first use. They are on by default in Hermes. Joshu writes `tools.connectors.enabled: false` and `nous.guest: false` on each config sync (`syncHermesBuiltinConnectorsOff` in `src/hermesApi.ts`), because these connectors do not see the accounts in the Connectors app, and their calls do not pass the Composio MCP guard.
+
 ### What is gated vs not
 
 | Path | Example | Gated? |
@@ -476,7 +496,7 @@ When Composio is on, `~/.hermes/config.yaml` sets `mcp_servers.composio.url` to 
 | Hermes → Composio proxy → `GMAIL_SEND_EMAIL` | Langfuse: `mcp_composio_GMAIL_SEND_EMAIL` | **Hard-blocked** (MCP policy — use Nylas send) |
 | Hermes → Composio proxy → `GMAIL_REPLY_TO_THREAD` | Langfuse: `mcp_composio_GMAIL_REPLY_TO_THREAD` | **Hard-blocked** (MCP policy) |
 | Hermes → Composio proxy → `GMAIL_CREATE_EMAIL_DRAFT` | Draft in the owner's Gmail, not sent | **Yes** (`external_writes`). `GMAIL_UPDATE_DRAFT` and `GMAIL_SEND_DRAFT` are hard-blocked. |
-| Hermes → Composio proxy → meta/read tools | `mcp_composio_COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_MANAGE_CONNECTIONS`, Gmail list/read | **No** — pass-through |
+| Hermes → Composio proxy → meta/read tools | `mcp_composio_COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_MANAGE_CONNECTIONS`, Gmail list/read | **No** — pass-through. When a result has a Composio sign-in link, the guard adds a note: the link expires in about 10 minutes, so an email, a text, or a scheduled job sends the owner to the Connectors app instead |
 | Hermes → browser → click/type/press | Scheduling confirm, form submit | **Yes** when `browserGateWrites: true` (default off) — see [`agent-safety.md` — Browser write gate](agent-safety.md#browser-write-gate) |
 | Hermes → connectors MCP → read tools | `mcp__joshu_connectors__connectors_status`, `nylas_get_message`, sync | **No** |
 | **jMail** → `POST …/nylas/messages/send` | Owner composing in desktop app (`X-Joshu-Mail-Client: jmail` + browser `Sec-Fetch-Site`) | **No** — owner UI |
@@ -495,7 +515,7 @@ mcp_<server>_<wire_tool>
 | Langfuse name (model) | MCP server | Wire name | Typical role |
 |-----------------------|------------|-----------|--------------|
 | `mcp__joshu_connectors__nylas_send_message` | `joshu_connectors` | `nylas_send_message` | Agent Nylas send (**gated**) |
-| `mcp__joshu_connectors__connectors_status` | `joshu_connectors` | `connectors_status` | Sync health (read) |
+| `mcp__joshu_connectors__connectors_status` | `joshu_connectors` | `connectors_status` | Sync health and connected apps (read) |
 | `mcp_composio_GMAIL_SEND_EMAIL` | `composio` | `GMAIL_SEND_EMAIL` | Owner Gmail send via Composio (**gated**) |
 | `mcp_composio_COMPOSIO_SEARCH_TOOLS` | `composio` | `COMPOSIO_SEARCH_TOOLS` | Tool discovery (read — **not gated**) |
 
@@ -551,7 +571,7 @@ Hermes agents call sends via **`mcp__joshu_connectors__nylas_send_message`**, wh
 | `{ ok: true, messageId: "blocked-…" }` | Owner denied or Joshu approval timed out at 30 min | Mail was sent |
 | `503` + `owner_channel_sms_not_configured` | Owner SMS not configured — Joshu returns unavailable (does not crash) | MCP failure |
 | `403` + `mail_send_not_authorized` / `agent_sent_message` | Outbound auth rejected before action guard (no approval card posted) | Follow-ups after an agent send on the same thread — fixed 2026-07-16 in [`agentAuthorization.ts`](../src/ea/agentAuthorization.ts). Since 2026-11-14 the outsider send record proves the earlier send. A `403` with reason `outsider_needs_owner_ok` means an outsider wrote and the owner has not agreed: see [Mail from an outsider](agent-safety.md#mail-from-an-outsider) |
-| `409` + `owner_ok_not_needed` | An owner-OK question (`ownerOkQuestion: true`) on a thread that is already authorized at send time, or whose owner was already asked; `reason` names the cause | Nothing was sent. The ingress worker files the email only ([Mail from an outsider](agent-safety.md#mail-from-an-outsider)) |
+| `409` + `owner_ok_not_needed` | An owner-OK question (`ownerOkQuestion: true`) on a thread that is already authorized at send time, or on a matter (the mail track of the thread) that the owner was already asked about; `reason` names the cause | Nothing was sent. The ingress worker files the email only ([Mail from an outsider](agent-safety.md#mail-from-an-outsider)) |
 
 **Hermes `connect_timeout: 1800`** in `~/.hermes/config.yaml` (when guard is on) only extends **MCP connection establishment** — not the per-invocation tool timeout inside Hermes.
 
@@ -563,7 +583,7 @@ Hermes agents call sends via **`mcp__joshu_connectors__nylas_send_message`**, wh
 
 **Status / audit:** `GET /joshu/api/action-guard/status`. Owner-only audit: `.joshu/action-guard/audit.jsonl`.
 
-**Boot:** `scripts/start-composio-mcp-guard.sh` (local dev via `dev-arozos`; VPS via `vps-start.sh` + 60s watchdog). Bind-mounts in `deploy/docker-compose.yml` for `composio-mcp-guard-proxy.mjs` and `start-composio-mcp-guard.sh`. Hermes `connect_timeout` for connectors + composio MCP is **1800s** when guard is active (owner approval window).
+**Boot:** `scripts/start-composio-mcp-guard.sh` (local dev via `dev-arozos`; VPS via `vps-start.sh`, then the MCP supervisor of the Joshu API). Bind-mounts in `deploy/docker-compose.yml` for `composio-mcp-guard-proxy.mjs` and `start-composio-mcp-guard.sh`. Hermes `connect_timeout` for connectors + composio MCP is **1800s** when guard is active (owner approval window).
 
 ### Testing
 
@@ -624,4 +644,4 @@ Design decisions (2026-10-20):
 
 Local `npm run dev:arozos` starts the connectors MCP via `scripts/start-joshu-connectors-mcp.sh` and the Composio guard proxy via `scripts/start-composio-mcp-guard.sh` when Composio or action guard is configured. Hermes config is updated when the gateway syncs (`mcp_servers.joshu_connectors`, `mcp_servers.composio`).
 
-**VPS:** `deploy/scripts/vps-start.sh` starts connectors MCP after Joshu API is up, then a **60s watchdog** restarts it when `http://127.0.0.1:8795/health` fails. Both scripts come from the sandbox image (`JOSHU_SCRIPTS_ROOT`); compose mounts no host copy. On a Compose host, an urgent fix can go in the hotfix overlay `/opt/joshu/hotfix/scripts/`, then restart `joshu-stack`. Single-container mode has no hotfix overlay, so ship the fix as a release.
+**VPS:** `deploy/scripts/vps-start.sh` starts connectors MCP after Joshu API is up, and the MCP supervisor of the Joshu API (`src/mcpSupervisor.ts`) starts it again when it stops or hangs. The boot scripts come from the sandbox image (`JOSHU_SCRIPTS_ROOT`); compose mounts no host copy. On a Compose host, an urgent fix can go in the hotfix overlay `/opt/joshu/hotfix/scripts/`, then restart `joshu-stack`. Single-container mode has no hotfix overlay, so ship the fix as a release.

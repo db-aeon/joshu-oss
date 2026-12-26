@@ -1,0 +1,15 @@
+{
+  "Name": "Apps",
+  "Desc": "Make apps for other people, name them, and put them online",
+  "Group": "Joshu Apps",
+  "IconPath": "img/joshu/apps.png",
+  "Version": "0.1.0",
+  "StartDir": "public-apps/index.html",
+  "SupportFW": true,
+  "LaunchFWDir": "public-apps/index.html",
+  "SupportEmb": false,
+  "LaunchEmb": "",
+  "InitFWSize": [1180, 760],
+  "InitEmbSize": [1100, 720],
+  "SupportedExt": []
+}

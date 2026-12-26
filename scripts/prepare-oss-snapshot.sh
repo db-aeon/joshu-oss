@@ -130,6 +130,7 @@ rsync -a ${RSYNC_DELETE[@]+"${RSYNC_DELETE[@]}"} \
   --exclude '.github/workflows/claude-pr-review.yml' \
   --exclude '.github/workflows/security-bulletins.yml' \
   --exclude 'scripts/check-pr-process.mjs' \
+  --exclude 'scripts/test-pr-process.mjs' \
   --exclude 'docs/ci-checks.md' \
   --exclude 'docs/development-flow.md' \
   --exclude 'deploy/.env.vps.example.oss' \
@@ -240,6 +241,7 @@ rm -rf \
   "${OUT_DIR}/.github/workflows/claude-pr-review.yml" \
   "${OUT_DIR}/.github/workflows/security-bulletins.yml" \
   "${OUT_DIR}/scripts/check-pr-process.mjs" \
+  "${OUT_DIR}/scripts/test-pr-process.mjs" \
   "${OUT_DIR}/docs/ci-checks.md" \
   "${OUT_DIR}/docs/development-flow.md" \
   "${OUT_DIR}/deploy/.env.vps.example.oss" \

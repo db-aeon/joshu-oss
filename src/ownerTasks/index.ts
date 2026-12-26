@@ -1,6 +1,5 @@
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
 import { OwnerTasksService, type TeamNotice } from "./service.js";
-import { isOwnerProjectsEnabled } from "./switch.js";
 
 let shared: OwnerTasksService | null = null;
 let sharedTeamNotice: TeamNotice | undefined;
@@ -24,12 +23,11 @@ export function ownerTasksService(projectRoot = process.cwd()): OwnerTasksServic
 }
 
 /**
- * Keep the task list warm while the switch is on: refresh it every 20 seconds, so the project block
- * and the voice tool task_status read it at once.
+ * Keep the task list warm: refresh it every 20 seconds, so the project block and the voice tool
+ * task_status read it at once.
  */
 export function startTaskSnapshotRefresh(projectRoot = process.cwd(), intervalMs = 20_000): () => void {
   const tick = () => {
-    if (!isOwnerProjectsEnabled()) return;
     void ownerTasksService(projectRoot).refreshTaskSnapshot().catch(() => undefined);
   };
   tick();
@@ -37,5 +35,3 @@ export function startTaskSnapshotRefresh(projectRoot = process.cwd(), intervalMs
   timer.unref?.();
   return () => clearInterval(timer);
 }
-
-export { isOwnerProjectsEnabled } from "./switch.js";

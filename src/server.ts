@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { hydrateProcessEnvFromProvisionFile } from "./provisionInstanceEnv.js";
+import { hindsightJson } from "./hindsightClient.js";
 
 // Fleet relay vars live in JOSHU_COMPOSE_ENV_FILE / /etc/joshu/instance.env — not in .env.
 hydrateProcessEnvFromProvisionFile();
@@ -42,8 +43,11 @@ import { WebSocketServer } from "ws";
 import { homedir } from "node:os";
 import { GatewayConnection, dialGatewaySocket } from "./jchat/gatewaySocket.js";
 import { JChatBrowserSession } from "./jchat/relay.js";
+import { hermesStoredSessionsPage, readStoredSessions } from "./jchat/storedSessions.js";
 import { JChatSessionIndex } from "./jchat/sessionIndex.js";
-import { JChatUploadStore, UploadLimitError } from "./jchat/uploads.js";
+import { JChatUploadStore, UploadLimitError, uploadFileHeaders } from "./jchat/uploads.js";
+import { buildAppAgentSystemMessages } from "./agUiAppContext.js";
+import { getAppManifest } from "./appRegistry.js";
 import { JChatDeviceLog } from "./jchat/devices.js";
 import { getHermesHomeDir, spawnHermesPython } from "./hermesVoiceRuntime.js";
 import { registerInstanceHealthRoutes } from "./instanceHealth.js";
@@ -84,7 +88,9 @@ import {
 import { registerBrainRoutes, probeGbrainHealth } from "./brainApi.js";
 import { registerShareChatRoutes, registerShareChatSlackEventsRoute, registerShareChatComposioTriggersRoute, registerShareChatTeamsBotRoute } from "./shareChat/routes.js";
 import { registerFilesRoutes } from "./filesApi.js";
+import { officeFileType } from "./office/officeEditor.js";
 import { registerOfficeRoutes } from "./office/routes.js";
+import { OfficeUseLog } from "./office/use.js";
 import { registerExcalidrawCwmRoutes } from "./excalidrawApi.js";
 import { registerWhiteboardMediaRoutes } from "./excalidrawMediaApi.js";
 import { registerWhiteboardViewRoutes } from "./whiteboardViewPage.js";
@@ -126,7 +132,7 @@ import { registerVoiceWebRoutes } from "./voiceWebApi.js";
 import { registerTwilioVoiceRoutes } from "./twilioPhoneGateway.js";
 import { registerTwilioSmsRoutes } from "./twilioSmsGateway.js";
 import { registerAgUiRoutes } from "./agUiApi.js";
-import { isDirectLocalhostRequest, verifyArozosDesktopSession, verifyArozosDesktopSocket } from "./httpLocalhost.js";
+import { hasSignedInDesktopCookie, isDirectLocalhostRequest, verifyArozosDesktopSession, verifyArozosDesktopSocket } from "./httpLocalhost.js";
 import { RealtimeGoalBroker } from "./realtimeGoals/broker.js";
 import { createOwnerOutboxSenders } from "./ownerChannel/outbox/ownerOutboxSenders.js";
 import { configureOwnerProjectsOutbox, startOwnerProjectsOutbox } from "./ownerChannel/outbox/index.js";
@@ -135,9 +141,10 @@ import { recordJchatTurn } from "./ownerChannel/outbox/recordWriters.js";
 import { registerOwnerOutboxRoutes } from "./ownerChannel/outbox/routes.js";
 import { removeLegacyApprovalRecords } from "./ownerPrompts/legacy.js";
 import { registerOwnerPromptRoutes } from "./ownerPrompts/routes.js";
+import { publicAppsHealth } from "./publicApps/health.js";
+import { registerPublicAppRoutes } from "./publicApps/routes.js";
 import { ownerPromptStore } from "./ownerPrompts/store.js";
 import { registerVoiceScribeRoutes } from "./ownerTasks/voiceRoutes.js";
-import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
 import { migrateRealtimeGoalsToTasks } from "./ownerTasks/migration.js";
 import { registerRealtimeGoalRoutes } from "./realtimeGoals/routes.js";
 import { InlineJobs, registerInlineJobRoutes } from "./realtimeGoals/inlineJobs.js";
@@ -270,7 +277,7 @@ const HOST = envOr("HOST", "127.0.0.1");
 const VOICE_REALTIME_TARGET = envOr("VOICE_REALTIME_URL", "http://127.0.0.1:8792").replace(/\/+$/, "");
 const CAMOFOX_URL = envOr("CAMOFOX_URL", "http://localhost:9377");
 const BROWSER_CDP_URL = envOr("BROWSER_CDP_URL", "");
-const HERMES_BIN = envOr("HERMES_BIN", "/Users/danbenyamin/Documents/dev/hermes-agent/venv/bin/hermes");
+const HERMES_BIN = envOr("HERMES_BIN", path.join(homedir(), ".hermes", "hermes-agent", "venv", "bin", "hermes"));
 const HERMES_API_BASE_URL = envOr("HERMES_API_BASE_URL", "http://127.0.0.1:8642");
 const HERMES_API_KEY = envOr("HERMES_API_KEY", "change-me-local-dev");
 const HERMES_API_AUTO_START_ENV = envOr("HERMES_API_AUTO_START", "true") !== "false";
@@ -341,53 +348,47 @@ const runner = new HermesApiRunner({
 const realtimeGoalBroker = new RealtimeGoalBroker(PROJECT_ROOT, undefined, {
   outboxSenders: (broker) => createOwnerOutboxSenders(PROJECT_ROOT, broker),
 });
-if (isOwnerProjectsEnabled()) {
-  // Change owner-projects: each open realtime goal becomes a task once (task 9.2), and the broker
-  // no longer routes owner messages. The Kanban bridge is a subprocess, so it works at start.
-  startTaskSnapshotRefresh(PROJECT_ROOT);
-  void migrateRealtimeGoalsToTasks(PROJECT_ROOT)
-    .then((r) => console.info("[owner-projects] migration", JSON.stringify(r)))
-    .catch((e) => console.warn("[owner-projects] migration failed", (e as Error).message));
-  // The broker stays constructed for the call presence, the voice routes, and callbacks; only its
-  // outbox runs (live call offers, callbacks after a callback yes), not its goal ticks.
-  const outboxPass = setInterval(() => {
-    void realtimeGoalBroker.dispatchOutbox().catch((error: unknown) => {
-      console.warn(`[owner-outbox] realtime-goal outbox pass failed: ${(error as Error).message}`);
-    });
-  }, 10_000);
-  outboxPass.unref?.();
-} else {
-  realtimeGoalBroker.start();
-}
-if (isOwnerProjectsEnabled()) {
-  // The outbox of tasks (change owner-projects): the live call and the callback come from the
-  // realtime-goal outbox, which keeps the call presence and places callbacks.
-  configureOwnerProjectsOutbox({
-    liveCall: async () => {
-      const { presence } = await realtimeGoalBroker.ownerOutbox.snapshot();
-      return ownerOnCall(presence, Date.now()) ? (presence.activeCall?.callSid ?? null) : null;
-    },
-    handoffCallback: async (item) => {
-      const answer = await realtimeGoalBroker.ownerOutbox.addAnswer({
-        jobId: `owner-task:${item.id}`,
-        origin: { channel: "pstn_voice", sessionKey: "pstn:owner" },
-        title: item.title,
-        text: item.text,
-        routeOverride: "voice",
-        singleTry: true,
-      });
-      realtimeGoalBroker.kickOutbox();
-      return { ok: true, brokerItemId: answer.id };
-    },
-    handoffState: async (brokerItemId) => {
-      const item = await realtimeGoalBroker.ownerOutbox.get(brokerItemId);
-      if (!item) return "gone";
-      if (item.state === "heard") return "heard";
-      return item.state === "ready" || item.state === "offered" ? "open" : "gone";
-    },
+// Change owner-projects: each open realtime goal becomes a task once (task 9.2), and the broker
+// routes no owner messages. The Kanban bridge is a subprocess, so it works at start.
+startTaskSnapshotRefresh(PROJECT_ROOT);
+void migrateRealtimeGoalsToTasks(PROJECT_ROOT)
+  .then((r) => console.info("[owner-projects] migration", JSON.stringify(r)))
+  .catch((e) => console.warn("[owner-projects] migration failed", (e as Error).message));
+// The broker stays constructed for the call presence, the voice routes, and callbacks; only its
+// outbox runs (live call offers, callbacks after a callback yes), not its goal ticks.
+const outboxPass = setInterval(() => {
+  void realtimeGoalBroker.dispatchOutbox().catch((error: unknown) => {
+    console.warn(`[owner-outbox] realtime-goal outbox pass failed: ${(error as Error).message}`);
   });
-  startOwnerProjectsOutbox(PROJECT_ROOT);
-}
+}, 10_000);
+outboxPass.unref?.();
+// The outbox of tasks (change owner-projects): the live call and the callback come from the
+// realtime-goal outbox, which keeps the call presence and places callbacks.
+configureOwnerProjectsOutbox({
+  liveCall: async () => {
+    const { presence } = await realtimeGoalBroker.ownerOutbox.snapshot();
+    return ownerOnCall(presence, Date.now()) ? (presence.activeCall?.callSid ?? null) : null;
+  },
+  handoffCallback: async (item) => {
+    const answer = await realtimeGoalBroker.ownerOutbox.addAnswer({
+      jobId: `owner-task:${item.id}`,
+      origin: { channel: "pstn_voice", sessionKey: "pstn:owner" },
+      title: item.title,
+      text: item.text,
+      routeOverride: "voice",
+      singleTry: true,
+    });
+    realtimeGoalBroker.kickOutbox();
+    return { ok: true, brokerItemId: answer.id };
+  },
+  handoffState: async (brokerItemId) => {
+    const item = await realtimeGoalBroker.ownerOutbox.get(brokerItemId);
+    if (!item) return "gone";
+    if (item.state === "heard") return "heard";
+    return item.state === "ready" || item.state === "offered" ? "open" : "gone";
+  },
+});
+startOwnerProjectsOutbox(PROJECT_ROOT);
 // No gateway restarts (MCP reload, env sync) while the owner is on a live call.
 runner.addGatewayBusyProbe(() => realtimeGoalBroker.gatewayBusyReason());
 // Voice think turns with a time budget; answers nobody heard go to the owner outbox.
@@ -401,6 +402,7 @@ const JCHAT_HERMES_HOME = process.env.HERMES_HOME || path.join(homedir(), ".herm
 const jchatSessionIndex = new JChatSessionIndex(joshuStateDir(PROJECT_ROOT));
 const jchatUploads = new JChatUploadStore(joshuStateDir(PROJECT_ROOT));
 const jchatDevices = new JChatDeviceLog(joshuStateDir(PROJECT_ROOT));
+const officeUse = new OfficeUseLog(joshuStateDir(PROJECT_ROOT));
 const jchatRelayWss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
 const camofoxSession = new CamofoxSessionCoordinator({
@@ -657,32 +659,13 @@ function addQueryIfPresent(target: URLSearchParams, source: Request["query"], na
   if (typeof first === "string" && first.trim()) target.set(name, first.trim());
 }
 
-/** A GET to Hindsight, or a POST when `jsonBody` is given. */
-async function proxyHindsightJson(
+/** A GET to Hindsight, or a POST when `jsonBody` is given (request code in src/hindsightClient.ts). */
+function proxyHindsightJson(
   pathname: string,
   query = new URLSearchParams(),
   jsonBody?: unknown,
 ): Promise<{ status: number; body: unknown }> {
-  const url = new URL(pathname, `${HINDSIGHT_API_URL}/`);
-  for (const [key, value] of query) url.searchParams.set(key, value);
-
-  const response = await fetch(url, {
-    ...(jsonBody === undefined
-      ? { headers: hindsightHeaders() }
-      : {
-          method: "POST",
-          headers: { ...hindsightHeaders(), "Content-Type": "application/json" },
-          body: JSON.stringify(jsonBody),
-        }),
-    signal: AbortSignal.timeout(15_000),
-  });
-
-  if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    return { status: response.status, body: { error: "Hindsight request failed", upstreamStatus: response.status, upstreamBody: body } };
-  }
-
-  return { status: 200, body: await response.json() };
+  return hindsightJson(pathname, query, jsonBody, { apiUrl: HINDSIGHT_API_URL, bankId: HINDSIGHT_BANK_ID, apiKey: HINDSIGHT_API_KEY });
 }
 
 function buildAppRouter(): {
@@ -699,7 +682,7 @@ function buildAppRouter(): {
   registerTwilioVoiceRoutes(router, runner, PUBLIC_BASE_PATH);
   registerRealtimeGoalVoiceRoutes(router, realtimeGoalBroker, PUBLIC_BASE_PATH);
   registerInlineJobRoutes(router, inlineJobs);
-  registerTwilioSmsRoutes(router, runner, PUBLIC_BASE_PATH, realtimeGoalBroker);
+  registerTwilioSmsRoutes(router, PUBLIC_BASE_PATH);
   setProactiveHermesRunner(runner);
   // Hermes caches the timezone per process: after the owner sets or changes it,
   // fix the stored cron next_run_at values and restart the gateway (deferred while busy).
@@ -730,6 +713,7 @@ function buildAppRouter(): {
         headers: hindsightHeaders,
       },
       socialSourcesHealth: () => socialSourcesHealth(),
+      publicApps: () => publicAppsHealth(PROJECT_ROOT),
     }),
   );
   featureChecks.start();
@@ -803,6 +787,16 @@ function buildAppRouter(): {
       res.status(tooBig ? 413 : 400).json({ error: tooBig ? "Each file can be up to 25 MB." : "The file could not be read." });
     },
   );
+  // The file of a jChat upload, for the chip of an owner message (change jchat-history-attachments, D3).
+  router.get("/api/jchat/uploads/:id/file", async (req: Request, res: Response) => {
+    if (!(await verifyArozosDesktopSession(req))) {
+      return res.status(403).json({ error: "authenticated desktop session required" });
+    }
+    const found = jchatUploads.fileOf(String(req.params.id ?? ""));
+    // The owner opens this in a browser tab, so the answer is a sentence, not JSON.
+    if (!found) return res.status(404).type("text/plain").send("This file is no longer on the box. Add it to the chat again if your companion needs it.");
+    return res.sendFile(found.file, { headers: uploadFileHeaders(found.upload), dotfiles: "allow" });
+  });
   router.post("/api/hermes-chat/transcribe", express.raw({ limit: "15mb", type: "*/*" }), async (req: Request, res: Response) => {
     const body = req.body;
     if (!Buffer.isBuffer(body) || body.length === 0) {
@@ -859,7 +853,10 @@ function buildAppRouter(): {
   registerFilesRoutes(router);
   registerOfficeRoutes(router, {
     projectRoot: PROJECT_ROOT,
-    localApiBase: `http://127.0.0.1:${PORT}${PUBLIC_BASE_PATH}`,
+    // The two variables are only for local development, where the office editor runs in a container.
+    localApiBase: process.env.JOSHU_OFFICE_API_BASE?.trim() || `http://127.0.0.1:${PORT}${PUBLIC_BASE_PATH}`,
+    trustLocalhost: process.env.JOSHU_OFFICE_TRUST_LOCALHOST === "1",
+    chats: jchatSessionIndex,
   });
 
   // CP-initiated owner email (needs JSON body; localhost-only inside the handler).
@@ -898,7 +895,7 @@ function buildAppRouter(): {
   registerEaTriageRoutes(router, { projectRoot: PROJECT_ROOT });
   registerProactiveRoutes(router, { projectRoot: PROJECT_ROOT });
   registerOwnerReminderRoutes(router, () => ownerReminderService(PROJECT_ROOT));
-  registerOwnerProjectsRoutes(router, () => ownerTasksService(PROJECT_ROOT));
+  registerOwnerProjectsRoutes(router, () => ownerTasksService(PROJECT_ROOT), PROJECT_ROOT);
   const teams = () =>
     teamService(PROJECT_ROOT, {
       standupModel: getJoshuHermesModel,
@@ -969,6 +966,14 @@ function buildAppRouter(): {
       if (cancelled.length) console.log(`[owner-prompts] cancelled ${cancelled.length} owner prompt(s) of the last start`);
     })
     .catch((error) => console.warn(`[owner-prompts] start failed: ${(error as Error).message}`));
+  // Public apps (change public-apps). No route of the companion sets a public app online: the publish
+  // route opens an owner prompt, and the handle listens for the answer of the owner.
+  registerPublicAppRoutes(router, {
+    projectRoot: PROJECT_ROOT,
+    apiKey: HERMES_API_KEY,
+    isJChatSession: (sessionId) => jchatSessionIndex.isJChatSession(sessionId),
+    chats: jchatSessionIndex,
+  }).start();
   registerVoiceScribeRoutes(router, { projectRoot: PROJECT_ROOT });
   registerActionGuardRoutes(router, { projectRoot: PROJECT_ROOT });
   registerBrowserHandoffRoutes(router, { projectRoot: PROJECT_ROOT, handoffSessions, runner });
@@ -1945,7 +1950,7 @@ const server = app.listen(PORT, HOST, () => {
   if (isJoshuMcpSupervisorEnabled()) {
     startJoshuMcpSupervisor({
       projectRoot: PROJECT_ROOT,
-      onServiceRecovered: (label) => runner.nudgeGatewayAfterMcpRecovery(label),
+      onServiceRestarted: (label) => runner.reloadGatewayAfterMcpRestart(label),
     });
   }
 });
@@ -1971,6 +1976,7 @@ async function handleJChatRelayUpgrade(req: IncomingMessage, socket: Duplex, hea
         index: jchatSessionIndex,
         uploads: jchatUploads,
         prompts: ownerPromptStore(PROJECT_ROOT),
+        ownerSignedIn: () => hasSignedInDesktopCookie(req),
         log: (line) => console.warn(line),
         connectGateway: async ({ onEvent, onClose }) => {
           await runner.ensureGatewayReady().catch(() => undefined);
@@ -1983,18 +1989,24 @@ async function handleJChatRelayUpgrade(req: IncomingMessage, socket: Duplex, hea
           return connection;
         },
         hooks: {
-          buildTurnContext: async ({ ownerText }) => {
+          buildTurnContext: async ({ ownerText, app }) => {
             const messages = await prepareJChatTurnContext({ userText: ownerText, ownerText });
+            // The panel of a desktop app (change office-companion-edits): its instructions and what the owner sees.
+            const manifest = app ? getAppManifest(app.id) : undefined;
+            if (app && manifest) messages.push(...buildAppAgentSystemMessages(manifest, { mode: "embedded", gui: app.state }));
             return [JCHAT_SURFACE_NOTE, ...messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))];
           },
-          // The owner message record (change owner-projects) gets each jChat turn; recordJchatTurn
-          // writes only while JOSHU_OWNER_PROJECTS is on.
+          // The owner message record (change owner-projects) gets each jChat turn.
           onOwnerTurn: async ({ sessionId, text }) => {
             await recordJchatTurn(PROJECT_ROOT, { sessionId, direction: "in", text });
             await realtimeGoalBroker.recordOwnerTurn(
               { channel: "jchat", sessionKey: `joshu-hermes-chat:${sessionId}`, sessionId },
               text,
             );
+          },
+          onAppMessage: ({ id, label }) => {
+            const type = id === "office-app" ? officeFileType(label) : null;
+            if (type) officeUse.add("request", type);
           },
           onOwnerDevice: ({ sessionId, device }) => jchatDevices.append({ sessionId, device }),
           onBoxTurn: async ({ sessionId, text }) => {
@@ -2006,6 +2018,27 @@ async function handleJChatRelayUpgrade(req: IncomingMessage, socket: Duplex, hea
             );
           },
           listLegacySessions: async () => (await import("./hermesChatSessions.js")).listJchatHermesSessions(200),
+          listStoredSessions: () => readStoredSessions(hermesStoredSessionsPage(HERMES_API_BASE_URL, HERMES_API_KEY)),
+          getStoredSession: async (sessionId) => {
+            const res = await fetch(`${HERMES_API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}`, {
+              headers: { Authorization: `Bearer ${HERMES_API_KEY}` },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (res.status === 404) return null;
+            if (!res.ok) throw new Error(`Hermes session read failed with status ${res.status}`);
+            const body = (await res.json()) as { session?: Record<string, unknown> };
+            return body.session ?? {};
+          },
+          getNewestMessageAt: async (sessionId) => {
+            const res = await fetch(
+              `${HERMES_API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/messages?order=latest&limit=1`,
+              { headers: { Authorization: `Bearer ${HERMES_API_KEY}` }, signal: AbortSignal.timeout(5000) },
+            );
+            if (!res.ok) throw new Error(`Hermes message read failed with status ${res.status}`);
+            const body = (await res.json()) as { data?: Array<{ timestamp?: unknown }> };
+            const at = body.data?.at(-1)?.timestamp;
+            return typeof at === "number" ? at : null;
+          },
           drainDesktopActions: ({ sessionId, toolPayload }) => {
             const actions: unknown[] = drainDesktopActionsForChat(sessionId);
             if (actions.length === 0 && toolPayload) {

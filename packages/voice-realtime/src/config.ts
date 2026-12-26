@@ -122,7 +122,7 @@ export const JOSHU_IDENTITY = resolvedIdentity;
 export const HERMES_API_BASE_URL = envTrim("HERMES_API_BASE_URL", "http://127.0.0.1:8642");
 export const HERMES_API_KEY = envTrim("HERMES_API_KEY") || envTrim("API_SERVER_KEY");
 /** Match JOSHU_OPENROUTER_DEFAULT_MODEL in src/joshuOpenRouterDefaults.ts */
-export const HERMES_MODEL = envTrim("JOSHU_HERMES_MODEL", "deepseek/deepseek-v4.1-flash-1017");
+export const HERMES_MODEL = envTrim("JOSHU_HERMES_MODEL", "deepseek/deepseek-v4.1-flash-1214");
 
 export const MEDIA_STREAM_SECRET =
   envTrim("TWILIO_MEDIA_STREAM_SECRET") ||
@@ -137,22 +137,6 @@ export const WEB_SYSTEM_PROMPT = envTrim(
   "JOSHU_WEB_VOICE_SYSTEM_PROMPT",
   buildVoiceSystemPrompt(resolvedIdentity, "web", { nativeAsyncTools: VOICE_NATIVE_ASYNC_TOOLS }),
 );
-
-/**
- * Voice prompt of a surface for one session. While switch `JOSHU_OWNER_PROJECTS` is on, the native
- * prompt has the rules of capability voice-scribe. A prompt set in the env wins, as before.
- */
-export function voiceSystemPromptFor(surface: "web" | "phone", ownerProjects: boolean): string {
-  if (surface === "web") {
-    if (!ownerProjects || envTrim("JOSHU_WEB_VOICE_SYSTEM_PROMPT")) return WEB_SYSTEM_PROMPT;
-  } else if (!ownerProjects || envTrim("TWILIO_PHONE_SYSTEM_PROMPT")) {
-    return PHONE_SYSTEM_PROMPT;
-  }
-  return buildVoiceSystemPrompt(resolvedIdentity, surface, {
-    nativeAsyncTools: VOICE_NATIVE_ASYNC_TOOLS,
-    ownerProjects: true,
-  });
-}
 
 export function geminiLiveConfigured(): boolean {
   return Boolean(resolveGeminiApiKey());
@@ -207,11 +191,8 @@ export const PHONE_SYSTEM_PROMPT = envTrim(
 );
 
 /**
- * `think` time budget (native path). Past it the model says it is still
- * working and the answer is spoken when it lands — or, after a hang-up,
- * delivered by Joshu's owner outbox. While switch `JOSHU_OWNER_PROJECTS` is on,
- * a think call past the budget becomes a task instead, on the phone and in
- * jChat (change owner-projects, capability voice-scribe).
+ * `think` time budget (native path). A think call past the budget becomes a
+ * task, on the phone and in jChat (change owner-projects, capability voice-scribe).
  */
 export const VOICE_THINK_BUDGET_MS = 10_000;
 

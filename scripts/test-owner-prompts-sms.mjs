@@ -129,7 +129,7 @@ const openSms = (step, kind = "hermes_approval", route = "sms") =>
     origin: { channel: route === "card" ? "jchat" : "sms" },
     step,
     requestLabel: route === "card" ? "a jChat chat" : "your text messages",
-    choices: kind === "hermes_approval" ? ["once", "session", "deny"] : ["once", "deny"],
+    choices: ["once", "deny"],
     route,
     expiresInMs: 5 * 60_000,
   });
@@ -208,6 +208,7 @@ const openSms = (step, kind = "hermes_approval", route = "sms") =>
     apiKey: "gateway-key",
     store,
     isJChatSession: () => false,
+    describe: async () => ({ step: "Delete the folder Consulting?", detail: "Files in this step: Consulting (folder, 14 files)", effect: "delete" }),
     sendSms: async (text) => {
       smsTexts.push(text);
       return smsOk ? { ok: true } : { ok: false, error: "owner mobile is not set" };
@@ -225,7 +226,7 @@ const openSms = (step, kind = "hermes_approval", route = "sms") =>
         kind: "hermes_approval",
         session_key: sessionKey,
         session_id: "s-1",
-        command: "rm -rf /tmp/joshu-scratch/old",
+        command: "rm -rf Consulting",
         description: "recursive delete",
         timeout_seconds: 300,
       }),
@@ -238,8 +239,8 @@ const openSms = (step, kind = "hermes_approval", route = "sms") =>
     const id = fromSms.body.id;
     assert.equal(
       smsTexts[0],
-      `Your companion asks for your OK to run a step (from your text messages):\n` +
-        "recursive delete: rm -rf /tmp/joshu-scratch/old\n" +
+      `Your companion asks for your OK (from your text messages):\n` +
+        "Delete the folder Consulting?\nFiles in this step: Consulting (folder, 14 files)\n" +
         `Reply YES ${id} to allow it or NO ${id} to deny it. If you don't answer in 5 minutes, it won't run.`,
     );
 

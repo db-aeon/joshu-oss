@@ -1,0 +1,15 @@
+{
+  "id": "public-apps",
+  "name": "Apps",
+  "version": "0.1.0",
+  "license": "AGPL-3.0",
+  "publisher": "joshu",
+  "entry": "public-apps/index.html",
+  "apiPrefix": "/joshu/api/public-apps-owner",
+  "description": "Makes, names, and puts online the apps that the companion builds for other people",
+  "agent": {
+    "usesSkills": ["public-apps"],
+    "headless": false,
+    "guiActions": []
+  }
+}

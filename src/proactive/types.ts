@@ -27,7 +27,7 @@ export type ProactiveHygieneSummary = {
   ranAt: string;
 };
 
-/** Card queued by hygiene for optional stale_review owner nudge (hourly tick). */
+/** Card that the hygiene run was not sure about. Nothing closes it and nothing asks the owner about it. */
 export type HygieneAmbiguousItem = {
   taskId: string;
   board: string;
@@ -66,30 +66,32 @@ export type ProactiveState = {
   dailyCap: number;
   sentCount: number;
   lastNudge: ProactiveLastNudge | null;
-  feedbackPending: boolean;
-  /** Task ids nudged on `date` — dedupe same-day re-nudge. */
-  nudgedTaskIds: string[];
+  /**
+   * Owner-local date YYYY-MM-DD on which the nudge wait of each Kanban task started: the last nudge,
+   * declined nudge, or team text with a question (`recordNudgedTask`, `isInNudgeWait`).
+   */
+  nudgedOn: Record<string, string>;
   preferences: ProactivePreferences;
   hygieneLastRunAt?: string | null;
   hygieneClosedTaskIds?: string[];
   lastHygieneSummary?: ProactiveHygieneSummary | null;
-  /** Ambiguous hygiene cards — hourly tick may send stale_review nudges. */
+  /** Cards that the hygiene run was not sure about (shown by the hygiene status route). */
   hygieneAmbiguousQueue?: HygieneAmbiguousItem[];
-  /** Owner-local date YYYY-MM-DD when last ea-onboarding nudge was sent. */
-  lastOnboardingNudgeDate?: string | null;
-  /** Last owner reply routed to `lastNudge` — enables follow-up SMS within the follow-up window. */
-  lastOwnerReplyAt?: string | null;
-  /**
-   * Board of each Kanban task that a recent owner text named in its `Ref: pj/<task id>` line
-   * (nudges and Multiplayer team texts), newest last, at most REF_BOARDS_MAX. A reply that quotes
-   * an older Ref line still finds the board of its task.
-   */
-  refBoards?: Record<string, string>;
   /**
    * Owner-local date YYYY-MM-DD of the last morning cleanup of the task files (change
-   * owner-projects, task 2.6). Runs only while switch JOSHU_OWNER_PROJECTS is on.
+   * owner-projects, task 2.6).
    */
   taskFileCleanupDate?: string | null;
+  /**
+   * Epoch seconds of the newest finished task that has a finished task entry in the journal of
+   * its project (change box-history-cleanup). Missing on a box that never wrote one.
+   */
+  finishedTaskEntriesThrough?: number | null;
+  /**
+   * Epoch seconds of the newest finished task whose finished task entry Hindsight memory took
+   * (change finished-task-lessons). Missing on a box that never saved one.
+   */
+  finishedTaskRetainThrough?: number | null;
 };
 
 export type ProactiveCandidate = {
@@ -100,7 +102,7 @@ export type ProactiveCandidate = {
   blockReason: string | null;
   body?: string;
   projectSlug?: string;
-  /** Name of the project of a task (switch JOSHU_OWNER_PROJECTS on). */
+  /** Name of the project of a task. */
   projectName?: string;
   /** Lower = higher priority. */
   rankScore: number;
@@ -119,10 +121,6 @@ export type ProactiveTickResult = {
   candidate?: ProactiveCandidate;
   channel?: string;
   nudge?: ProactiveLastNudge;
-};
-
-export type ProactiveFeedbackResult = {
-  ok: boolean;
-  message: string;
-  state?: ProactiveState;
+  /** Declined nudges of this run, with the reason that the compose gave. */
+  declined?: Array<{ taskId: string; reason: string }>;
 };

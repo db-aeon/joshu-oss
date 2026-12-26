@@ -20,6 +20,7 @@ const FORGED_COOKIE = "session-id=made-up-by-a-stranger";
 
 interface Reply {
   readonly status: number;
+  readonly headers: http.IncomingHttpHeaders;
   readonly text: string;
 }
 
@@ -84,7 +85,7 @@ async function withBox(run: (box: { filesRoot: string; send: typeof send }) => P
         (res) => {
           const chunks: Buffer[] = [];
           res.on("data", (chunk: Buffer) => chunks.push(chunk));
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
         },
       );
       req.on("error", reject);
@@ -132,6 +133,8 @@ test("a forged cookie cannot read or write a file of the owner", async () => {
     assert.equal(write.status, 403);
     assert.equal(fs.readFileSync(path.join(filesRoot, "Planning", "plan.md"), "utf8"), "secret plan\n");
 
+    const locate = await send("POST", "/api/files/locate", fromInternet(FORGED_COOKIE), { names: ["Planning/plan.md"] });
+    assert.equal(locate.status, 403);
     const context = await send("GET", "/api/files/context", fromInternet(FORGED_COOKIE));
     assert.equal(context.status, 403);
     assert.doesNotMatch(context.text, /filesRoot/);
@@ -159,5 +162,16 @@ test("a direct call on localhost reads the file with no cookie", async () => {
     const read = await send("GET", READ, { host: "127.0.0.1" });
     assert.equal(read.status, 200);
     assert.equal(read.text, "secret plan\n");
+  });
+});
+
+// Issue #482: a page of the owner must not run with the desktop session.
+test("an HTML file from files/read gets a sandbox", async () => {
+  await withBox(async ({ filesRoot, send }) => {
+    fs.writeFileSync(path.join(filesRoot, "page.html"), "<!DOCTYPE html><p>hi</p>");
+    const reply = await send("GET", "/api/files/read?path=page.html", fromInternet(GOOD_COOKIE));
+    assert.equal(reply.status, 200);
+    assert.match(String(reply.headers["content-type"]), /^text\/html/);
+    assert.equal(reply.headers["content-security-policy"], "sandbox allow-scripts");
   });
 });

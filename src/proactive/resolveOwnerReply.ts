@@ -1,16 +1,14 @@
 /**
- * Proactive nudge reply → full Hermes chat (same pathway as normal SMS),
- * with resolve context so the companion acts on the Kanban card.
+ * The owner answered a question in the Multiplayer app: a Hermes turn with the Kanban task as
+ * context, so the companion acts on the answer.
  */
 import type { HermesApiRunner, HermesChatMessage } from "../hermesApi.js";
 import { callKanbanBridge } from "../hermesKanbanBridge.js";
 import { getProactiveHermesRunner } from "./composeMessage.js";
 import { ownerSmsTextFromHermesTurn, SMS_EMPTY_REPLY_FALLBACK } from "../smsHermesReply.js";
 import { buildOwnerTimeSystemMessage } from "../ownerLocalTime.js";
-import { parseProactiveTaskRef } from "./blockReason.js";
 import { wakeProactiveTaskAfterOwnerReply } from "./replyRouter.js";
-import { boardForTaskRef, readProactiveState, writeProactiveState } from "./state.js";
-import type { ProactiveLastNudge } from "./types.js";
+import { readProactiveState } from "./state.js";
 import { defaultTwilioSmsSystemPrompt, smsHermesAbortSignal } from "../twilioSmsConfig.js";
 
 export type ProactiveResolveContext = {
@@ -21,18 +19,11 @@ export type ProactiveResolveContext = {
   nudgeBody?: string;
 };
 
-function resolveTaskRef(opts: {
-  body: string;
-  projectRoot: string;
-  taskId?: string;
-  board?: string;
-}): ProactiveResolveContext | null {
-  const state = readProactiveState(opts.projectRoot);
-  const ref = parseProactiveTaskRef(opts.body);
-  const last = state.lastNudge;
-  const taskId = (opts.taskId ?? ref?.taskId ?? last?.taskId)?.trim();
-  const board = (opts.board ?? boardForTaskRef(state, taskId))?.trim();
+function resolveContext(opts: { projectRoot: string; taskId: string; board: string }): ProactiveResolveContext | null {
+  const taskId = opts.taskId.trim();
+  const board = opts.board.trim();
   if (!taskId || !board) return null;
+  const last = readProactiveState(opts.projectRoot).lastNudge;
   return {
     taskId,
     board,
@@ -61,19 +52,18 @@ function skillForBoard(board: string): string {
 export { skillForBoard };
 
 /**
- * Comment owner text onto the Kanban card and clear feedbackPending so the next
- * SMS is not forced into the proactive router. Does **not** unblock — Hermes resolve
- * (or fallback unblock) owns that.
+ * Write the answer of the owner as a comment on the Kanban task. Does **not** unblock: the Hermes
+ * turn (or the fallback unblock) does that.
  */
 export async function prepareProactiveOwnerReply(opts: {
   body: string;
   projectRoot: string;
-  taskId?: string;
-  board?: string;
+  taskId: string;
+  board: string;
 }): Promise<{ ok: true; context: ProactiveResolveContext } | { ok: false; reason: string }> {
-  const context = resolveTaskRef(opts);
+  const context = resolveContext(opts);
   if (!context) {
-    return { ok: false, reason: "no_pending_nudge_ref" };
+    return { ok: false, reason: "task_and_board_required" };
   }
 
   const comment = await callKanbanBridge({
@@ -86,16 +76,6 @@ export async function prepareProactiveOwnerReply(opts: {
   if (!comment.success) {
     return { ok: false, reason: comment.error ?? "comment_failed" };
   }
-
-  const state = readProactiveState(opts.projectRoot);
-  writeProactiveState(
-    {
-      ...state,
-      feedbackPending: false,
-      lastOwnerReplyAt: new Date().toISOString(),
-    },
-    opts.projectRoot,
-  );
 
   // Enrich title/blockReason from live card when lastNudge was for a different task.
   if (!context.title) {
@@ -119,7 +99,7 @@ export function buildProactiveResolveSystemMessage(
 ): HermesChatMessage {
   const skill = skillForBoard(context.board);
   const lines = [
-    "The owner is replying to a proactive Joshu nudge about a blocked Kanban task.",
+    "The owner answers the open question of a blocked Kanban task.",
     "This is a normal conversation turn — be yourself (SOUL.md), not a routing bot.",
     "Interpret their reply, act on the task, and answer them naturally in SMS-friendly plain text in English.",
     "Your SMS reply must be ONLY the final message to the owner — no internal reasoning, no tool markup, no XML/DSML tags.",
@@ -169,11 +149,9 @@ export async function resolveProactiveOwnerReply(opts: {
   body: string;
   filesRoot: string;
   projectRoot: string;
-  sessionKey: string;
-  baseSystemPrompt?: string;
   runner?: HermesApiRunner | null;
-  taskId?: string;
-  board?: string;
+  taskId: string;
+  board: string;
 }): Promise<ResolveProactiveOwnerReplyResult> {
   const prepared = await prepareProactiveOwnerReply({
     body: opts.body,
@@ -212,7 +190,7 @@ export async function resolveProactiveOwnerReply(opts: {
       buildOwnerTimeSystemMessage(opts.projectRoot),
       {
         role: "system",
-        content: opts.baseSystemPrompt?.trim() || defaultTwilioSmsSystemPrompt(),
+        content: defaultTwilioSmsSystemPrompt(),
       },
       buildProactiveResolveSystemMessage(prepared.context, opts.body),
       { role: "user", content: opts.body.trim() },
@@ -269,6 +247,3 @@ export async function resolveProactiveOwnerReply(opts: {
     };
   }
 }
-
-/** Expose last nudge shape for tests / debug. */
-export type { ProactiveLastNudge };

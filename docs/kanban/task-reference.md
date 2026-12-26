@@ -11,10 +11,10 @@ Joshu writes most bodies as a short YAML-like header followed by instructions fo
 | `mail_ingress` | `ea-mail-ingress` | `queueMailIngressTask` (`src/ea/mailCron.ts`) | `ea-mail-ingress`, `ea-mail-track` | `ready` | `ea-mail-ingress-<rfc:Message-ID or message id>` |
 | `mail_track` | `project-<slug>` | `queueMailTrackTask`, through MCP `mail_create_track_task` | `ea-mail-track` | `blocked` | `ea-mail-track-<message id>` |
 | `meeting` | `ea-scheduling` | `queueSchedulingMeetingTask`, through `scheduling_create_meeting_task` | `ea-scheduling` | `ready` | `ea-meet-msg-<message id>` |
-| `owner_reply` | `ea-owner-reply` | `queueOwnerReplyTask`, through `owner_reply_create_task` | `ea-owner-reply` | `ready` | `ea-owner-reply-msg-<message id>` |
+| `owner_reply` | `ea-owner-reply` | Nothing any more (mail ingress, before owner projects) | `ea-owner-reply` | `ready` | `ea-owner-reply-msg-<message id>` |
 | `onboarding` | `ea-onboarding` | `reconcileOnboardingBoard` | `ea-onboarding` | `blocked`, `needs_input` (required setup step); `blocked`, no block kind (setup tip) | `onboarding:<prompt id>` |
-| (none), task | `project-<slug>`, `project-other`, `team-<slug>` | `task_start` of the task tools (`OwnerTasksService.startTask` in `src/ownerTasks/service.ts`), only while switch `JOSHU_OWNER_PROJECTS` is on | none | `ready` (goal mode, tenant `owner`); `blocked`, `needs_input` for a question task with no assignee | `owner-task:<channel>:<message id>:<hash>` when the request has a message id |
-| (none) | `realtime-goals` | The realtime-goal broker, only while switch `JOSHU_OWNER_PROJECTS` is off | `realtime-goal` | `ready` | `realtime-goal:v1:<hash>` |
+| (none), task | `project-<slug>`, `project-other`, `team-<slug>` | `task_start` of the task tools (`OwnerTasksService.startTask` in `src/ownerTasks/service.ts`) | none | `ready` (goal mode, tenant `owner`); `blocked`, `needs_input` for a question task with no assignee | `owner-task:<channel>:<message id>:<hash>` when the request has a message id |
+| (none) | `realtime-goals` | Nothing any more (the realtime-goal broker, before owner projects) | `realtime-goal` | `ready` | `realtime-goal:v1:<hash>` |
 | `project` | `project-<slug>` | Skill `ea-project-kanban`, through `project_kanban_create_triage_root` | — | `triage`, no assignee | — |
 | `project_split` | `project-<slug>` | `queueDueProjectSplits` (`src/ea/projectSplit.ts`), from the proactive tick | `ea-project-split` | `ready` | `project-split:<slug>` |
 | `team_commitment` | `team-<slug>` | The team stand-up, through team MCP tool `team_commit` (`TeamService.commit` in `src/teams/service.ts`) | `team-standup` | `ready`, or `blocked` with `needs_input` | — |
@@ -56,7 +56,8 @@ The important fields are:
 
 - `source_path`: the mail mirror of the thread.
 - `agent_authorized` and `authorization_reason`: whether the companion may act or only file. Reason `outsider_needs_owner_ok` means an outsider wrote to the companion and the owner has not agreed on the thread (see [Mail from an outsider](../agent-safety.md#mail-from-an-outsider)).
-- `allowed_actions`: `file`, `file,schedule` (may open a meeting task), `file,reply` (may open an owner-reply task; only with switch `JOSHU_OWNER_PROJECTS` off), `file,ask_owner` (sends one owner-OK question; the card then also has `owner_ok_needed: true`), or `file,tell_owner` (the owner wrote the email and the card allows only filing, so the worker sends one file-only notice when the owner asked for something; see [Mail from the owner that the companion only files](../agent-safety.md#mail-from-the-owner-that-the-companion-only-files)). The send route checks the owner-OK question again when the worker sends it, so a card that is out of date gets `owner_ok_not_needed` and files only.
+- `allowed_actions`: `file`, `file,schedule` (may open a meeting task), `file,ask_owner` (sends one owner-OK question; the card then also has `owner_ok_needed: true`), or `file,tell_owner` (the owner wrote the email and the card allows only filing, so the worker sends one file-only notice when the owner asked for something; see [Mail from the owner that the companion only files](../agent-safety.md#mail-from-the-owner-that-the-companion-only-files)). The send route checks the owner-OK question again when the worker sends it, so a card that is out of date, or a second card about the same mail track, gets `owner_ok_not_needed` and files only.
+- `handed_to_task`: the Kanban task id of the thread holder, when a task of the owner holds the thread of the email. Joshu already added the email to that task. The card then has `scheduling_eligible: false` and `allowed_actions: file`, and the worker files the email and does nothing else with it (see [An email on a thread that a task holds](mail-and-project-boards.md#an-email-on-a-thread-that-a-task-holds)).
 - `coordination_scope_id`: groups the threads about one matter.
 
 ## The other kinds
@@ -79,7 +80,7 @@ mail_handoff:
 
 **`onboarding`.** `kind`, `prompt_id`, `deep_link` (for example `Connectors`), and `required`. The reconcile completes it with the comment `Auto-completed by onboarding reconcile`.
 
-**Task (switch `JOSHU_OWNER_PROJECTS` on).** A Kanban task with tenant `owner`, `created_by` set to the creator (`owner`, `companion`, `worker:<board>`, or `team:<team slug>`), goal mode on, and the project folder as its workspace. The body is the objective in the words of the owner, the channel where the owner asked, and fixed worker rules: complete with a short result in plain words, block with kind `needs_input` and one plain question for the owner, call `task_wait_on` for another person, follow comments that start with `Owner answer:` or `Owner detail:`, and note progress in a comment after each step, because a detail of the owner restarts the run. A question task has the body `Question to the owner: <question>`, and a line that names the linked Kanban task when another board waits on the answer. Example:
+**Task.** A Kanban task with tenant `owner`, `created_by` set to the creator (`owner`, `companion`, `worker:<board>`, or `team:<team slug>`), goal mode on, and the project folder as its workspace. The body is the objective in the words of the owner, the channel where the owner asked, and fixed worker rules: complete with a short result in plain words, block with kind `needs_input` and one plain question for the owner, call `task_wait_on` for another person, follow comments that start with `Owner answer:` or `Owner detail:`, and note progress in a comment after each step, because a detail of the owner restarts the run. A question task has the body `Question to the owner: <question>`, and a line that names the linked Kanban task when another board waits on the answer. Example:
 
 ```text
 Find a nonstop flight to Chicago next Tuesday, morning, aisle seat.
@@ -125,7 +126,7 @@ Only block kind `needs_input` makes an owner question that can get a nudge. The 
 | `owner denied send…`, `approval timed out…` (Joshu, after the action guard) | `needs_input` |
 | `awaiting reply: … delivered to <to>…` (Joshu, after a sent email) | none |
 | The worker's question (realtime goal) | `needs_input` |
-| The worker's question, or `Waiting on <person>` (task, switch `JOSHU_OWNER_PROJECTS` on) | `needs_input` |
+| The worker's question, or `Waiting on <person>` (task) | `needs_input` |
 | `connectors-mcp-down: …` (any worker) | none |
 
 ## Fields that point to files

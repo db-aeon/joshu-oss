@@ -1,12 +1,10 @@
 /**
  * Voice as a scribe (change owner-projects, capability voice-scribe).
  *
- * While switch `JOSHU_OWNER_PROJECTS` is on for the box, the voice agent starts a task with
- * `start_task` and keeps talking, a think call that passes the voice time budget becomes a task,
+ * The voice agent starts a task with `start_task` and keeps talking, a think call that passes the voice time budget becomes a task,
  * the opener and each think call get the project block, the owner can name a channel for a task on
  * a phone call (change owner-direct-channels), and a pass over the transcript after the talk makes
- * the tasks that the talk missed. While the switch
- * is off, nothing in this module runs, and the voice service keeps the paths of realtime goals.
+ * the tasks that the talk missed.
  *
  * Every call to Joshu here fails open: the call goes on when Joshu is slow or unreachable.
  */
@@ -24,66 +22,8 @@ export const PROJECT_BLOCK_TIMEOUT_MS = 1_500;
 /** The full transcript of a talk, kept for the pass over the transcript. */
 export const TRANSCRIPT_MAX_TURNS = 200;
 export const TRANSCRIPT_MAX_CHARS = 40_000;
-/** How long the switch state from Joshu stays fresh. */
-const SWITCH_TTL_MS = 60_000;
 
 export type VoiceTaskChannel = "voice" | "jchat_voice";
-
-// ---------------------------------------------------------------------------
-// Switch
-
-let switchFromJoshu: { at: number; enabled: boolean } | undefined;
-let switchOverride: boolean | undefined;
-
-/** True when the env of the voice service turns the switch on. */
-export function ownerProjectsEnvOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(1|true|yes|on)$/i.test(String(env.JOSHU_OWNER_PROJECTS ?? "").trim());
-}
-
-/**
- * The switch now, without waiting. Joshu is the source when the voice service has read its state
- * in the last minute, because the Joshu routes answer 404 while the switch is off there. Before the
- * first read, the env of the voice service decides.
- */
-export function ownerProjectsOn(): boolean {
-  if (switchOverride !== undefined) return switchOverride;
-  if (switchFromJoshu && Date.now() - switchFromJoshu.at < SWITCH_TTL_MS * 3) return switchFromJoshu.enabled;
-  return ownerProjectsEnvOn();
-}
-
-/** Read the switch from Joshu (GET /api/owner-projects/status). Keeps the old state on a failure. */
-export async function refreshOwnerProjectsSwitch(timeoutMs = 2_000): Promise<boolean> {
-  try {
-    const res = await fetch(`${JOSHU_API_BASE}/api/owner-projects/status`, {
-      headers: { Authorization: `Bearer ${HERMES_API_KEY}` },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (res.ok) {
-      const json = (await res.json().catch(() => ({}))) as { enabled?: unknown };
-      switchFromJoshu = { at: Date.now(), enabled: json.enabled === true };
-    } else if (res.status === 404) {
-      // An older Joshu without the route: the switch is off.
-      switchFromJoshu = { at: Date.now(), enabled: false };
-    }
-  } catch {
-    /* Joshu unreachable: keep the last state, or the env before the first read */
-  }
-  return ownerProjectsOn();
-}
-
-/** Read the switch from Joshu now and then each minute (the voice service calls this once at start). */
-export function watchOwnerProjectsSwitch(intervalMs = SWITCH_TTL_MS): () => void {
-  void refreshOwnerProjectsSwitch();
-  const timer = setInterval(() => void refreshOwnerProjectsSwitch(), intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
-}
-
-/** Tests only: force the switch on or off (undefined goes back to Joshu and the env). */
-export function setOwnerProjectsSwitchForTest(value: boolean | undefined): void {
-  switchOverride = value;
-  switchFromJoshu = undefined;
-}
 
 // ---------------------------------------------------------------------------
 // Joshu task API
@@ -284,10 +224,17 @@ export function routePhrase(route: TaskRoute | undefined): string {
   }
 }
 
-/** The project block of the box (at most 4,000 characters), or undefined when Joshu is slow or off. */
-export async function fetchProjectBlock(timeoutMs = PROJECT_BLOCK_TIMEOUT_MS): Promise<string | undefined> {
+/**
+ * The project block of the box (at most 4,000 characters), or undefined when Joshu does not answer in
+ * time. `setupMention`: the turn answers the owner on a phone call, so the text also has the setup
+ * mention of the day when one is due (capability owner-setup).
+ */
+export async function fetchProjectBlock(
+  timeoutMs = PROJECT_BLOCK_TIMEOUT_MS,
+  options: { setupMention?: boolean } = {},
+): Promise<string | undefined> {
   try {
-    const { status, json } = await joshuRequest("/api/owner-projects/block", { timeoutMs });
+    const { status, json } = await joshuRequest(`/api/owner-projects/block${options.setupMention ? "?setup_mention=pstn_voice" : ""}`, { timeoutMs });
     if (status >= 300) return undefined;
     const block = text(json.text);
     return block || undefined;
@@ -362,7 +309,7 @@ export class VoiceTaskLog {
   }
 }
 
-/** What the voice service knows about the talk while the switch is on. */
+/** What the voice service knows about the talk. */
 export type OwnerProjectsVoiceContext = {
   channel: VoiceTaskChannel;
   /** The chat of the talk (origin of its tasks). */
@@ -371,6 +318,11 @@ export type OwnerProjectsVoiceContext = {
   callId: string;
   tasks: VoiceTaskLog;
 };
+
+/** The context of a new talk: no task started yet. */
+export function newVoiceContext(channel: VoiceTaskChannel, chatId: string, callId: string): OwnerProjectsVoiceContext {
+  return { channel, chatId, callId, tasks: new VoiceTaskLog() };
+}
 
 /**
  * The phone instruction after a task started (change owner-direct-channels, design decision 7):
@@ -496,7 +448,7 @@ export async function startVoiceOwnerTask(
 
 export const TASK_CHANNEL_TOOL_NAME = "task_channel";
 
-/** Native phone tool while the switch is on: the owner named a channel for a task later in the call. */
+/** Native phone tool: the owner named a channel for a task later in the call. */
 export const TASK_CHANNEL_TOOL = {
   type: "function" as const,
   name: TASK_CHANNEL_TOOL_NAME,

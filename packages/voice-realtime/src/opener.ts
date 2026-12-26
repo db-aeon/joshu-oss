@@ -21,7 +21,7 @@ export type OpenerPayload = {
   context?: string;
   /** Results the owner has not heard (inbound calls), now offered on this call. */
   items: OpenerItem[];
-  /** Switch `JOSHU_OWNER_PROJECTS` on: the project block of the box (change owner-projects). */
+  /** The project block of the box (change owner-projects). */
   projectBlock?: string;
 };
 
@@ -34,10 +34,8 @@ export async function fetchOpener(
   callSid: string,
   mode: GateMode,
   timeoutMs = 2_500,
-  options: { ownerProjects?: boolean } = {},
 ): Promise<OpenerPayload | undefined> {
-  if (!options.ownerProjects) return fetchOpenerItems(callSid, mode, timeoutMs);
-  // Switch on: the project block comes with the opener, fetched at the same time (fail open).
+  // The project block comes with the opener, fetched at the same time (fail open).
   const [opener, block] = await Promise.all([
     fetchOpenerItems(callSid, mode, timeoutMs),
     fetchProjectBlock(Math.min(timeoutMs, 2_000)),

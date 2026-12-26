@@ -280,13 +280,13 @@ TWILIO_SMS_WEBHOOK_URL=https://<host>/joshu/api/twilio/sms/inbound
 TWILIO_OWNER_CALLER=+1…                   # optional env fallback; or set owner mobile in Telephone
 ```
 
-Health: `GET /joshu/api/twilio/sms/health` (env only — not delivery). Keywords STOP / HELP / START are handled locally.
+Health: `GET /joshu/api/twilio/sms/health` (env only — not delivery). Keywords STOP / HELP / START are handled locally. The answer to HELP on a self-hosted box names no support contact.
 
 **Outbound length (2026-09-08):** Joshu GSM-folds Unicode (em-dash → `-`) and caps bodies at **640 characters**. US carriers reject long concatenated SMS (Twilio **30019**, often 10+ UCS-2 segments). If inbound is 200 but the owner never gets a reply, check the Twilio Messages list for `undelivered` / **30019**.
 
 An inbound reply to an owner prompt (“YES 5”, “NO 5”, or a **short** Y / N such as `yes`/`no`/`ok`/`okay`/`approve`/`deny` when one owner prompt is open) is consumed **before** Hermes chat, after STOP, START, and HELP. Conversational SMS starting with “Ok …” / “Yes …” is **not** an approval. With no owner prompt, the message falls through to chat — see [`agent-safety.md`](../agent-safety.md#owner-approval-sms).
 
-**Hermes tool surface:** SMS uses the same **`api_server`** pipe and **`platform_toolsets.api_server`** as jChat. Hermes puts the Kanban worker guidance into the system prompt only for a session that owns a Kanban task, so it does not leak onto owner chat. Optional: `TWILIO_SMS_SYSTEM_PROMPT` for per-box SMS copy.
+**Hermes tool surface:** owner texts run as turns of platform `joshu_sms` of plugin `joshu-owner-projects` ([`owner-projects.md`](../technical-reference/owner-projects.md)). Hermes puts the Kanban worker guidance into the system prompt only for a session that owns a Kanban task, so it does not leak onto owner chat.
 
 **Hermes admin `[sms] Refusing to start`:** Joshu owns SMS ingress via `TWILIO_SMS_WEBHOOK_URL` — not Hermes’ separate `SMS_WEBHOOK_URL` platform. Joshu writes `platforms.sms.enabled: false` into the Hermes config so Hermes admin stays quiet; do not point Twilio at Hermes’ native SMS webhook unless you bypass Joshu intentionally.
 

@@ -31,6 +31,10 @@ export function termRules(where: string): string {
 - expanded_terms: the search terms that the owner most likely wants beyond the named terms, so that the search finds what the owner asked about: for example the main competitors, product names, and the words of the space or market. Each one is a short search phrase, no dates. At most ${MAX_EXPANDED_TERMS}.`;
 }
 
+/** The rule of the social query, for the plan of a Research report and for a lane plan. */
+export const SOCIAL_QUERY_RULE =
+  "- social_query: two to four words, never more, that people use on Reddit, X, YouTube, TikTok, and Instagram for the topic. Each platform finds only posts with every word, so use the words of the subject and leave out the names of companies, products, and people, unless the topic is about one name. No dates.";
+
 /**
  * The search terms of a plan answer: trimmed, without empty or repeated terms, and without an
  * expanded term that repeats a named term.
@@ -62,7 +66,7 @@ ${termRules("the topic or the notes")}
 - terms: the named and expanded terms that the question is about, copied exactly. Put each term in one sub-question: for example competitors and products in the question on the main players, and words of the space in the question on news or the market.
 - scholar_query: a query for a search of research papers only when peer-reviewed studies are the main evidence for the question (medicine, health, nutrition, psychology, natural science, engineering). An empty string for questions about a business, a market, a company, a product, prices, or news. At most two questions get one.
 - company: the company when the topic is about one public company, with its stock ticker and its exchange as Google Finance writes them (for example "NVIDIA", "NVDA", "NASDAQ"). null for a market, a product type, a private company, or several companies.
-- social_query: two to four keywords that people use on Reddit, X, YouTube, TikTok, and Instagram for the topic. No dates.
+${SOCIAL_QUERY_RULE}
 - extra_goals: only when hints are given. For each hint that fits the topic and asks for a kind of source that is not Reddit, X, YouTube, TikTok, or Instagram, one goal: "goal" is the kind of source in a few words (for example "prediction market odds"), "query" is two to four keywords for that source, and "prefer" is the provider that the hint names (for example "Polymarket"), or an empty string. At most three. [] when no hint fits.
 - Plain words. No marketing language.`;
 

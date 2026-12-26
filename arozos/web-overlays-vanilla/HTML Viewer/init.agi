@@ -1,0 +1,23 @@
+/*
+	HTML Viewer: shows an HTML file as a page, in a sandbox (spec arozos-desktop).
+
+	Like PDF Viewer, the app has no StartDir, so the app list does not show it. It only opens files.
+	ArozOS puts the folder of the app in front of a path that does not start with it, so IconPath
+	starts with the folder.
+*/
+var moduleLaunchInfo = {
+	Name: "HTML Viewer",
+	Desc: "Shows an HTML file as a page",
+	Group: "Utilities",
+	IconPath: "HTML Viewer/../img/joshu/html-viewer.png",
+	Version: "0.1.0",
+	StartDir: "",
+	SupportFW: false,
+	LaunchFWDir: "",
+	SupportEmb: true,
+	LaunchEmb: "HTML Viewer/index.html",
+	InitEmbSize: [1100, 800],
+	SupportedExt: [".html", ".htm"]
+}
+
+registerModule(JSON.stringify(moduleLaunchInfo));

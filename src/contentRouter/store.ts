@@ -50,6 +50,14 @@ export const MAX_ROUTE_FAILURES = 3;
  */
 export const ROUTE_FAULT_GAP_MS = 60 * 60_000;
 
+/**
+ * HTTP 404 of the provider of a cached route means "no results" when the route returned items
+ * within this many days (change router-empty-reply-and-social-query). With no such success, the
+ * 404 can mean that the provider endpoint is gone, so it counts as a fault. The limit is longer
+ * than the time between two runs of a weekly report.
+ */
+export const NOT_FOUND_TRUST_DAYS = 14;
+
 const SEEDED_AT = "2026-11-01T00:00:00.000Z";
 
 /** The goal kind as a key of the route cache: lower case, single spaces. */

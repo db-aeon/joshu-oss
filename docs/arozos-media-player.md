@@ -5,7 +5,7 @@ This document records how video playback works in the Joshu ArozOS stack, why
 
 Related: [`docs/local-installation.md`](local-installation.md) (`npm run dev:arozos`),
 [`scripts/dev-arozos.sh`](../scripts/dev-arozos.sh), upstream sources under
-[`vendor/arozos`](../vendor/arozos).
+`vendor/arozos`.
 
 ## Two different players
 

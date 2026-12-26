@@ -121,8 +121,28 @@ try {
   assert.equal(shown.json.thinkPassword, "copper meadow");
   assert.equal(shown.headers["cache-control"], "no-store");
 
-  // ---- Direct localhost (no proxy headers) keeps working, as for the other owner settings routes ----
+  // ---- Direct localhost: a read works. A change and the passphrase need the signed-in owner ----
   assert.equal((await call("GET", "/api/telephone", { via: "local" })).status, 200);
+  const before = JSON.stringify(readTelephoneSettingsFile());
+  for (const cookie of [undefined, "session-cookie=forged-session"]) {
+    const write = await call("PUT", "/api/telephone", {
+      via: "local",
+      cookie,
+      body: { trustVerifiedCallerId: false, ownerCaller: "+13105550199" },
+    });
+    assert.equal(write.status, 403, `PUT on localhost (${cookie ?? "no cookie"})`);
+    assert.equal(write.json.error, "owner_session_required");
+    const secret = await call("POST", "/api/telephone/passphrase", { via: "local", cookie });
+    assert.equal(secret.status, 403);
+    assert.equal(secret.text.includes("copper meadow"), false);
+  }
+  assert.equal(JSON.stringify(readTelephoneSettingsFile()), before, "a refused PUT on localhost writes nothing");
+  const localOwner = await call("PUT", "/api/telephone", {
+    via: "local",
+    cookie: GOOD_COOKIE,
+    body: { trustVerifiedCallerId: true },
+  });
+  assert.equal(localOwner.status, 200, "the signed-in owner on a local installation");
 
   // ---- Voice service route: its own service key, not the desktop session ----
   const fromCall = await call("POST", "/api/telephone/owner-mobile/from-call", {

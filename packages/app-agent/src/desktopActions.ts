@@ -252,19 +252,18 @@ function openFileWindow(
   desktop.newFloatWindow?.(config);
 }
 
-export async function openDesktopFile(relativePath: string): Promise<boolean> {
-  const clean = validateFilePath(relativePath);
-  if (!clean) return false;
+type OpenFile = { filepath: string; filename: string };
 
-  const ctx = await fetchFilesContext();
-  const desktop = getArozDesktop();
-  if (!desktop?.newFloatWindow) return false;
+/** The part of an app address that names the file to open, as `ao_module_loadInputFiles()` of ArozOS reads it. */
+function openParamFor(file: OpenFile): string {
+  return encodeURIComponent(JSON.stringify([file]));
+}
 
-  const filename = clean.split("/").pop() ?? clean;
+/** Open a whiteboard, a note, or a PDF in the app of the box for it. False for each other file type. */
+function openInBoxApp(desktop: ArozDesktopWindow, file: OpenFile): boolean {
+  const { filepath, filename } = file;
   const ext = filename.includes(".") ? filename.split(".").pop()?.toLowerCase() : "";
-  const dirName = ctx?.joshuFilesDirName ?? "joshu's files";
-  const filepath = `${ctx?.arozPathPrefix ?? `user:/Desktop/${dirName}`}/${clean}`;
-  const openParam = encodeURIComponent(JSON.stringify([{ filepath, filename }]));
+  const openParam = openParamFor(file);
 
   if (ext === "excalidraw") {
     openFileWindow(desktop, "excalidraw/index.html", filepath, {
@@ -277,7 +276,6 @@ export async function openDesktopFile(relativePath: string): Promise<boolean> {
     return true;
   }
 
-  // Markdown and plain text open in jNotes, as a double-click on the desktop does.
   if (ext === "md" || ext === "markdown" || ext === "mdx" || ext === "txt") {
     openFileWindow(desktop, "md-editor/index.html", filepath, {
       url: `md-editor/index.html#${openParam}`,
@@ -300,15 +298,161 @@ export async function openDesktopFile(relativePath: string): Promise<boolean> {
     });
     return true;
   }
+  return false;
+}
 
-  desktop.newFloatWindow({
-    url: `MDEditor/mde.html#${openParam}`,
-    width: 1080,
-    height: 580,
-    appicon: "MDEditor/img/notebook.png",
-    title: `MDEditor — ${filename}`,
-  });
+/** Open a file of `joshu's files` for the companion (`desktop_open`) or an app. */
+export async function openDesktopFile(relativePath: string): Promise<boolean> {
+  const clean = validateFilePath(relativePath);
+  if (!clean) return false;
+
+  const ctx = await fetchFilesContext();
+  const desktop = getArozDesktop();
+  if (!desktop?.newFloatWindow) return false;
+
+  const dirName = ctx?.joshuFilesDirName ?? "joshu's files";
+  const file = { filepath: `${ctx?.arozPathPrefix ?? `user:/Desktop/${dirName}`}/${clean}`, filename: clean.split("/").pop() ?? clean };
+  return openInBoxApp(desktop, file) || openDesktopItem({ kind: "file", path: file.filepath });
+}
+
+/** A folder, a file, or an app of the owner, as `POST /joshu/api/files/locate` names it. */
+export type DesktopItem = {
+  /** The ArozOS path, for example `user:/Desktop/joshu's files/Projects`. */
+  path: string;
+  kind: "folder" | "file" | "app";
+  /** The ArozOS module name of an app. */
+  app?: string;
+};
+
+/** The parts of an ArozOS module that tell how to open it. */
+export type ArozModule = {
+  Name: string;
+  StartDir?: string;
+  IconPath?: string;
+  SupportFW?: boolean;
+  LaunchFWDir?: string;
+  SupportEmb?: boolean;
+  LaunchEmb?: string;
+  InitFWSize?: number[] | null;
+  InitEmbSize?: number[] | null;
+  SupportedExt?: string[] | null;
+};
+
+type WindowConfig = { url: string; width: number; height: number; appicon: string; title: string };
+
+async function fetchAroz<T>(path: string): Promise<T | null> {
+  try {
+    const res = await fetch(path, { cache: "no-store" });
+    return res.ok ? ((await res.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function desktopApps(): Promise<ArozModule[]> {
+  const apps = await fetchAroz<ArozModule[]>("/system/modules/list");
+  return Array.isArray(apps) ? apps : [];
+}
+
+function extensionOf(filename: string): string {
+  return /\.[^.]+$/.exec(filename)?.[0].toLowerCase() ?? "";
+}
+
+/** The default app of the owner for a file type, or null when the owner and Joshu chose none. */
+async function defaultAppFor(filename: string): Promise<ArozModule | null> {
+  const ext = extensionOf(filename);
+  if (!ext) return null;
+  const app = await fetchAroz<ArozModule & { error?: string }>(`/system/modules/getDefault?opr=launch&mode=launch&ext=${encodeURIComponent(ext)}`);
+  return app?.Name && !app.error ? app : null;
+}
+
+/** The app that opens a file type, when only one app of the box does. */
+async function onlyAppFor(filename: string): Promise<ArozModule | null> {
+  const ext = extensionOf(filename).slice(1);
+  if (!ext) return null;
+  const apps = (await desktopApps()).filter((app) => app.SupportedExt?.some((listed) => listed.replace(/^\./, "").toLowerCase() === ext));
+  return apps.length === 1 ? apps[0] : null;
+}
+
+/** The page of an app that opens a file, and its window size, as a double-click on the desktop chooses them. */
+function fileWindowOf(app: ArozModule): Pick<WindowConfig, "url" | "width" | "height"> {
+  let url = app.StartDir ?? "";
+  let size: number[] | null | undefined;
+  if (app.SupportFW && app.LaunchFWDir) {
+    url = app.LaunchFWDir;
+    size = app.InitFWSize;
+  }
+  if (app.SupportEmb && app.LaunchEmb) {
+    url = app.LaunchEmb;
+    size = app.InitEmbSize ?? size;
+  }
+  return { url, width: size?.[0] || 1080, height: size?.[1] || 720 };
+}
+
+/** Open a window on the desktop, or a browser tab when the page is not inside the desktop. */
+function openWindow(config: WindowConfig): boolean {
+  const desktop = getArozDesktop();
+  if (desktop?.newFloatWindow) {
+    desktop.newFloatWindow(config);
+    return true;
+  }
+  return Boolean(window.open(`/${config.url}`, "_blank"));
+}
+
+/**
+ * Open what a double-click on the desktop opens: a folder in File Manager, a file in the default app
+ * of the owner for its type, and an app in its window. ArozOS has no default for many types (a PDF, a
+ * song) until the owner selects one, so such a file opens in the app of the box for it. False when
+ * nothing opened.
+ */
+export async function openDesktopItem(item: DesktopItem): Promise<boolean> {
+  const desktop = getArozDesktop();
+  if (item.kind === "app") {
+    if (!item.app || typeof desktop?.openModule !== "function") return false;
+    desktop.openModule(item.app);
+    return true;
+  }
+  if (item.kind === "folder") {
+    return openWindow({
+      url: `SystemAO/file_system/file_explorer.html#${encodeURIComponent(item.path)}`,
+      width: 1080,
+      height: 580,
+      appicon: "SystemAO/file_system/img/small_icon.png",
+      title: "File Manager",
+    });
+  }
+
+  const file = { filepath: item.path, filename: item.path.split("/").pop() ?? item.path };
+  let app = await defaultAppFor(file.filename);
+  if (!app && desktop?.newFloatWindow && openInBoxApp(desktop, file)) return true;
+  app ??= await onlyAppFor(file.filename);
+  if (!app) {
+    // ArozOS asks the owner to choose an app. Its page takes one file, not a list.
+    return openWindow({
+      url: `SystemAO/file_system/defaultOpener.html#${encodeURIComponent(JSON.stringify(file))}`,
+      width: 320,
+      height: 510,
+      appicon: "SystemAO/file_system/img/opener.png",
+      title: "Select an app",
+    });
+  }
+  const page = fileWindowOf(app);
+  const config = {
+    ...page,
+    url: `${page.url}#${openParamFor(file)}`,
+    appicon: app.IconPath || "img/system/favicon.png",
+    title: `${app.Name} — ${file.filename}`,
+  };
+  if (!desktop?.newFloatWindow) return openWindow(config);
+  openFileWindow(desktop, page.url, item.path, config);
   return true;
+}
+
+/** The app whose start page a link of the box points at (`/connectors/index.html`), or null. */
+export async function appOfPage(pathname: string): Promise<DesktopItem | null> {
+  const page = pathname.replace(/^\/+/, "").replace(/(^|\/)$/, "$1index.html");
+  const app = (await desktopApps()).find((candidate) => candidate.StartDir === page);
+  return app ? { kind: "app", path: page, app: app.Name } : null;
 }
 
 export async function executeDesktopAction(action: DesktopAction): Promise<boolean> {

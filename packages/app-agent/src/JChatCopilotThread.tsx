@@ -105,16 +105,12 @@ export function JChatCopilotThread({
       /* ignore corrupt browser cache */
     }
 
-    // Realtime-goal results of this session, and owner outbox items that no route delivered
-    // (change owner-projects: they show in jChat on the next open; 404 while the switch is off).
+    // Realtime-goal results of this session. The owner outbox items of jChat do not show here: this
+    // panel belongs to one app, and the items belong to other chats (change jchat-settled-questions).
     const sources = [
       {
         list: `${apiBase}/realtime-goals/surface-events?sessionKey=${encodeURIComponent(realtimeGoalSessionKey)}`,
         consume: (id: string) => `${apiBase}/realtime-goals/surface-events/${encodeURIComponent(id)}/consume`,
-      },
-      {
-        list: `${apiBase}/owner-projects/outbox/jchat`,
-        consume: (id: string) => `${apiBase}/owner-projects/outbox/jchat/${encodeURIComponent(id)}/seen`,
       },
     ];
 

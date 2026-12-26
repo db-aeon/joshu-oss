@@ -2,6 +2,7 @@ import type { Request, Response, Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { verifyArozosDesktopSession } from "./httpLocalhost.js";
+import { locateDesktopPath, type DesktopItem } from "./desktopPathLookup.js";
 import { resolveJoshuFilesPaths } from "./joshuFilesPaths.js";
 
 
@@ -64,6 +65,10 @@ export function parseRoot(raw: unknown): PathRoot {
   return raw === "desktop" ? "desktop" : "files";
 }
 
+/** The most names that one request of `files/locate` can ask about, and the longest name. */
+const LOCATE_MAX_NAMES = 200;
+const LOCATE_MAX_LENGTH = 1024;
+
 export interface FilesRouteDeps {
   /** The owner check of the files routes. Tests pass their own. */
   readonly allowRequest?: (req: Request) => boolean | Promise<boolean>;
@@ -111,6 +116,34 @@ export function registerFilesRoutes(router: Router, deps: FilesRouteDeps = {}): 
     });
   });
 
+  /**
+   * Desktop links of jChat (change jchat-desktop-links): which of these names, as the companion wrote
+   * them, are folders, files, or apps of the owner. A name that is not there is not in the answer.
+   */
+  router.post("/api/files/locate", async (req: Request, res: Response) => {
+    if (!(await allowed(req))) {
+      res.status(403).json({ error: "files/locate is desktop-session-only" });
+      return;
+    }
+    const paths = resolveJoshuFilesPaths(process.cwd());
+    if (!paths) {
+      res.status(503).json({ error: "joshu files paths unavailable" });
+      return;
+    }
+    const names = (req.body as { names?: unknown } | undefined)?.names;
+    if (!Array.isArray(names) || names.length > LOCATE_MAX_NAMES) {
+      res.status(400).json({ error: `body.names must be a list of at most ${LOCATE_MAX_NAMES} names` });
+      return;
+    }
+    const found: Array<{ name: string; item: DesktopItem }> = [];
+    for (const name of names) {
+      if (typeof name !== "string" || name.length > LOCATE_MAX_LENGTH) continue;
+      const item = locateDesktopPath(paths, name);
+      if (item) found.push({ name, item });
+    }
+    res.json({ found });
+  });
+
   router.get("/api/files/read", async (req: Request, res: Response) => {
     setFilesApiCors(req, res);
     if (!(await allowed(req))) {
@@ -144,6 +177,8 @@ export function registerFilesRoutes(router: Router, deps: FilesRouteDeps = {}): 
 
     const buf = fs.readFileSync(target.abs);
     res.setHeader("Content-Type", contentTypeFor(target.abs));
+    // A browser that opens an HTML file here runs its scripts without the desktop session, as ArozOS does at /media/.
+    res.setHeader("Content-Security-Policy", "sandbox allow-scripts");
     res.setHeader("X-Joshu-Files-Path", target.rel);
     res.setHeader("X-Joshu-Files-Root", target.root);
     res.send(buf);

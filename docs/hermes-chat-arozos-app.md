@@ -11,7 +11,8 @@ Joshu includes the **jChat** ArozOS app (subservice `hermes-chat`), the chat win
 - `scripts/aroz-static-subservice.mjs` serves the built static assets from the
   subservice's private launch port.
 - `src/jchat/` is the jChat relay: the WebSocket `/api/jchat/ws`, the upload route
-  `POST /api/jchat/uploads`, the index of jChat sessions, and the gateway client
+  `POST /api/jchat/uploads`, the file route `GET /api/jchat/uploads/:id/file` of the
+  file chips, the index of jChat sessions, and the gateway client
   (`packages/hermes-gateway-client`, copied from Hermes).
 - `src/server.ts` also exposes `/api/hermes-chat/status`,
   `/api/hermes-chat/stream` (used by the voice brain), Composio under `/api/connectors/composio/*` (legacy `/api/hermes-chat/composio/*`),
@@ -55,26 +56,15 @@ All three share toolsets, MCP catalog, SOUL.md, and Hindsight auto-recall. They 
 
 ### Long turns and empty replies
 
-Hermes can keep calling tools for up to **90 iterations** on one user message (tens of minutes). The relay socket carries the whole turn, and the gateway socket has its own heartbeat (`gateway.ping`). If the relay socket drops, the window reconnects, and the relay resumes the session and replays the missed events (`session.events.since`). Caddy `reverse_proxy /joshu/*` keeps 1h read and write timeouts. If a turn still ends in an error, jChat shows it, and the owner can send **continue**.
+Hermes can keep calling tools for up to **90 iterations** on one user message (tens of minutes). The relay socket carries the whole turn, and the gateway socket has its own heartbeat (`gateway.ping`). The relay sends `relay.ping` to the window every 15 seconds, and a request of the window has no time limit of its own. After 45 seconds with no message from the relay, the window says "The connection to your box dropped. Connecting again." and connects again. If the relay socket drops, the window reconnects, and the relay resumes the session and replays the missed events (`session.events.since`). Caddy `reverse_proxy /joshu/*` keeps 1h read and write timeouts. If a turn still ends in an error, jChat shows it, and the owner can send **continue**.
 
-With switch `JOSHU_OWNER_PROJECTS` on, a jChat turn can start a task with `task_start` like any other channel, its result comes back through the owner outbox, and jChat shows an outbox item that no other route delivered the next time the owner opens it ([`owner-projects.md`](technical-reference/owner-projects.md)). The rest of this paragraph describes the box with the switch off.
-
-jChat is **sync-only** for the [Realtime Goal Broker](realtime-goals.md): every
-turn goes to Hermes on the SSE stream (the owner can wait). Joshu still appends
-owner/box turns to the **session thread** for routing consistency on other
-surfaces, but jChat does not auto-queue long work. If a jChat turn discovers
-mid-flight that work is long, Hermes cannot call `realtime_goal_defer` from a
-jChat session — use SMS, voice, Slack, or Telegram for deferred goals.
-
-Kanban completions for goals **started on other channels** may still appear via
-the durable per-session surface-event queue; the open client polls that into the
-transcript. See [theory of operation — channel policy](technical-reference/realtime-goals-theory-of-operation.md#channel-policy-summary).
+A jChat turn can start a task with `task_start` like any other channel, its result comes back through the owner outbox, and jChat shows an outbox item that no other route delivered the next time the owner opens it ([`owner-projects.md`](technical-reference/owner-projects.md)).
 
 ### System prompt layers
 
 Each turn, the relay sends **only the latest user message** as `text` and the same message after the Joshu turn context as `api_text`: the jChat note (mail and tools hints, `JCHAT_SURFACE_NOTE` in [`src/server.ts`](../src/server.ts)), the owner time, the shared browser state, and the setup mention. Hermes saves only `text`. Hermes merges server-side session history and adds its own cached system prompt: companion `SOUL.md`, desktop `HERMES.md`, **`<available_skills>`** (truncated `description` per skill, ≤60 chars), then tool guidance. The model must call **`skill_view(name)`** to load a full `SKILL.md`; nothing in Joshu auto-selects EA skills when the conversation drifts. Details: [hermes-integration — Skill catalog](hermes-integration.md#skill-catalog-descriptions-and-skill_view), [ea-for-joshu — EA skills in jChat](hermes-integration.md#ea-skills-in-jchat-catalog--skill_view).
 
-The browser never receives `HERMES_API_KEY` or a gateway ticket; it talks only to Joshu. The window renders markdown with Streamdown (tables, code with colors and copy, math, Mermaid), a step card for each tool call with its inputs and result, reasoning, questions with choices, and a side panel for long code or writing. A line `MEDIA:<path>` of the companion, for a file in the files of the owner, shows as the file in the chat: a picture, or a player for a video or an audio file, with a download link (`apps/hermes-chat/src/mediaLines.ts`). The browser reads the file through the media route of ArozOS (`/media?file=user:/...`) with the desktop session.
+The browser never receives `HERMES_API_KEY` or a gateway ticket; it talks only to Joshu. The window renders markdown with Streamdown (tables, code with colors and copy, math, Mermaid), one line for the steps in a row, which opens to a step card for each tool call with its inputs and result, reasoning, questions with choices, and a side panel for long code or writing. A line `MEDIA:<path>` of the companion, for a file in the files of the owner, shows as the file in the chat: a picture, or a player for a video or an audio file, with a download link (`packages/jchat/src/mediaLines.ts`). The browser reads the file through the media route of ArozOS (`/media?file=user:/...`) with the desktop session. The name of a folder, a file, or an app shortcut that is on the disk of the box is a link that opens it on the desktop ([how it works](technical-reference/jchat.md#theory-of-operation)).
 
 ## ArozOS Desktop Registration
 
@@ -121,7 +111,7 @@ Layout (left → right, immediately left of the clock): **VU meter · mic · ava
 | --- | --- | --- |
 | iframe → shell | `jchat:tray` | `assistantName`, `portraitUrl`, optional `notification`, `voiceInputOn`, `voiceAvailable`, `audioLevel` |
 | iframe → shell | `jchat:undock` | (none) — pops this docked window into a free-floating one |
-| shell → iframe | `jchat:voice-toggle` | (none) — toggles voice mode in `main.tsx` (docked iframe only) |
+| shell → iframe | `jchat:voice-toggle` | (none) — toggles voice mode in `App.tsx` (docked iframe only) |
 
 When a new assistant reply completes, jChat sends `notification` text; the shell shows a toast above the taskbar if that window is hidden (click opens the **docked** companion). Applied with `scripts/apply_arozos_joshu_theme.py` on each `dev-arozos` / deploy boot (cache-busted `?v=` on overlay JS/CSS).
 
@@ -139,7 +129,7 @@ Dock CSS lives in the paper-shell / vanilla overlay and targets **`.jp-jchat-doc
 
 ## Desktop presentation (two tiers)
 
-jChat can open ArozOS apps and files on the user's screen without asking them to click icons manually. Shared client code: [`apps/hermes-chat/src/desktopActions.ts`](../apps/hermes-chat/src/desktopActions.ts) (`openModule`, `newFloatWindow`).
+jChat can open ArozOS apps and files on the user's screen without asking them to click icons manually. Shared client code: [`packages/jchat/src/desktopActions.ts`](../packages/jchat/src/desktopActions.ts) (`openModule`, `newFloatWindow`).
 
 | Tier | Surface | Trigger | Path |
 | --- | --- | --- | --- |
@@ -147,7 +137,7 @@ jChat can open ArozOS apps and files on the user's screen without asking them to
 | **Fast — voice** | Voice (S2S) | “open browser”, “open email”, … | Realtime `open_desktop` → `desktop_action` wire event → same executor |
 | **Brain** | Text + voice | Specific file, search, calendar content | Hermes `desktop_open` tool → Joshu queue → `desktop_action` on the jChat relay socket (text) or the voice stream (voice) |
 
-A file opens in its app: `.md`, `.markdown`, `.mdx`, and `.txt` in jNotes (a double-click on the desktop opens `.md` in Office since change office-editor), `.excalidraw` in jWhiteboard, `.pdf` in the ArozOS PDF Viewer, and other files in MDEditor. When a window already shows the same file in that app, `openDesktopFile` shows and raises that window instead of opening another one (`packages/app-agent/src/desktopActions.ts`, test `npm run test:desktop-open-file`). The Multiplayer app uses the same function for "What I share".
+A file opens in its app: `.md`, `.markdown`, `.mdx`, and `.txt` in jNotes, `.excalidraw` in jWhiteboard, `.pdf` in the ArozOS PDF Viewer, and other files in the default app of the owner for the type, for example HTML Viewer for `.html` (`openDesktopItem`, see [desktop links](technical-reference/jchat.md#design-decisions)). When a window already shows the same file in that app, `openDesktopFile` shows and raises that window instead of opening another one (`packages/app-agent/src/desktopActions.ts`, test `npm run test:desktop-open-file`). The Multiplayer app uses the same function for "What I share".
 
 **Hermes plugin:** [`.hermes/plugins/joshu-desktop/`](../.hermes/plugins/joshu-desktop/) — tool `desktop_open` (`kind: module | file`, `target`). Enqueue runs in a **`post_tool_call` hook** (Hermes passes `session_id` to hooks, not tool handlers). Joshu drains the queue when `desktop_open` completes: the jChat relay sends `desktop_action` on the relay socket (`src/jchat/relay.ts`), and the old stream route of voice turns sends it on its SSE stream.
 
@@ -215,7 +205,7 @@ JOSHU_VOICE_WSS_HOST=127.0.0.1:8788   # dev: Joshu proxies voice, not ArozOS :87
 
 Phone PSTN uses the same `voice-realtime` service on `:8792` — see [voice-realtime.md](vps-sandbox/voice-realtime.md).
 
-Client behavior (`apps/hermes-chat/src/main.tsx`, `@joshu/voice-client`):
+Client behavior (`apps/hermes-chat/src/App.tsx`, `apps/hermes-chat/src/joshuVoice.ts`, `@joshu/voice-client`):
 
 - Connects when `/api/voice/status` reports `available: true`
 - `think_job_start` clears the assistant bubble before Hermes streams; Realtime transcript is never shown in jChat
@@ -225,7 +215,7 @@ Client behavior (`apps/hermes-chat/src/main.tsx`, `@joshu/voice-client`):
 
 ## Companion persona (portrait + avatar)
 
-jChat loads companion identity from `GET /joshu/api/instance/identity` ([`useIdentity.ts`](../apps/hermes-chat/src/useIdentity.ts)):
+jChat loads companion identity from `GET /joshu/api/instance/identity` ([`useIdentity.ts`](../packages/jchat/src/useIdentity.ts)):
 
 | Field | Used for |
 | --- | --- |
@@ -238,7 +228,7 @@ The taskbar tray uses the same `avatarUrl` → `imageUrl` precedence (see **Aroz
 
 ## Streaming
 
-The relay forwards the gateway events of the sessions that the window follows, as `{event, sessionId, payload, generation}`: `message.start`, `message.delta`, `reasoning.delta`, `tool.start`, `tool.progress`, `tool.complete`, `clarify.request`, `clarify.settled`, `message.complete`, and `session.info`. It adds `relay.ready`, `relay.reconnecting`, `session.created`, `sessions.changed`, `desktop_action`, and `prompt` (an owner prompt of the chat, for its card). It drops the approval events of the gateway: an OK for a step comes from the owner prompt store ([owner-prompts](technical-reference/owner-prompts.md)). Each browser request is `{id, op, ...}`, with `op` one of `list`, `open`, `create`, `send`, `stop`, `edit`, `clarify`, `rename`, `delete`, `transcript`, and `prompt`, and gets one reply `{id, ok, result | error}`.
+The relay forwards the gateway events of the sessions that the window follows, as `{event, sessionId, payload, generation}`: `message.start`, `message.delta`, `reasoning.delta`, `tool.start`, `tool.progress`, `tool.complete`, `clarify.request`, `clarify.settled`, `message.complete`, and `session.info`. It adds `relay.ready`, `relay.reconnecting`, `relay.ping` (a keep-alive message every 15 seconds), `session.created`, `sessions.changed`, `desktop_action`, and `prompt` (an owner prompt of the chat: a card while it is open, and one line at its step after it ends). It drops the approval events of the gateway: an OK for a step comes from the owner prompt store ([owner-prompts](technical-reference/owner-prompts.md)). Each browser request is `{id, op, ...}`, with `op` one of `list`, `open`, `create`, `send`, `stop`, `edit`, `clarify`, `rename`, `delete`, `transcript`, and `prompt`, and gets one reply `{id, ok, result | error}`. `open` answers the state of the chat and its newest 60 rows with `nextCursor`, and `transcript` answers one page of rows: the newest page, or the page before `cursor`. The design is in the [technical reference of jChat](technical-reference/jchat.md).
 
 The old stream route `POST /api/hermes-chat/stream` stays for the voice brain. It sends app-level SSE events: `session`, `delta`, `reasoning`, `tool`, `done`, and `error`.
 
@@ -365,7 +355,7 @@ Restart Joshu / `dev:arozos`. jChat status shows `composio.enabled: true` from
 3. Complete OAuth in the **new browser tab** (see **OAuth and ArozOS iframes** below).
 4. Close the OAuth tab or refocus the desktop — Connectors refreshes; status should show **Connected**.
 5. For **multiple Gmail accounts**, use **Connect apps** → **Connect another account** on the Gmail row.
-6. Chat in jChat normally. For **finding mail**, skills direct Hermes to **gbrain** and **mcp-joshu-connectors**
+6. Chat in jChat normally. For **finding mail**, skills direct Hermes to **gbrain** and **mcp-joshu_connectors**
    first; Composio Gmail remains available as fallback (see skill `joshu-mail` → `references/mail-search-order.md`).
 
 Disconnect in Connectors revokes the Composio **connected account** for this sandbox.
@@ -388,6 +378,11 @@ The Joshu API keeps one tool-router session for each box, and `getOrCreateCompos
 
 1. The process keeps the session in memory for 10 minutes, and parallel callers wait for one shared request. A Composio tool call (`composioToolsExecute`) therefore makes no session call of its own.
 2. Joshu sends the toolkit auth configs to the session (`session.update`) only when they change. The store file keeps a key of the last auth configs that Joshu sent, so a restart does not send them again.
+   - **Which auth config:** the box has a default auth config (`ac_…`) for some apps, from `JOSHU_COMPOSIO_AUTH_CONFIGS` or `.joshu/composio-auth-configs.json`. With an auth config in the session, Composio uses only the accounts under that auth config, so a default auth config hides an account that the owner connected under another one. When no active account of an app is under the default auth config, Joshu sends the auth config of the account that the owner connected last (`sessionAuthConfigs` in `src/composioAuthConfigs.ts`). The owner then does not need to connect the app again. A box still gets the default auth config for an app with no account, so a new login uses the OAuth app that the operator chose.
+   - **OneNote and Slackbot** always get the default auth config. The owner makes a new auth config to connect again with new credentials, while the old account is still active.
+   - **When Composio does not give the account list,** the stored session keeps the auth configs that it has, because the default auth configs could hide an account.
+   - **When Joshu reads the accounts:** with each session check (rule 1), so a tool call makes no extra Composio call. A connect or a disconnect in Connectors clears the session in memory, and the next call reads the accounts again.
+   - **Limit:** the session holds one auth config for each app. With two accounts of one app under two auth configs, the Composio tools use only one of them. To move a box to a new default auth config, disconnect the app and connect it again.
 3. Joshu makes a new session only when Composio says that the stored session is not found (HTTP 404). A 409 ("Config version conflict") makes Joshu fetch the session again and retry the update one time. The SDK reports a 409 from `session.update` as `ComposioSessionConfigConflictError` with `statusCode` 409, and Joshu reads both `status` and `statusCode`. A 429 or another error fails the call and keeps the stored session.
 4. Joshu writes `composio-session.json` to a temp file and renames it, so a reader never sees a half-written file.
 
@@ -398,7 +393,7 @@ A box with four Gmail accounts made about 7,400 sessions in 20 hours (2026-10-20
 Hermes config (written by `applyComposioMcpToHermesConfig` in `src/hermesApi.ts`):
 
 - `mcp_servers.composio` — the URL of the local Composio MCP guard (`http://127.0.0.1:8796/mcp`), no headers, `connect_timeout: 120` (1800 with the action guard on), `enabled: true` when a session exists. The guard reads the upstream session URL and headers from the Joshu API; see [`agent-safety.md`](agent-safety.md#architecture)
-- `toolsets` includes `mcp-composio` after `mcp-gbrain` and `mcp-joshu-connectors` (mail recall order in skills)
+- `toolsets` includes `mcp-composio` after `mcp-gbrain` and `mcp-joshu_connectors` (mail recall order in skills)
 
 On each chat stream, Joshu calls `syncComposioHermesMcp` so the session/MCP block stays current.
 

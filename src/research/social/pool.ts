@@ -45,18 +45,19 @@ export function capPerSource<T extends { source: string }>(ranked: T[], perSourc
 
 /**
  * The social posts of the last 30 days for the pool of a Research report: for each goal, the posts
- * with the most engagement, at most `POOL_POSTS_PER_SOURCE`. A post of a default goal needs an
+ * with the most engagement, at most `POOL_POSTS_PER_SOURCE`, from the search of `query` and the
+ * searches of `names`. A post of a default goal needs an
  * engagement number. Never throws: a failed search gives no posts and the state of each source.
  */
 export async function collectSocialPool(
   query: string,
   day: string,
   deadline: number,
-  deps: SocialDeps & { goals?: readonly GoalRequest[] } = {},
+  deps: SocialDeps & { goals?: readonly GoalRequest[]; names?: readonly string[] } = {},
 ): Promise<SocialPoolResult> {
   const goals = deps.goals ?? socialGoalKinds(deps);
   const defaults = new Set(socialGoalKinds(deps).map((g) => g.id));
-  const found = await searchSocial(goals, { query, sinceDay: periodStart(day, SOCIAL_WINDOW_DAYS), days: SOCIAL_WINDOW_DAYS, deadline }, deps);
+  const found = await searchSocial(goals, { query, names: deps.names, sinceDay: periodStart(day, SOCIAL_WINDOW_DAYS), days: SOCIAL_WINDOW_DAYS, deadline }, deps);
   const items = asItems(found.posts).filter((p) => !defaults.has(p.source) || itemCounter(p).value > 0);
   const posts = capPerSource(strongestItems(items, items.length), POOL_POSTS_PER_SOURCE, POOL_POSTS_PER_SOURCE * Math.max(1, goals.length));
   return { posts: posts.map((p, i) => ({ ...p, id: `s${i + 1}` })), sources: found.sources };

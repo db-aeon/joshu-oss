@@ -74,5 +74,10 @@ link_data_root() {
     fi
   fi
   chmod 700 "${root}/secrets"
+  # The folders of the public apps (change public-apps). They are outside the Owner Desktop. The
+  # Linux user of a public app must pass through this folder to reach its own folder, which only
+  # that user can open.
+  mkdir -p "${root}/public-apps"
+  chmod 755 "${root}/public-apps"
   echo "[data-root] owner data and config under ${root}"
 }

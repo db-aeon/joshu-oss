@@ -29,9 +29,9 @@ import {
   workMailOnGoogle,
   workGmailConnected,
 } from "../src/onboarding/promptPredicates.js";
-import { toProactiveCandidate } from "../src/proactive/sweep.js";
 import { takeSetupMention } from "../src/onboarding/setupMention.js";
-import { RealtimeGoalBroker } from "../src/realtimeGoals/broker.js";
+import { registerOwnerProjectsRoutes } from "../src/ownerTasks/routes.js";
+import { OwnerMessageRecord } from "../src/ownerChannel/messageRecord.js";
 import {
   isOnboardingKanbanBody,
   isPromptSnoozed,
@@ -39,11 +39,7 @@ import {
   readOnboardingPromptState,
   writeOnboardingPromptState,
 } from "../src/onboarding/promptState.js";
-import { ONBOARDING_RANK_BOOST } from "../src/onboarding/onboardingProactive.js";
-import { applyRankBoost } from "../src/proactive/prioritize.js";
 import { skillForBoard } from "../src/proactive/resolveOwnerReply.js";
-import { factoryProactiveState } from "../src/proactive/state.js";
-import { applySentNudge } from "../src/proactive/tick.js";
 import { sortHygieneCandidates } from "../src/proactive/hygienePrepare.js";
 import {
   buildOnboardingTaskBody,
@@ -116,39 +112,6 @@ import {
   const body = "kind: onboarding\nprompt_id: connect-work-gmail\ndeep_link: Connectors";
   assert.equal(isOnboardingKanbanBody(body), true);
   assert.equal(parseOnboardingPromptIdFromBody(body), "connect-work-gmail");
-}
-
-// rank boost
-{
-  const boosted = applyRankBoost(
-    {
-      taskId: "t_x",
-      board: "ea-onboarding",
-      title: "Connect Gmail",
-      status: "blocked",
-      blockReason: "awaiting owner",
-      rankScore: 200,
-      rankSignals: {},
-    },
-    -ONBOARDING_RANK_BOOST,
-  );
-  assert.equal(boosted.rankScore, 200 - ONBOARDING_RANK_BOOST);
-}
-
-// onboarding nudge daily cap state
-{
-  let state = factoryProactiveState("2026-09-08");
-  state = applySentNudge(
-    state,
-    {
-      taskId: "t_ob",
-      board: "ea-onboarding",
-      sentAt: new Date().toISOString(),
-      channel: "sms",
-    },
-    "2026-09-08",
-  );
-  assert.equal(state.lastOnboardingNudgeDate, "2026-09-08");
 }
 
 // resolve skill routing
@@ -369,7 +332,23 @@ await withOwnerFiles({}, async (dir) => {
   await withOwnerFiles({}, async (dir) => assert.equal(await workMailOnGoogle(dir, mx(["aspmx.l.google.com"])), null));
 }
 
-// ownerEmailedBox: board ea-owner-reply has an owner-reply task.
+// ownerEmailedBox: the owner message record has an email of the owner, or board ea-owner-reply has an
+// owner-reply task (a box from before owner projects).
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "joshu-owner-emailed-"));
+  const savedState = process.env.JOSHU_OWNER_PROJECTS_STATE_DIR;
+  process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = path.join(root, "owner-projects");
+  const noCards = async () => ({ success: true, tasks: [] });
+  const record = OwnerMessageRecord.forProject(root);
+  await record.append({ channel: "sms", direction: "in", text: "hi" });
+  await record.append({ channel: "email", direction: "out", text: "your report" });
+  assert.equal(await ownerEmailedBox(root, noCards), false, "a text of the owner and an email to the owner do not count");
+  await record.append({ channel: "email", direction: "in", text: "please look this up" });
+  assert.equal(await ownerEmailedBox(root, noCards), true);
+  if (savedState === undefined) delete process.env.JOSHU_OWNER_PROJECTS_STATE_DIR;
+  else process.env.JOSHU_OWNER_PROJECTS_STATE_DIR = savedState;
+  fs.rmSync(root, { recursive: true, force: true });
+}
 {
   const listing = (tasks, success = true) => {
     const calls = [];
@@ -624,19 +603,6 @@ await withOwnerFiles(
     assert.equal((await retireOnboardingPrompt("tip-save-box-number", board().bridge)).status, "skipped");
   }
 
-  // Task 4.2, scenario "Tip card and the proactive sweep": a tip card is never a nudge candidate.
-  await withOwnerFiles({}, async (dir) => {
-    const tipRow = {
-      task_id: "t_tip",
-      title: "Tip: set a keypad PIN for calls",
-      status: "blocked",
-      body: buildOnboardingTaskBody(byId("tip-voice-pin")),
-      block_reason: "optional setup tip",
-      block_kind: null,
-      created_at_ms: Date.now(),
-    };
-    assert.equal(await toProactiveCandidate(tipRow, "ea-onboarding", dir, dir), null);
-  });
 }
 
 // Task 5.1: requirement "The companion mentions open required setup once a day on each channel".
@@ -707,23 +673,34 @@ await withOwnerFiles(
   else process.env.JOSHU_RELEASE_VERSION = prevVersion;
 }
 
-// Task 5.2: the broker context carries the setup mention only for turns that answer the owner, once a day.
+// Change owner-projects-always-on: the route of the project block carries the setup mention for a turn that
+// names its channel, once a day on each channel.
 {
   const prevVersion = process.env.JOSHU_RELEASE_VERSION;
   process.env.JOSHU_RELEASE_VERSION = "0.1.50";
   await withOwnerFiles({ "nylas/profile.json": fullProfile }, async () => {
-    const broker = new RealtimeGoalBroker(process.cwd());
-    const sms = { channel: "sms", sessionKey: "sms:+15550001111", sessionId: "sms:+15550001111" };
-    const call = { channel: "pstn_voice", sessionKey: "pstn:owner", sessionId: "CA0000000000000000000000" };
-    // A caller without the flag (background job, call opener) gets no mention and uses up nothing.
-    assert.doesNotMatch((await broker.buildHermesContextSnapshot(sms)) ?? "", /Setup reminder/);
-    const first = await broker.buildHermesContextSnapshot(sms, { setupMention: true });
-    assert.match(first ?? "", /Setup reminder: end your reply with this one sentence.*Telephone app/);
-    assert.doesNotMatch(
-      (await broker.buildHermesContextSnapshot(sms, { setupMention: true })) ?? "",
-      /Setup reminder/,
-    );
-    assert.match((await broker.buildHermesContextSnapshot(call, { setupMention: true })) ?? "", /Setup reminder/);
+    const express = (await import("express")).default;
+    const app = express();
+    const router = express.Router();
+    const service = { listProjects: async () => [], allTasksSnapshot: async () => [], record: { recent: async () => [] } };
+    registerOwnerProjectsRoutes(router, () => service, process.cwd());
+    app.use(router);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const block = async (query) => {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/owner-projects/block${query}`);
+      return (await res.json()).text;
+    };
+    try {
+      // A turn that names no channel (a worker, jChat) gets no mention and uses up nothing.
+      assert.doesNotMatch(await block(""), /Setup reminder/);
+      assert.match(await block("?setup_mention=sms"), /Setup reminder: end your reply with this one sentence.*Telephone app/);
+      assert.doesNotMatch(await block("?setup_mention=sms"), /Setup reminder/);
+      assert.match(await block("?setup_mention=pstn_voice"), /Setup reminder/);
+      assert.doesNotMatch(await block("?setup_mention=pigeon"), /Setup reminder/);
+    } finally {
+      server.close();
+    }
   });
   if (prevVersion === undefined) delete process.env.JOSHU_RELEASE_VERSION;
   else process.env.JOSHU_RELEASE_VERSION = prevVersion;

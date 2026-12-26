@@ -35,14 +35,22 @@ When your companion emails people outside, it copies (CC) your work email, so yo
 
 ## Steps on your computer that need your OK
 
-Sometimes your companion wants to run a step on your computer that needs your OK, for example a command that deletes files. It asks you where you talk to it:
+Your companion does routine work on your computer without asking, for example reading, sorting, and converting files, or making a spreadsheet. It asks you before it:
 
-- In jChat, a card shows the step with **Allow once**, **Allow for this chat**, and **Deny**.
+- deletes or empties your files, or moves them out of your folders;
+- sends your files or data from your computer to a website;
+- changes a protected setting of your computer.
+
+The question says in plain words what will happen, for example "Delete the folder Consulting?", and names the files. Your companion asks you where you talk to it:
+
+- In jChat, a card shows the question. Click **Yes, delete** or **No**. The yes button names what will happen, so it can also say **Yes, send** or **Yes, go ahead**. The card goes away when you answer, and one line in the chat shows what you said.
 - In Slack and Telegram, your companion writes the request in the same chat. Reply **YES** or **NO** with its number there.
 - In a text conversation, and for a task that runs in the background, the request comes by text message. Reply **YES** or **NO** with its number.
 - In an email, your companion does not run the step. It tells you in its reply email what it wants to do. A YES by email does not count, so ask it again in jChat, in Slack or Telegram, or by text message.
 
-You have 5 minutes to answer. If you do not answer in time, the step does not run, and your companion does not try another way to do it.
+You have 5 minutes to answer. If you do not answer in time, the step does not run, and your companion does not try another way to do it. Each yes counts for one step only.
+
+Some steps never run, and you get no question about them, for example a step that shows passwords or damages your computer. Your companion then tells you what it could not do.
 
 ## The Safety app
 
@@ -52,6 +60,7 @@ The **Safety** app has:
 - the waiting time;
 - **Test approval**, which sends you a test text so that you can check that approvals reach you;
 - a status bar that shows whether approvals work.
+- **Changes in Office**: whether your companion asks you before it changes an open Word, Excel, or PowerPoint file. See [Office](09-desktop-apps.md#office).
 
 ## When your companion needs you in the browser
 

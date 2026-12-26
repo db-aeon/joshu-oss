@@ -18,7 +18,6 @@ process.env.JOSHU_STATE_DIR = path.join(temp, "state");
 process.env.AROZ_DATA = path.join(temp, "aroz");
 process.env.JOSHU_AROZ_USER = "owner";
 process.env.HERMES_API_KEY = "test-key";
-process.env.JOSHU_OWNER_PROJECTS = "1";
 delete process.env.JOSHU_OWNER_EMAIL;
 delete process.env.JOSHU_EA_CLASSIFIER_DISABLED;
 delete process.env.JOSHU_EA_SCHEDULING_MAX_AGE_HOURS;
@@ -198,13 +197,6 @@ const recordFile = () => new OwnerMessageRecord(path.join(process.env.JOSHU_OWNE
   assert.equal(fellBack.length, 1, "after an hour the email goes to mail ingress");
   assert.equal(fellBack[0].threadId, "t-down");
   assert.equal(flushed.remaining, 0);
-
-  // Rollback: with the switch off, each waiting email goes to mail ingress at once.
-  await email.forwardOwnerEmail({ ...message, threadId: "t-down2", messageId: "m-down-2" }, projectRoot, deps);
-  const drained = await email.drainOwnerEmailPending(projectRoot, deps);
-  assert.equal(drained.filed, 1);
-  assert.equal(drained.remaining, 0);
-  assert.equal(fellBack.at(-1).threadId, "t-down");
   listenerUp = true;
 }
 
@@ -238,7 +230,7 @@ const recordFile = () => new OwnerMessageRecord(path.join(process.env.JOSHU_OWNE
 
 // ── group 3: a send of a task records the task, and the reply of the outsider goes to the task ───
 {
-  const { appendOutsiderSend, readOutsiderSendRecord, ownerTaskForThread } = await import("../src/ea/outsiderSendRecord.ts");
+  const { appendOutsiderSend, readOutsiderSendRecord, threadHolder } = await import("../src/ea/outsiderSendRecord.ts");
   const { recordCompanionSend } = await import("../src/nylas/sendAuthorization.ts");
   const { handOutsiderReplyToOwnerTask } = await import("../src/ea/mailCron.ts");
   const sendRoot = path.join(temp, "send-files");
@@ -253,10 +245,48 @@ const recordFile = () => new OwnerMessageRecord(path.join(process.env.JOSHU_OWNE
   assert.equal(record.sends.find((l) => l.message_id === "out-2")?.owner_task_id, undefined);
 
   // A reply in the thread of the send finds the task, through the message id of the send.
-  assert.equal(ownerTaskForThread(record, { threadId: "t-new", messageIds: ["out-1", "in-1"] }), "t_task");
-  assert.equal(ownerTaskForThread(record, { threadId: "t-other", messageIds: ["in-9"] }), null, "a new thread finds no task");
+  assert.equal(threadHolder(record, { threadIds: ["t-new"], messageIds: ["out-1", "in-1"] }), "t_task");
+  assert.equal(threadHolder(record, { threadIds: ["t-other"], messageIds: ["in-9"] }), null, "a new thread finds no task");
   appendOutsiderSend(sendRoot, { messageId: "out-3", threadId: "t-known", recipients: [OUTSIDER], ownerTaskId: "t_known" });
-  assert.equal(ownerTaskForThread(readOutsiderSendRecord(sendRoot), { threadId: "t-known" }), "t_known");
+  assert.equal(threadHolder(readOutsiderSendRecord(sendRoot), { threadIds: ["t-known"] }), "t_known");
+
+  // Change meeting-one-worker-all-guests: the thread holder of a thread.
+  {
+    const { appendTaskThread, companionWroteToOutsider, outsiderSendRecordPath } = await import("../src/ea/outsiderSendRecord.ts");
+    // A send line whose thread id is the other copy of the thread: the reply in the copy in owner
+    // Gmail has another thread id, and the caller passes the thread ids of all copies.
+    assert.equal(threadHolder(readOutsiderSendRecord(sendRoot), { threadIds: ["t-known-gmail"] }), null);
+    assert.equal(threadHolder(readOutsiderSendRecord(sendRoot), { threadIds: ["t-known-gmail", "t-known"] }), "t_known");
+    // A handed thread (line task_thread) names the task for each copy of the thread.
+    assert.equal(appendTaskThread(sendRoot, { ownerTaskId: "t_chat", threadIds: ["t-chat", "t-chat-gmail", "t-chat"] }), true);
+    let after = readOutsiderSendRecord(sendRoot);
+    assert.equal(threadHolder(after, { threadIds: ["t-chat-gmail"] }), "t_chat");
+    assert.equal(threadHolder(after, { threadIds: ["t-chat"] }), "t_chat");
+    assert.equal(appendTaskThread(sendRoot, { ownerTaskId: "t_chat", threadIds: ["t-chat"] }), false, "the same handoff writes no second line");
+    assert.equal(appendTaskThread(sendRoot, { ownerTaskId: "", threadIds: ["t-chat"] }), false);
+    assert.equal(appendTaskThread(sendRoot, { ownerTaskId: "t_chat", threadIds: [] }), false);
+    // The latest line wins: a later handoff to another task moves the thread, and a later send of a
+    // task wins over an earlier handoff.
+    appendTaskThread(sendRoot, { ownerTaskId: "t_later", threadIds: ["t-chat"] });
+    after = readOutsiderSendRecord(sendRoot);
+    assert.equal(threadHolder(after, { threadIds: ["t-chat"] }), "t_later");
+    assert.equal(threadHolder(after, { threadIds: ["t-chat-gmail"] }), "t_chat", "the copy that was not handed again keeps its task");
+    appendOutsiderSend(sendRoot, { messageId: "out-4", threadId: "t-chat", recipients: [OUTSIDER], ownerTaskId: "t_sender" });
+    assert.equal(threadHolder(readOutsiderSendRecord(sendRoot), { threadIds: ["t-chat"] }), "t_sender");
+    // The line is not a send: the earlier readers of the record see the same sends and the same
+    // owner-OK questions, and a line of a kind that a reader does not know is skipped.
+    const sendsBefore = record.sends.length;
+    fs.appendFileSync(outsiderSendRecordPath(sendRoot), `${JSON.stringify({ kind: "from_a_later_release", thread_ids: ["t-chat"] })}\n`);
+    after = readOutsiderSendRecord(sendRoot);
+    assert.equal(after.sends.length, sendsBefore + 2, "out-3 and out-4, and no handed thread");
+    assert.ok(after.sends.every((line) => line.kind === "outsider_send"));
+    assert.equal(after.ownerOkQuestions.length, 0);
+    assert.equal(
+      companionWroteToOutsider({ record: after, thread: { threadId: "t-chat-gmail", messages: [] }, isCompanion: () => false }),
+      false,
+      "a handed thread is no proof that the companion wrote to an outsider",
+    );
+  }
 
   // The handoff in mail ingress: an open task gets the reply, a closed task and a new thread get none.
   const handed = [];
@@ -287,10 +317,6 @@ const recordFile = () => new OwnerMessageRecord(path.join(process.env.JOSHU_OWNE
   const before = handed.length;
   assert.equal(await handOutsiderReplyToOwnerTask(fresh, projectRoot, service), null, "a new thread gets no handoff");
   assert.equal(handed.length, before);
-
-  process.env.JOSHU_OWNER_PROJECTS = "0";
-  assert.equal(await handOutsiderReplyToOwnerTask(reply, projectRoot, service), null, "switch off: no handoff");
-  process.env.JOSHU_OWNER_PROJECTS = "1";
 }
 
 assert.equal(email.replySubject("Re: Hotel"), "Re: Hotel");

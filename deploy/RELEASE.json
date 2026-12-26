@@ -1,11 +1,11 @@
 {
-  "version": "0.1.70",
+  "version": "0.1.76",
   "channel": "stable",
-  "imageRef": "ghcr.io/db-aeon/joshu-oss:0.1.70",
-  "voiceImageRef": "ghcr.io/db-aeon/joshu-oss-voice-realtime:0.1.70",
-  "instanceAgentImageRef": "ghcr.io/db-aeon/joshu-oss-instance-agent:0.1.70",
+  "imageRef": "ghcr.io/db-aeon/joshu-oss:0.1.76",
+  "voiceImageRef": "ghcr.io/db-aeon/joshu-oss-voice-realtime:0.1.76",
+  "instanceAgentImageRef": "ghcr.io/db-aeon/joshu-oss-instance-agent:0.1.76",
   "hermesRef": "a428f5344f777ccafe389c79d5b09384abef1437",
   "gbrainRef": "fbf608cf86ea7b2b912ce80151f856a1a47e9533",
-  "builtAt": "2026-12-08T22:50:58.784Z",
-  "notes": "0.1.70 — one owner prompt store for Hermes approvals and the action guard, with an approval card in jChat and YES or NO by number in Slack, Telegram, and SMS; the owner outbox reaches the owner on a direct channel in a channel order that the owner sets; a reply of the companion to an email thread is a reply-all from the headers and quotes the parent message; seven stock apps hidden and a Tango icon for each file type and app; each OpenRouter call names https://joshu.me."
+  "builtAt": "2026-12-23T05:40:43.227Z",
+  "notes": "0.1.76 — a user file that opens as a page runs in a sandbox; HTML files open as a page in the new app HTML Viewer; jNotes is the default app of Markdown files and keeps their images; Add to desktop for public apps and one shared icon set; Copy and Edit below each message in jChat; upload_file works on Browser Use Cloud; security updates of libraries and the CI action."
 }

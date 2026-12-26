@@ -20,8 +20,12 @@ export HERMES_DIR
 PATCHES=(
   patch-hermes-approval-no-permanent.py
   patch-hermes-approval-transport-all-gates.py
+  patch-hermes-approval-reviewer-final.py
+  patch-hermes-browser-upload.py
   patch-hermes-cron-data-collection.py
   patch-hermes-ea-kanban-no-autodecompose.py
+  patch-hermes-kanban-idle-board-count.py
+  patch-hermes-openrouter-quantizations.py
   patch-hermes-slack-group-dm.py
 )
 

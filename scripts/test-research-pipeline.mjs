@@ -147,6 +147,7 @@ async function testOwnerRequest() {
   };
   const failed = await planResearch("heat pumps", "2026-11-02", Date.now() + 5000, { fetchImpl, apiKey: "k" }, { notes: "not the band", sections: ["prices"] });
   assert.match(systems[0], /named_terms: each company, product, person, or concept that the owner names in the topic or the notes, written as the owner wrote it/, "the plan asks for the names of the owner");
+  assert.match(systems[0], /social_query: two to four words, never more/);
   assert.match(systems[0], /expanded_terms: the search terms that the owner most likely wants/);
   assert.match(sent[0], /Notes of the owner: not the band/);
   assert.match(sent[0], /Sections of the owner:\n1\. prices/);
@@ -295,6 +296,18 @@ async function testSocialBox() {
     assert.equal(router.calls.length, 5, "one router call for each default goal");
     assert.ok(data.research.sources.some((s) => s.name === "x" && s.state === "returned items"));
     console.log("ok social posts from the content router join the themes, off-topic posts left out");
+
+    // Issue #245: the long social query of 2026-11-03. Each default goal gets the short topic query, then each name.
+    const second = fakeRouter();
+    const long = fakeDeps(roots, {
+      model: { socialQuery: "insurance claims AI Clara Analytics Lawdify", namedTerms: ["Clara Analytics", "Lawdify"] },
+      deps: { social: undefined, day: "2026-10-30", socialDeps: { client: second.client, home } },
+    });
+    await makeResearchReport("/unused", "AI for insurance claims, Clara Analytics, and Lawdify", long.deps);
+    const asked = second.calls.filter((c) => c.endpoint === "scrapecreators.x.v1-youtube-search").map((c) => c.params.query);
+    assert.deepEqual(asked, ["insurance claims AI", '"Clara Analytics"', '"Lawdify"']);
+    assert.equal(second.calls.length, 5 * 3);
+    console.log("ok a long social query is cut to the topic, and the names are searched as exact phrases");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });

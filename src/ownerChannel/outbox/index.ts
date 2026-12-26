@@ -1,25 +1,23 @@
 /**
  * The owner outbox (capability owner-outbox), moved out of src/realtimeGoals/ by change
- * owner-projects. While switch JOSHU_OWNER_PROJECTS is on, each message that the box starts about
- * a task (a result, a question, a nudge, a team message) goes through `enqueueOwnerMessage`: the
+ * owner-projects. Each message that the box starts about a task (a result, a question, a nudge, a team message) goes through `enqueueOwnerMessage`: the
  * outbox routes it by design decision 6, sends it, writes it to the owner message record, and keeps
  * an item that no route delivers open for jChat.
  */
 import { OwnerMessageRecord } from "../messageRecord.js";
 import { ownerTasksService } from "../../ownerTasks/index.js";
 import { onTaskChannelChanged } from "../../ownerTasks/service.js";
-import { isOwnerProjectsEnabled } from "../../ownerTasks/switch.js";
 import type { OwnerChannel, TaskOrigin } from "../../ownerTasks/types.js";
 import { resolveOwnerChannelOrder } from "../../telephoneSettings/resolve.js";
 import { taskCallWindowOpen } from "./ownerOutboxSenders.js";
 import { recordOwnerEmailBounce } from "./emailBounce.js";
 import { goalOriginForTask, OwnerOutbox, outboxKindForMessage } from "./outbox.js";
 import { flushOwnerSmsPending } from "./smsPlatform.js";
-import { drainOwnerEmailPending, flushOwnerEmailPending, type OwnerEmailMirrorRef } from "./emailPlatform.js";
+import { flushOwnerEmailPending, type OwnerEmailMirrorRef } from "./emailPlatform.js";
 import { OwnerProjectsOutboxStore } from "./store.js";
 import { TaskOutboxDispatcher, type TaskDeliveryState, type TaskOutboxDeps } from "./taskDispatcher.js";
 import { createTaskOutboxSenders } from "./taskSenders.js";
-import type { OwnerMessageKind, OwnerOutboxItem } from "./types.js";
+import { isTaskQuestion, type OwnerMessageKind, type OwnerOutboxItem } from "./types.js";
 
 export type { OwnerMessageKind } from "./types.js";
 export { OwnerOutbox } from "./outbox.js";
@@ -68,7 +66,11 @@ function taskStateReader(projectRoot: string): (taskId: string) => Promise<TaskD
     if (hit && Date.now() - hit.at < TASK_STATE_TTL_MS) return hit.state;
     const found = await ownerTasksService(projectRoot).getTask(taskId);
     const state: TaskDeliveryState = found.ok
-      ? { deleted: found.value.status === "archived", namedChannel: found.value.namedChannel ?? null }
+      ? {
+          deleted: found.value.status === "archived",
+          namedChannel: found.value.namedChannel ?? null,
+          waitsOnOwner: found.value.nextStep === "owner",
+        }
       : { deleted: false, namedChannel: null };
     taskStateCache.set(taskId, { at: Date.now(), state });
     return state;
@@ -112,23 +114,16 @@ export function setOwnerProjectsOutboxForTests(value: OwnerProjectsOutboxRuntime
   runtime = value ? { projectRoot, value } : null;
 }
 
-/**
- * Start the delivery passes (every 10 seconds) while the switch is on, and post the owner texts and
- * emails that wait for the listener of joshu_sms and joshu_email again (every 30 seconds).
- */
 async function fileOwnerEmailThroughIngressLater(mirror: OwnerEmailMirrorRef, projectRoot: string): Promise<void> {
   const { fileOwnerEmailThroughIngress } = await import("../../ea/triageStub.js");
   await fileOwnerEmailThroughIngress(mirror, projectRoot);
 }
 
+/**
+ * Start the delivery passes (every 10 seconds), and post the owner texts and emails that wait for
+ * the listener of joshu_sms and joshu_email again (every 30 seconds).
+ */
 export function startOwnerProjectsOutbox(projectRoot = process.cwd(), intervalMs = 10_000): void {
-  if (!isOwnerProjectsEnabled()) {
-    // Rollback: owner emails that waited for joshu_email go to mail ingress.
-    void drainOwnerEmailPending(projectRoot, {
-      fallback: (mirror) => fileOwnerEmailThroughIngressLater(mirror, projectRoot),
-    }).catch((error) => console.warn(`[owner-email] rollback filing failed: ${(error as Error).message}`));
-    return;
-  }
   if (timer) return;
   const pass = () => ownerProjectsOutbox(projectRoot).dispatcher.kick();
   timer = setInterval(pass, intervalMs);
@@ -158,13 +153,12 @@ export function stopOwnerProjectsOutbox(): void {
 /**
  * Put one message about a task into the owner outbox. It routes by design decision 6, sends, and
  * records the message; an item that no route delivers stays open and shows in jChat. An item of a
- * task that the owner deleted is dropped. Works only while switch JOSHU_OWNER_PROJECTS is on.
+ * task that the owner deleted is dropped.
  */
 export async function enqueueOwnerMessage(
   projectRoot: string,
   input: EnqueueOwnerMessageInput,
 ): Promise<EnqueueOwnerMessageResult> {
-  if (!isOwnerProjectsEnabled()) return { ok: false, error: "switch JOSHU_OWNER_PROJECTS is off" };
   const text = String(input.text ?? "").trim();
   if (!text) return { ok: false, error: "text is required" };
   const taskId = String(input.taskId ?? "").trim();
@@ -274,10 +268,46 @@ export async function cancelOwnerMessagesForTask(projectRoot: string, taskId: st
   return ownerProjectsOutbox(projectRoot).outbox.cancelForTask(taskId.trim());
 }
 
-/** Open items that jChat shows now, as surface events ({ id, text }). */
-export async function jchatOutboxEvents(projectRoot = process.cwd()): Promise<Array<{ id: string; text: string; title: string; kind: string }>> {
-  const items = await ownerProjectsOutbox(projectRoot).outbox.jchatVisible();
-  return items.map((item) => ({ id: item.id, text: item.text, title: item.title, kind: item.task?.kind ?? item.kind }));
+export type JchatOutboxEvent = {
+  id: string;
+  text: string;
+  title: string;
+  kind: string;
+  /** The chat where the owner asked for the task (a session id for a task from jChat), or "". */
+  chat: string;
+  /** A question or a nudge: it leaves the chat when its id is not in `openQuestions`. */
+  question: boolean;
+};
+
+/**
+ * What jChat shows now (change jchat-settled-questions): the open items as surface events, and the
+ * ids of the questions and nudges that still wait on the owner, also the ones that jChat showed
+ * before. The Kanban task decides: one that does not wait on the owner anymore is in neither list.
+ * A task that the box cannot read keeps its question, so a failed read does not hide it.
+ */
+export async function jchatOutboxEvents(
+  projectRoot = process.cwd(),
+): Promise<{ events: JchatOutboxEvent[]; openQuestions: string[] }> {
+  const { outbox, dispatcher } = ownerProjectsOutbox(projectRoot);
+  const [visible, asked] = await Promise.all([outbox.jchatVisible(), outbox.jchatQuestions()]);
+  const waits = await Promise.all(
+    asked.map(async (item) => {
+      const state = await dispatcher.taskState(item.task?.taskId ?? "").catch(() => undefined);
+      return state?.waitsOnOwner !== false;
+    }),
+  );
+  const openQuestions = asked.filter((_, i) => waits[i]).map((item) => item.id);
+  const events = visible
+    .filter((item) => !isTaskQuestion(item) || openQuestions.includes(item.id))
+    .map((item) => ({
+      id: item.id,
+      text: item.text,
+      title: item.title,
+      kind: item.task?.kind ?? item.kind,
+      chat: item.task?.origin?.chatId ?? "",
+      question: openQuestions.includes(item.id),
+    }));
+  return { events, openQuestions };
 }
 
 /** jChat showed an item: it counts as heard and goes to the owner message record. */

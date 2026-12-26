@@ -5491,7 +5491,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </div>
         <ul>
           <li>Keeps blocked tasks with block kind needs_input</li>
-          <li>Drops date-stale tasks, projects whose about.md status is not active, snoozed onboarding prompts, and tasks nudged today</li>
+          <li>Drops date-stale tasks, projects whose about.md status is not active, snoozed onboarding prompts, and tasks nudged in the last 4 days</li>
           <li>Skips board realtime-goals: the goal broker asks those questions</li>
         </ul>
       </div>
@@ -5504,7 +5504,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <ul>
           <li>No owner question: first item of hygieneAmbiguousQueue (stale_review)</li>
           <li>Calendar free/busy check: no nudge while the owner is in a meeting</li>
-          <li>State: .joshu/proactive/state.json (daily cap, lastNudge)</li>
+          <li>State: proactive/state.json in the Joshu state folder (daily cap, lastNudge, nudgedOn)</li>
         </ul>
       </div>
 

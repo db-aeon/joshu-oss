@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { arozPathFor, mediaKind, splitMediaLines } from "../apps/hermes-chat/src/mediaLines.ts";
+import { arozPathFor, mediaKind, splitMediaLines } from "../packages/jchat/src/mediaLines.ts";
 
 const owner = "/var/lib/arozos/files/users/owner@example.com";
 

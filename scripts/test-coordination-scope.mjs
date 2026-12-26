@@ -13,7 +13,6 @@ import {
   taskBodyMatchesScope,
   findOpenMeetingByScope,
 } from "../src/coordination/index.js";
-import { isOwnerDirectAgentAsk } from "../src/ea/ownerReplyEligibility.js";
 
 // Meo-style cross-provider facets → same scopeId when RFC matches.
 {
@@ -155,27 +154,6 @@ import { isOwnerDirectAgentAsk } from "../src/ea/ownerReplyEligibility.js";
     scope,
   );
   assert.equal(hit?.task_id, "t1");
-}
-
-// Path A vs path D: counterparty thread is not a direct agent ask.
-{
-  process.env.JOSHU_AROZ_USER = "dan@example.com";
-  const counterparty = isOwnerDirectAgentAsk({
-    from: "Dan <dan@example.com>",
-    to: ["Michael <michael@vendor.example>"],
-    cc: ["nova@joshu.me"],
-    projectRoot: process.cwd(),
-    agentEmails: ["nova@joshu.me"],
-  });
-  assert.equal(counterparty, false);
-
-  const direct = isOwnerDirectAgentAsk({
-    from: "Dan <dan@example.com>",
-    to: ["nova@joshu.me"],
-    projectRoot: process.cwd(),
-    agentEmails: ["nova@joshu.me"],
-  });
-  assert.equal(direct, true);
 }
 
 // Phase 2 contract stub: SMS + mail merge when participants + topic align.

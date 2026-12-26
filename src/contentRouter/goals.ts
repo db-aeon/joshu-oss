@@ -11,6 +11,9 @@
  * 5. On a miss, or when the recipe fails its check on a reply with a list, learn the recipe with
  *    one model call, and keep it. A recipe that fails again gives the state "could not be read".
  * 6. Return the items.
+ * A reply whose list of results is empty, and HTTP 404 of a provider endpoint that returned items in
+ * the last 14 days, mean that the search found nothing. They give "returned no items" and no fault
+ * (change router-empty-reply-and-social-query).
  * A goal never throws: a failure gives its source the state "could not be reached" with the reason.
  * The route cache is a plain cache: it holds only routes that the box can call, and a goal kind
  * with no usable entry is learned at each use, with no wait.
@@ -23,8 +26,8 @@ import { hermesHome } from "../proactive/boards.js";
 import type { SourceState } from "../research/types.js";
 import { RouterError, type RouterClient, type RouterFailure, type RouterUnavailable } from "./client.js";
 import { cleanFixedInputs, ENDPOINT_ID_PATTERN, INPUT_NAME_PATTERN, learnRecipe, learnRoute, matchesPrefer, type LearnLlm } from "./learn.js";
-import { applyRecipe, checkItems, checkRecipe, longestList, type RecipeItem, type ShapeRecipe } from "./recipe.js";
-import { goalKey, MAX_ROUTE_FAILURES, readRoutes, ROUTE_FAULT_GAP_MS, readShapes, saveShape, updateRoute, type RouteEntry } from "./store.js";
+import { applyRecipe, checkItems, checkRecipe, longestList, recipeListEmpty, type RecipeItem, type ShapeRecipe } from "./recipe.js";
+import { goalKey, MAX_ROUTE_FAILURES, NOT_FOUND_TRUST_DAYS, readRoutes, ROUTE_FAULT_GAP_MS, readShapes, saveShape, updateRoute, type RouteEntry } from "./store.js";
 
 /** A content goal of one source of a report. */
 export type ContentGoal = {
@@ -36,12 +39,14 @@ export type ContentGoal = {
   label: string;
   /** The search words, for example "humanoid robots". */
   query: string;
+  /** Names that the box searches too, each as an exact phrase, after `query` and on the same route. */
+  names?: readonly string[];
   /** The provider that a hint names for this goal, for example "Polymarket". */
   prefer?: string;
 };
 
 /** A default goal without its query. */
-export type GoalKind = Omit<ContentGoal, "query" | "prefer">;
+export type GoalKind = Omit<ContentGoal, "query" | "names" | "prefer">;
 
 /** The default social goals when skill `joshu-content-router` cannot be read. The ids are the old source ids. */
 export const BUILT_IN_SOCIAL_GOALS: readonly GoalKind[] = [
@@ -245,7 +250,7 @@ async function readItems(
     const check = checkItems(items, today, cached);
     if (check.ok) return { items, dated: Boolean(cached.publishedAt) };
     // An empty reply is not a failed recipe.
-    if (!items.length && longestList(body) === 0) return { items: [], dated: true };
+    if (recipeListEmpty(body, cached) || longestList(body) === 0) return { items: [], dated: true };
     problem = check.reason;
   } else if (longestList(body) === 0) {
     return { items: [], dated: true };
@@ -256,6 +261,8 @@ async function readItems(
   } catch (err) {
     return { unreadable: `recipe model call failed: ${(err as Error).message}` };
   }
+  // The box does not keep a recipe that it could not check on an item.
+  if (recipeListEmpty(body, recipe)) return { items: [], dated: true };
   const items = applyRecipe(body, recipe);
   const check = checkItems(items, today, recipe);
   if (!check.ok) return { unreadable: check.reason };
@@ -264,6 +271,18 @@ async function readItems(
 }
 
 type GoalRead = { items: RecipeItem[]; dated: boolean };
+
+/** True when the box got items from a cached route in the last `NOT_FOUND_TRUST_DAYS` days. */
+function workedLately(route: RouteEntry, now: Date): boolean {
+  const last = Date.parse(route.lastSuccessAt ?? "");
+  return Number.isFinite(last) && now.getTime() - last < NOT_FOUND_TRUST_DAYS * 86_400_000;
+}
+
+/** True when `item` has `name` in its title, author, or text. Case, spaces, and punctuation do not count, so "#ClaraAnalytics" has "Clara Analytics". */
+function hasName(item: RecipeItem, name: string): boolean {
+  const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return [item.title, item.author, item.text].some((text) => plain(text).includes(plain(name)));
+}
 
 /** Call the provider endpoint of a route and read its items. A failure comes back as `fault`, never as a throw. */
 async function callRoute(
@@ -280,6 +299,10 @@ async function callRoute(
   try {
     body = (await routerSlots(() => client.call({ endpoint: route.endpoint, params }, search.deadline))).body;
   } catch (err) {
+    if (err instanceof RouterError && err.kind === "provider error" && err.providerStatus === 404 && workedLately(route, (deps.now ?? (() => new Date()))())) {
+      console.info(`[content-router] goal ${goal.kind}: ${route.endpoint} answered HTTP 404, read as no results`);
+      return { items: [], dated: true };
+    }
     return { fault: err instanceof RouterError ? err.kind : "error" };
   }
   const read = await readItems(goal, route.endpoint, body, today, search.deadline, deps, home);
@@ -344,15 +367,30 @@ export async function resolveGoal(goal: ContentGoal, search: GoalSearch, deps: G
   }
   if ("fault" in read) return unreachable(read.fault, route.endpoint);
 
-  if (read.items.length) {
+  // The names come one after the other on the route that just answered, so that a new recipe is
+  // learned once. A name whose call fails only leaves its posts out. Not every platform searches an
+  // exact phrase, so the box keeps only the items that have the name.
+  const reads: GoalRead[] = [read];
+  let answered = read.items.length > 0;
+  for (const name of goal.names ?? []) {
+    const more = await callRoute({ ...goal, query: `"${name.replace(/"/g, "")}"` }, route, client, search, today, deps, home);
+    if ("fault" in more) {
+      console.warn(`[content-router] goal ${goal.kind}: the search of a name failed: ${more.fault}`);
+      continue;
+    }
+    answered ||= more.items.length > 0;
+    reads.push({ ...more, items: more.items.filter((i) => hasName(i, name)) });
+  }
+
+  if (answered) {
     const { lastFailureAt: _counted, ...ok } = route;
     updateRoute(goal.kind, () => ({ ...ok, failures: 0, lastSuccessAt: now.toISOString() }), home);
   }
   // When the provider endpoint has dates, an item with no date cannot be placed in the period, so
   // it is left out. Items of a provider endpoint with no dates (for example markets) all count.
-  const dated = read.dated;
-  const items = read.items
-    .filter((i) => i.title && (!dated || (i.publishedAt && i.publishedAt >= search.sinceDay)))
+  const items = reads
+    .flatMap(({ items: found, dated }) => found.filter((i) => i.title && (!dated || (i.publishedAt && i.publishedAt >= search.sinceDay))))
+    .filter((i, at, all) => all.findIndex((o) => o.url === i.url) === at)
     .map((i) => asItem(goal, i));
   return { items, state: state(goal, items.length ? "returned items" : "returned no items", "ok"), endpoint: route.endpoint };
 }

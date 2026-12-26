@@ -82,7 +82,11 @@ One owner-facing **ask** (schedule with Michael, invite myself, etc.) must not s
 |------|------------|
 | Resolve scope before spawn | MCP **`coordination_scope_resolve`** or **`coordination_list_active`** |
 | REST debug | `GET /joshu/api/coordination/scope?channel=mail&threadId=…&sourcePath=…` |
-| Conflict on create | `scheduling_create_meeting_task` / `owner_reply_create_task` return `action: existing_coordination` |
+| Conflict on create | `scheduling_create_meeting_task` returns `action: existing_coordination` |
+| A task of the owner holds the thread | `scheduling_create_meeting_task` returns `action: held_by_task` with the Kanban task id and the board, and makes no meeting task ([thread holder](technical-reference/owner-projects.md#the-thread-holder-of-a-mail-thread)) |
+
+**Booking rule:** the companion creates or moves an event with guests only at a time that each guest accepts, and one meeting gets one event ([Connectors](connectors.md#guests-accept-the-time-before-a-booking)).
+
 
 Mail is **phase 1**. SMS / Slack / voice will plug into the same layer ([`src/coordination/`](../src/coordination/)). Fleet SOP: [`hermes-integration.md`](hermes-integration.md#coordination-scope-multi-channel-2026-09).
 
@@ -92,9 +96,9 @@ Tests: `npm run test:coordination-scope` · `npm run test:owner-reply` · `npm r
 
 ## Proactive owner nudges (2026-09)
 
-Hourly sweep (`POST /api/proactive/tick`, localhost-only) picks owner questions and sends SMS/email nudges (1/day default). With switch `JOSHU_OWNER_PROJECTS` on, it picks only the open questions of tasks and sends the nudge through the owner outbox with no `Ref:` line ([`kanban/cross-board-readers.md`](kanban/cross-board-readers.md#with-switch-joshu_owner_projects-on)). An owner question is a blocked Kanban task with block kind `needs_input`; the text of the block reason does not count. After **`mail_handoff_track_task`** adds an email to a blocked track, Joshu unblocks the track. The worker of the track reads the email and completes the track, blocks it with `kind: needs_input` when the owner must decide or act, or blocks it without a kind when it waits on an external party. Joshu does not judge the words of the email. Terms: `openspec/glossary.md`. Spec: `owner-nudge`.
+Hourly sweep (`POST /api/proactive/tick`, localhost-only) picks one open question of a task of the owner and sends a nudge through the owner outbox (1/day default), with no reference line ([`kanban/cross-board-readers.md`](kanban/cross-board-readers.md#the-hourly-nudge)). Other blocked Kanban tasks send no nudge. An owner question is a blocked Kanban task with block kind `needs_input`; the text of the block reason does not count. After **`mail_handoff_track_task`** adds an email to a blocked track, Joshu unblocks the track. The worker of the track reads the email and completes the track, blocks it with `kind: needs_input` when the owner must decide or act, or blocks it without a kind when it waits on an external party. Joshu does not judge the words of the email. Terms: `openspec/glossary.md`. Spec: `owner-nudge`.
 
-Owner replies route through [`resolveOwnerReply.ts`](../src/proactive/resolveOwnerReply.ts):
+The owner answers in plain words on any channel, and the companion turn on that channel gives the answer to the task with the task tools. An answer in the Multiplayer app runs [`resolveOwnerReply.ts`](../src/proactive/resolveOwnerReply.ts):
 
 | Piece | Behavior |
 |-------|----------|
@@ -103,13 +107,15 @@ Owner replies route through [`resolveOwnerReply.ts`](../src/proactive/resolveOwn
 | Project → scheduling | Fallback + resolve prompt: wake linked `ea-scheduling` tasks via [`schedulingHandoff.ts`](../src/proactive/schedulingHandoff.ts) when owner approves on a project track |
 | Ops unblock | `POST /joshu/api/ea/scheduling/meetings/:taskId/unblock` (localhost) |
 | **Project reconcile** | ea-mail-track: after mail or owner outcome, close sibling tracks on the same slug; `about.md` `status: done` when nothing is left waiting |
-| **Daily hygiene** | MCP `proactive_hygiene_prepare` → per-card agent review → `proactive_hygiene_record`; ambiguous cards → hourly `stale_review` nudges |
+| **Daily hygiene** | MCP `proactive_hygiene_prepare` → per-card agent review → `proactive_hygiene_record`; ambiguous cards are listed in the proactive state, with no message to the owner |
 | **Cross-board Kanban** | [`crossBoardKanban.ts`](../src/proactive/crossBoardKanban.ts) — all boards on this box (not multi-box) |
+| **Nudge wait** | One task gets a nudge at most once in 4 days ([`cross-board-readers.md`](kanban/cross-board-readers.md#nudge-wait)) |
+| **Declined nudge** | The compose sends nothing when the event of the question is over ([`cross-board-readers.md`](kanban/cross-board-readers.md#declined-nudges)) |
 | **Meeting blackout** | Hourly tick skips nudges when Google Calendar FreeBusy shows owner in a busy block (+ 5 min pre-buffer) |
-| **Cadence hints** | Every nudge/stale_review includes MORE/LESS/USEFUL line (deterministic append if Hermes compose omits it) |
-| **Inactive projects** | Hourly tick skips `mail_track` when `Projects/<slug>/about.md` `status` is not `active` |
+| **Nudge settings** | The owner says in plain words how often or when to nudge, and the companion calls `nudge_settings` |
+| **Inactive projects** | Hourly tick skips a task when `Projects/<slug>/about.md` `status` is not `active` |
 
-Skill: [`joshu-proactive`](../integrations/hermes/skills/proactive/joshu-proactive/SKILL.md). Tests: `npm run test:proactive`.
+Skill: [`joshu-proactive`](../integrations/hermes/skills/proactive/joshu-proactive/SKILL.md). Tests: `npm run test:proactive` and `npm run test:owner-nudges`.
 
 **Fleet ops:** Proactive has **three install surfaces** — do not assume image pull enables everything. See troubleshooting — Proactive fleet rollout.
 
@@ -128,9 +134,9 @@ When the owner asks to be reminded, the companion calls the connectors MCP tool 
 | Piece | Behavior |
 |-------|----------|
 | Schedules | Cron expression with one minute value, `every 2h` / `every 1d`, a time such as `2026-10-08T09:00`, or a delay such as `2h`. At most once each hour. A recurring owner reminder ends after 30 days unless it has an end time (at most 180 days). At most 20 owner reminders are active. |
-| Stop | The owner replies DONE by SMS within the proactive follow-up window (default 2 hours) after a reminder SMS, when no nudge came after it. The companion calls `owner_reminder_stop` when the owner says the thing is done. A run retires the owner reminder when its linked Kanban task is `done` or `archived`, or when its end time is in the past. A one-time owner reminder retires after its run. |
+| Stop | The companion calls `owner_reminder_stop` when the owner says the thing is done. A short "done" right after an owner reminder is about that owner reminder, unless a nudge came after it (a rule in `HERMES.md`). A run retires the owner reminder when its linked Kanban task is `done` or `archived`, or when its end time is in the past. A one-time owner reminder retires after its run. |
 | Failure | When no channel delivers, the fire route returns 502 and the script exits with code 1. Hermes stores `last_status: error`, and `components.failures` of `/api/instance/health` lists the job. Each owner reminder keeps its last 20 runs: `GET /api/owner-reminders?includeRetired=1` (localhost). |
-| Cron guard | The Hermes plugin `joshu-realtime-goals` (with switch `JOSHU_OWNER_PROJECTS` on: `joshu-owner-projects`) blocks a `cronjob` call whose cron delivery target cannot reach anyone, for example `deliver` omitted in an SMS, jChat, or proactive resolve turn. The block message names `owner_reminder_create`. |
+| Cron guard | The Hermes plugin `joshu-owner-projects` blocks a `cronjob` call whose cron delivery target cannot reach anyone, for example `deliver` omitted in a jChat or proactive resolve turn. The block message names `owner_reminder_create`. |
 | Undeliverable jobs | `components.failures` also lists each enabled undeliverable cron job with last status `undeliverable`. |
 
 API (all localhost-only): `GET /api/owner-reminders`, `POST /api/owner-reminders`, `POST /api/owner-reminders/:id/stop`, `POST /api/owner-reminders/:id/fire`. MCP tools: `owner_reminder_create`, `owner_reminder_list`, `owner_reminder_stop`. Skill: [`joshu-proactive`](../integrations/hermes/skills/proactive/joshu-proactive/SKILL.md), section Owner reminders. Terms: `openspec/glossary.md`. Tests: `npm run test:owner-reminders`.

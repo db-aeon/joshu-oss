@@ -29,6 +29,8 @@ TRANSPORT_NAME = "joshu"
 SURFACE = f"transport:{TRANSPORT_NAME}"
 CHAT_PLATFORMS = ("slack", "telegram")
 WAIT_STEP_S = 25.0
+# The Joshu API asks a model to describe the step before it opens the owner prompt.
+OPEN_TIMEOUT_S = 20.0
 DEFAULT_TIMEOUT_S = 300.0
 # Tokens of a chat stay for late replies ("already ended") for this long after the owner prompt opened.
 CHAT_TOKEN_TTL_S = 2 * 60 * 60
@@ -109,9 +111,9 @@ def pre_approval_request(command="", description="", session_key="", surface="",
             "thread_id": _session_env("HERMES_SESSION_THREAD_ID"),
             "command": command,
             "description": description,
-            "choices": ["once", "session", "deny"],
+            "choices": ["once", "deny"],
             "timeout_seconds": _approval_timeout(),
-        }, timeout=10.0)
+        }, timeout=OPEN_TIMEOUT_S)
     except Exception as error:
         logger.warning("joshu-owner-prompts: open of the owner prompt failed: %s", error)
         return

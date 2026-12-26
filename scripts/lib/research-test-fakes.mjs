@@ -139,6 +139,7 @@ export function fakeModel(opts = {}) {
         company: opts.company ?? null,
         ...(opts.about ? { about: opts.about, not_about: opts.notAbout ?? [] } : {}),
         ...(opts.extraGoals ? { extra_goals: opts.extraGoals } : {}),
+        ...(opts.socialQuery ? { social_query: opts.socialQuery, named_terms: opts.namedTerms ?? [] } : {}),
       });
     }
     if (title.includes("(group)")) {

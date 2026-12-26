@@ -9,7 +9,7 @@ import {
   hermesSlackSetupStatus,
   verifyHermesSlackSetup,
 } from "../hermesSlackSetup.js";
-import { verifyArozosDesktopSession } from "../httpLocalhost.js";
+import { verifyArozosDesktopSession, verifySignedInDesktopOwner } from "../httpLocalhost.js";
 import { resolveJoshuIdentity } from "../joshuIdentity.js";
 import { notifyOwnerForApproval } from "../ownerChannel/notify.js";
 import {
@@ -66,13 +66,20 @@ export function registerSafetySettingsRoutes(
   const { projectRoot, hermesBinary = "", runner, fetchImpl } = opts;
 
   // Caddy sends every /joshu/* request here without a login check. Only the
-  // ArozOS desktop of the owner (or a direct localhost client) may use these routes.
+  // ArozOS desktop of the owner (or a direct localhost client) may read these routes.
+  // A change needs the signed-in owner, also on localhost: a shell command of the companion is a
+  // localhost request, and these routes hold the action guard and the pairing of chat users.
   router.use("/api/safety-settings", async (req: Request, res: Response, next: NextFunction) => {
-    if (await verifyArozosDesktopSession(req)) {
-      next();
+    if (!(await verifyArozosDesktopSession(req))) {
+      res.status(401).json({ error: "desktop_session_required" });
       return;
     }
-    res.status(401).json({ error: "desktop_session_required" });
+    const changes = req.method !== "GET" && req.method !== "HEAD" && req.path !== "/restart-gateway";
+    if (changes && process.env.JOSHU_OFFICE_TRUST_LOCALHOST !== "1" && !(await verifySignedInDesktopOwner(req))) {
+      res.status(403).json({ error: "Only the owner can change this setting, in the Safety app." });
+      return;
+    }
+    next();
   });
 
   router.get("/api/safety-settings", (_req: Request, res: Response) => {

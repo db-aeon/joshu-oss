@@ -67,6 +67,7 @@ import { handleComposioShareChatTrigger } from "./composioTriggers.js";
 import { isComposioEnabled } from "../composioApi.js";
 import { composioClient } from "../connectors/composio/client.js";
 import { formatJoshuSignatureRoleLine } from "../email/joshuEmailSignature.js";
+import { isStandaloneSelfHost } from "../boxSecrets/resolve.js";
 import { resolveJoshuIdentity } from "../joshuIdentity.js";
 import { handleTeamsBotMessagesRequest } from "./teamsBotHandler.js";
 import {
@@ -456,7 +457,8 @@ export function registerShareChatRoutes(router: Router): void {
       .replaceAll("{{ROLE_LINE}}", escapeHtml(persona.roleLine))
       .replaceAll("{{IDENTITY_PHOTO_HTML}}", identityPhotoHtml(persona.name, persona.portraitUrl))
       .replaceAll("{{IS_FOLDER}}", scope.isFolder ? "folder" : "file")
-      .replaceAll("{{ASSET_BASE}}", escapeHtml(assetBase));
+      .replaceAll("{{ASSET_BASE}}", escapeHtml(assetBase))
+      .replaceAll("{{FOOTER_HTML}}", publicFooterHtml());
     res.type("html").send(html);
   });
 
@@ -1057,6 +1059,12 @@ export function registerShareChatRoutes(router: Router): void {
   });
 }
 
+/** The footer of the public pages of Share Chat. A self-hosted box shows no footer. */
+function publicFooterHtml(): string {
+  if (isStandaloneSelfHost()) return "";
+  return `<footer class="jp-public-footer"><strong>Joshu</strong> · File chat by <a href="https://joshu.me" target="_blank" rel="noopener noreferrer">joshu.me</a></footer>`;
+}
+
 function notFoundHtml(chatDisabled = false): string {
   const title = chatDisabled ? "Chat sharing off" : "Share not found";
   const body = chatDisabled
@@ -1080,7 +1088,7 @@ function notFoundHtml(chatDisabled = false): string {
       <h1 class="jp-public-title">${escapeHtml(title)}</h1>
       <p class="jp-public-lede">${escapeHtml(body)}</p>
     </main>
-    <footer class="jp-public-footer"><strong>Joshu</strong> · File chat by <a href="https://joshu.me" target="_blank" rel="noopener noreferrer">joshu.me</a></footer>
+    ${publicFooterHtml()}
   </div>
 </body></html>`;
 }

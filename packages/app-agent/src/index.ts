@@ -81,9 +81,12 @@ export {
   executeDesktopAction,
   matchQuickDesktopOpen,
   normalizeModuleAlias,
+  appOfPage,
   openDesktopFile,
+  openDesktopItem,
   openDesktopModule,
   parseDesktopActionFromToolPayload,
   type DesktopAction,
+  type DesktopItem,
   type FilesContext,
 } from "./desktopActions.js";

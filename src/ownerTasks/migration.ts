@@ -1,7 +1,7 @@
 /**
- * Migration of change owner-projects (task 9.2, design "Migration Plan" step 3): when switch
- * JOSHU_OWNER_PROJECTS turns on, each open realtime goal becomes a task in its project or in
- * project `other`, board `realtime-goals` is archived, and the owner gets no message.
+ * Migration of change owner-projects (task 9.2): at the first start of a box on owner projects, each
+ * open realtime goal becomes a task in its project or in project `other`, board `realtime-goals` is
+ * archived, and the owner gets no message.
  *
  * It runs once: a marker file in the state folder of owner projects records the run. A run with a
  * failed goal writes no marker, so the next start tries again; each Kanban create has an
@@ -194,6 +194,8 @@ async function migrateWaitingGoal(deps: MigrationDeps, goal: RealtimeGoalRecord,
     task_id: taskId,
     platform: OWNER_INBOX_PLATFORM,
     chat_id: OWNER_INBOX_CHAT_ID,
+    // As in the normal start of a task: the gateway accepts the wake turn only from user "owner".
+    user_id: OWNER_INBOX_CHAT_ID,
     chat_type: "dm",
     delivery_mode: "wake",
   });
@@ -203,8 +205,8 @@ async function migrateWaitingGoal(deps: MigrationDeps, goal: RealtimeGoalRecord,
 }
 
 /**
- * Move each open realtime goal to a task, once. Call it at the start of the Joshu API while the
- * switch is on, after the Kanban bridge works. It sends nothing to the owner.
+ * Move each open realtime goal to a task, once. Call it at the start of the Joshu API, after the
+ * Kanban bridge works. It sends nothing to the owner.
  */
 export async function migrateRealtimeGoalsToTasks(projectRoot = process.cwd(), overrides: Partial<MigrationDeps> = {}): Promise<MigrationResult> {
   const deps: MigrationDeps = { ...defaultDeps(projectRoot), ...overrides };

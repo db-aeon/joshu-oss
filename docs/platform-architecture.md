@@ -52,6 +52,7 @@ Single entry point for how Joshu apps, agents, and shared data fit together.
 | Package | Path | Role |
 |---------|------|------|
 | `@joshu/platform-data` | [`packages/platform-data/`](../packages/platform-data/) | Browser/Node client for platform data plane |
+| `@joshu/jchat` | [`packages/jchat/`](../packages/jchat/) | The chat of jChat, which the Office panel uses too. Use it for a new chat panel in an app: [jChat](technical-reference/jchat.md) |
 | `@joshu/app-agent` | [`packages/app-agent/`](../packages/app-agent/) | CopilotKit headless app chat + GUI tools — [developer guide](app-agent.md#developer-guide--add-an-agent-to-your-app) |
 | `@joshu/app-sdk` | [`packages/app-sdk/`](../packages/app-sdk/) | Manifest validation CLI (`joshu-app validate`) |
 | `@joshu/design-system` | [`packages/design-system/`](../packages/design-system/) | In-app UI tokens (separate from ArozOS shell) |
@@ -101,6 +102,8 @@ export const platform = createJoshuPlatformData({ apiBase: "/joshu/api" });
 | App | `my-app-compose` (optional) | Bundle `skills/` → `$HERMES_HOME/skills/apps/<id>/` |
 
 **Install:** [`scripts/install-joshu-app.sh`](../scripts/install-joshu-app.sh) copies bundle skills and registers `agent.skill` in `.joshu/app-skills.json`.
+
+**At each start:** [`src/appSkillsSync.ts`](../src/appSkillsSync.ts) copies the skills of every app to `$HERMES_HOME/skills/apps/<id>/`. It looks in the same folders as the manifest registry: the project, then the image (`AROZ_TEMPLATE`), then the data root (`AROZ_DATA`). The first folder that has the app wins, so an older copy in the data root cannot replace the skill of the release. There is one copy of each app skill, because Hermes does not load a skill by name when two copies of it differ.
 
 **Allowlist merge:** [`src/hermesSkillsConfig.ts`](../src/hermesSkillsConfig.ts) merges manifest skill names + registry into the effective Hermes allowlist at gateway sync. See [`hermes-integration.md`](hermes-integration.md#disabled-skills-product-denylist).
 

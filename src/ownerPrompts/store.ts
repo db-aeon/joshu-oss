@@ -199,6 +199,8 @@ export class OwnerPromptStore extends EventEmitter {
         kind: input.kind,
         origin: { ...input.origin },
         step: input.step,
+        ...(input.detail ? { detail: input.detail } : {}),
+        ...(input.effect ? { effect: input.effect } : {}),
         requestLabel: input.requestLabel,
         choices: [...input.choices],
         route: input.route,
@@ -207,6 +209,7 @@ export class OwnerPromptStore extends EventEmitter {
         state: "open",
         ...(token ? { tokenHash: hashToken(token) } : {}),
         ...(input.kind === "hermes_approval" ? { lastPollAt: new Date(now).toISOString() } : {}),
+        ...(input.publicApp ? { publicApp: { ...input.publicApp } } : {}),
       };
       state.prompts.push(prompt);
       change.changed.push(prompt);

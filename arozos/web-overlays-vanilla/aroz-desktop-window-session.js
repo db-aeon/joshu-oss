@@ -68,6 +68,23 @@
     }
   }
 
+  /**
+   * The address of the page in a window. The Office app changes its own address when the owner opens a
+   * file from the Office start page or gives a file a new name, so the src attribute is out of date there.
+   */
+  function currentUrl(iframe) {
+    if (!iframe) return "";
+    var src = iframe.getAttribute("src") || "";
+    if (src.indexOf("office-app/") === -1) return src;
+    try {
+      var at = iframe.contentWindow.location;
+      // A window that still loads has the address about:blank.
+      return at.pathname.indexOf("/office-app/") === -1 ? src : at.pathname + at.search + at.hash;
+    } catch (_e) {
+      return src;
+    }
+  }
+
   function snapshotWindows($) {
     var wins = [];
     $(".floatWindow").each(function () {
@@ -77,7 +94,7 @@
       if (parentId) return;
 
       var iframe = $fw.find("iframe")[0];
-      var url = iframe ? iframe.getAttribute("src") || "" : "";
+      var url = currentUrl(iframe);
       if (!isSafeUrl(url)) return;
 
       var left = parseInt($fw.css("left"), 10);

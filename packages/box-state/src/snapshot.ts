@@ -23,6 +23,8 @@ export interface SnapshotManifest {
   releaseVersion: string;
   joshuArozUser: string;
   gbrainStrategy: "rebuild" | "include";
+  /** False when the dump of the Hindsight database failed. Older snapshots do not have the field. */
+  memoryIncluded?: boolean;
   storageBackend?: string;
   storageBoxId?: string;
   storageKey?: string;
@@ -80,7 +82,9 @@ async function dumpHindsight(paths: BoxPaths, destFile: string): Promise<boolean
     });
     return true;
   } catch (err) {
-    console.warn(`[box-state] Hindsight pg_dump skipped: ${(err as Error).message}`);
+    // The message of execFile holds the whole command, with the password of the database.
+    const reason = (err as Error).message.replaceAll(paths.hindsightDatabaseUrl, "<database>");
+    console.warn(`[box-state] Hindsight pg_dump skipped: ${reason}`);
     return false;
   }
 }
@@ -168,9 +172,26 @@ export async function createSnapshot(
   paths: BoxPaths,
   options: CreateSnapshotOptions = {},
 ): Promise<{ snapshotId: string; manifest: SnapshotManifest; archivePath: string }> {
-  const storage = resolveSnapshotStorage(paths);
   const snapshotId = new Date().toISOString().replace(/[:.]/g, "-");
   const staging = path.join(paths.snapshotDir, `.staging-${snapshotId}`);
+  const archivePath = path.join(paths.snapshotDir, `${snapshotId}.tar.gz`);
+  try {
+    return await buildSnapshot(paths, options, { snapshotId, staging, archivePath });
+  } catch (err) {
+    // A full disk is a likely reason, so a failed snapshot must not keep its space.
+    fs.rmSync(archivePath, { force: true });
+    throw err;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+async function buildSnapshot(
+  paths: BoxPaths,
+  options: CreateSnapshotOptions,
+  { snapshotId, staging, archivePath }: { snapshotId: string; staging: string; archivePath: string },
+): Promise<{ snapshotId: string; manifest: SnapshotManifest; archivePath: string }> {
+  const storage = resolveSnapshotStorage(paths);
   fs.mkdirSync(staging, { recursive: true });
 
   const arozDest = path.join(staging, "arozos", "files", "users", paths.arozUser);
@@ -188,7 +209,7 @@ export async function createSnapshot(
   const hindsightDir = path.join(staging, "hindsight");
   fs.mkdirSync(hindsightDir, { recursive: true });
   const dumpPath = path.join(hindsightDir, `bank-${paths.hindsightBankId}.sql`);
-  await dumpHindsight(paths, dumpPath);
+  const memoryIncluded = await dumpHindsight(paths, dumpPath);
 
   const gbrainStrategy: "rebuild" | "include" = options.includeGbrain ? "include" : "rebuild";
   if (gbrainStrategy === "include" && fs.existsSync(paths.gbrainHome)) {
@@ -203,13 +224,13 @@ export async function createSnapshot(
     releaseVersion: loadReleaseVersion(paths.releaseJson),
     joshuArozUser: paths.arozUser,
     gbrainStrategy,
+    memoryIncluded,
     components: [],
   };
 
   fs.mkdirSync(paths.snapshotDir, { recursive: true });
   fs.writeFileSync(path.join(staging, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
-  const archivePath = path.join(paths.snapshotDir, `${snapshotId}.tar.gz`);
   await execFileAsync("tar", ["-czf", archivePath, "-C", staging, "."]);
 
   const { sha256, bytes } = sha256File(archivePath);
@@ -226,7 +247,6 @@ export async function createSnapshot(
 
   manifest = await persistSnapshot(storage, manifest, archivePath, { targetBoxId });
 
-  fs.rmSync(staging, { recursive: true, force: true });
   return { snapshotId, manifest, archivePath };
 }
 

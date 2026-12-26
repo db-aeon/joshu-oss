@@ -7,7 +7,7 @@
 import { readFile, writeFile, mkdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { composioClient } from "./connectors/composio/client.js";
-import { listActiveConnectedAccounts } from "./connectors/composio/connectedAccountsList.js";
+import { connectedAccountToolkitSlug, listActiveConnectedAccounts } from "./connectors/composio/connectedAccountsList.js";
 import { resolveJoshuFilesPaths } from "./joshuFilesPaths.js";
 import { joshuConfigDir } from "./nylas/paths.js";
 import { applyComposioMcpToHermesConfig, type ComposioMcpEndpoint } from "./hermesApi.js";
@@ -17,6 +17,7 @@ import {
   composioToolkitNeedsCustomAuth,
   formatComposioConnectError,
   resolveComposioToolkitAuthConfigs,
+  sessionAuthConfigs,
   ComposioSlackbotSetupRequiredError,
 } from "./composioAuthConfigs.js";
 
@@ -61,10 +62,14 @@ const toolkitListCache = new Map<
   { at: number; data: { toolkits: ComposioToolkitRow[]; cursor?: string } }
 >();
 
-/** Bust in-memory list caches after connect/disconnect/sync. */
+/**
+ * Bust in-memory caches after connect/disconnect/sync. The session goes too, because its auth
+ * configs depend on the connected accounts.
+ */
 export function invalidateComposioToolkitCache(): void {
   connectedAccountsCache = null;
   toolkitListCache.clear();
+  resetComposioSessionCache();
 }
 
 async function listConnectedAccountsByToolkit(
@@ -84,7 +89,7 @@ async function listConnectedAccountsByToolkit(
   const byToolkit = new Map<string, ComposioConnectedAccountSummary[]>();
 
   for (const row of items) {
-    const slug = row.toolkit?.slug?.toLowerCase() ?? row.appUniqueId?.toLowerCase() ?? "";
+    const slug = connectedAccountToolkitSlug(row);
     if (!slug) continue;
     const list = byToolkit.get(slug) ?? [];
     list.push({
@@ -96,6 +101,18 @@ async function listConnectedAccountsByToolkit(
 
   connectedAccountsCache = { userId, at: now, map: byToolkit };
   return byToolkit;
+}
+
+export type ConnectedApp = { app: string; accounts: number };
+
+/** Each app that the owner connected in Connectors, with the number of its active accounts. */
+export async function listConnectedApps(projectRoot: string): Promise<ConnectedApp[] | null> {
+  // With no Composio there is no list, and an empty list would say "no app is connected".
+  if (!isComposioEnabled()) return null;
+  const byToolkit = await listConnectedAccountsByToolkit(projectRoot);
+  return [...byToolkit]
+    .map(([app, accounts]) => ({ app, accounts: accounts.length }))
+    .sort((a, b) => a.app.localeCompare(b.app));
 }
 
 /** Read persisted session id without Hermes MCP side effects (listing must stay fast). */
@@ -328,6 +345,25 @@ async function updateSession(
 }
 
 /**
+ * The auth configs for the sessions (see sessionAuthConfigs). `known` is false when Composio did
+ * not give the account list: a stored session then keeps the auth configs that it has, because
+ * the default auth configs could hide a connected account.
+ */
+async function loadSessionAuthConfigs(
+  userId: string,
+  defaults: Record<string, string>,
+): Promise<{ authConfigs: Record<string, string>; known: boolean }> {
+  if (Object.keys(defaults).every(composioToolkitNeedsCustomAuth)) return { authConfigs: defaults, known: true };
+  try {
+    const accounts = await listActiveConnectedAccounts({ userIds: [userId] });
+    return { authConfigs: sessionAuthConfigs(defaults, accounts), known: true };
+  } catch (err) {
+    console.warn(`[composio] account list for the session auth configs failed: ${(err as Error).message}`);
+    return { authConfigs: defaults, known: false };
+  }
+}
+
+/**
  * Resume or create the read session. The read session gets changed auth configs in a session
  * update, like the main session. A failure leaves the main session working without the
  * Composio workbench.
@@ -337,6 +373,7 @@ async function refreshComposioReadSession(
   userId: string,
   authConfigs: Record<string, string>,
   authKey: string,
+  authKnown: boolean,
 ): Promise<ComposioReadSession | undefined> {
   const composio = composioClient();
   try {
@@ -350,7 +387,7 @@ async function refreshComposioReadSession(
       }
       if (session) {
         let appliedKey = existing.authConfigsKey;
-        if (appliedKey !== authKey) {
+        if (authKnown && appliedKey !== authKey) {
           const needsUpdate = Object.keys(authConfigs).length > 0;
           if (!needsUpdate || (await updateSession(existing.sessionId, session, { authConfigs }))) appliedKey = authKey;
         }
@@ -368,10 +405,11 @@ async function refreshComposioReadSession(
 async function refreshComposioSession(
   projectRoot: string,
   userId: string,
-  authConfigs: Record<string, string>,
-  authKey: string,
+  defaultAuthConfigs: Record<string, string>,
 ): Promise<ComposioSessionInfo> {
   const composio = composioClient();
+  const { authConfigs, known: authKnown } = await loadSessionAuthConfigs(userId, defaultAuthConfigs);
+  const authKey = authConfigsKey(authConfigs);
   const existing = await readStore(projectRoot);
   const sameUser = existing?.userId === userId;
   let main: Pick<ComposioStore, "sessionId" | "mcp" | "authConfigsKey" | "workbenchOff"> | null = null;
@@ -389,10 +427,11 @@ async function refreshComposioSession(
       let workbenchOff = existing.workbenchOff === true;
       // A session made before the workbench was off gets it turned off once, in the same update.
       const update: ComposioSessionUpdate = {};
-      if (appliedKey !== authKey && Object.keys(authConfigs).length > 0) update.authConfigs = authConfigs;
+      const authChanged = authKnown && appliedKey !== authKey;
+      if (authChanged && Object.keys(authConfigs).length > 0) update.authConfigs = authConfigs;
       if (!workbenchOff) update.workbench = { enable: false };
       const updated = Object.keys(update).length > 0 && (await updateSession(existing.sessionId, session, update));
-      if (appliedKey !== authKey && (updated || !update.authConfigs)) appliedKey = authKey;
+      if (authChanged && (updated || !update.authConfigs)) appliedKey = authKey;
       if (updated) workbenchOff = true;
       main = { sessionId: existing.sessionId, mcp: mcpEndpointFromSession(session), authConfigsKey: appliedKey, workbenchOff };
     }
@@ -408,6 +447,7 @@ async function refreshComposioSession(
     userId,
     authConfigs,
     authKey,
+    authKnown,
   );
   const next: Omit<ComposioStore, "updatedAt"> = { userId, ...main, ...(readSession ? { readSession } : {}) };
   const { updatedAt: _updatedAt, ...previous } = existing ?? { updatedAt: "" };
@@ -422,7 +462,9 @@ async function refreshComposioSession(
 /**
  * Create or resume the Composio tool-router session for the sandbox user.
  * The process keeps the session for COMPOSIO_SESSION_TTL_MS, and parallel callers share one
- * request. The session gets the auth configs only when they change.
+ * request. The session gets the auth configs only when they change. The connected accounts are
+ * read with each session check, so an account that the owner connected outside of the Connectors
+ * app reaches the session within COMPOSIO_SESSION_TTL_MS.
  */
 export async function getOrCreateComposioSession(projectRoot = process.cwd()): Promise<ComposioSessionInfo> {
   if (!isComposioEnabled()) throw new Error("Composio is not configured (set COMPOSIO_API_KEY)");
@@ -447,7 +489,7 @@ export async function getOrCreateComposioSession(projectRoot = process.cwd()): P
   const inFlight = {
     key,
     authKey,
-    promise: refreshComposioSession(projectRoot, userId, authConfigs, authKey),
+    promise: refreshComposioSession(projectRoot, userId, authConfigs),
   };
   sessionInFlight = inFlight;
   try {

@@ -5,7 +5,8 @@ Stand-ins for the Hermes modules let the test run without Hermes. Covered: `send
 the owner outbox, the approval timeout notice of the gateway is dropped, the owner inbox keeps the task id of
 its turn, `pre_llm_call` adds the project block only on turns with the owner and fails open, the
 Slack channel window (at most 20 messages, none older than 24 hours), the owner message record for
-Slack and Telegram, the Bearer check of the local listener, and the cron delivery guard.
+Slack and Telegram, the Bearer check of the local listener, the cron delivery guard, and the
+guard that drops kind dependency from a block of a card with no open parent.
 
 Usage: python3 scripts/test-owner-projects-plugin.py
 """
@@ -121,6 +122,7 @@ PKG = load_plugin()
 P = PKG.platforms
 H = PKG.hooks
 G = PKG.cron_guard
+B = PKG.block_guard
 API = PKG.joshu_api
 
 CALLS: list[tuple[str, str, dict | None, float]] = []
@@ -129,7 +131,7 @@ ANSWERS: dict[str, object] = {}
 
 def fake_request_json(method, path, payload=None, timeout=10.0):
     CALLS.append((method, path, payload, timeout))
-    answer = ANSWERS.get(path, {"ok": True})
+    answer = ANSWERS.get(path.split("?")[0], {"ok": True})
     if isinstance(answer, Exception):
         raise answer
     return answer
@@ -233,12 +235,17 @@ def check_project_block() -> None:
     ANSWERS[H.BLOCK_PATH] = {"ok": True, "text": "BLOCK"}
     for platform in ("joshu_sms", "joshu_inbox", "slack", "telegram", "api_server"):
         assert H.pre_llm_call(session_id="s", platform=platform, user_message="hi") == {"context": "BLOCK"}, platform
-    assert all(c[:2] == ("GET", H.BLOCK_PATH) and c[3] == 3.0 for c in CALLS)
+    # The turn also asks for the setup mention of its channel. jChat and voice (api_server) add their own.
+    assert [c[1] for c in CALLS] == [f"{H.BLOCK_PATH}?setup_mention=sms", H.BLOCK_PATH, f"{H.BLOCK_PATH}?setup_mention=slack",
+                                     f"{H.BLOCK_PATH}?setup_mention=telegram", H.BLOCK_PATH]
+    assert all(c[0] == "GET" and c[3] == 3.0 for c in CALLS)
+    assert H.setup_mention_channel("joshu_email") == "email"
     for platform in ("cron", "cli", "", "discord"):
         assert H.pre_llm_call(session_id="s", platform=platform, user_message="hi") is None, platform
     try:
         set_worker("project-chicago-trip", "owner")
         assert H.pre_llm_call(platform="cli", user_message="work the task") == {"context": "BLOCK"}
+        assert CALLS[-1][1] == H.BLOCK_PATH, "a worker makes no setup mention"
         set_worker("team-acme", "owner")
         assert H.pre_llm_call(platform="cli", user_message="team task") is None, "team work gets no block"
         set_worker("project-chicago-trip")
@@ -455,6 +462,99 @@ def check_cron_guard() -> None:
         del os.environ["HERMES_SESSION_PLATFORM"]
 
 
+def check_block_guard() -> None:
+    seen: list[tuple[str, str | None]] = []
+    answer: dict[str, object] = {"no_task": True}
+
+    def fake_waits_on_no_task(task_id, board):
+        seen.append((task_id, board))
+        if isinstance(answer["no_task"], Exception):
+            raise answer["no_task"]
+        return answer["no_task"]
+
+    real = B.waits_on_no_task
+    B.waits_on_no_task = fake_waits_on_no_task
+    os.environ["HERMES_KANBAN_TASK"] = "t_track"
+    try:
+        # No open parent: the kind is dropped, so Hermes stores a wait, not an owner question.
+        changed = B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "reason": "awaiting reply: Derek"})
+        assert changed == {"action": "modify", "args": {"kind": None}}
+        assert seen[-1] == ("t_track", None)
+        # An explicit task and board win over the env of the worker.
+        B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "task_id": "t_x", "board": "project-a", "reason": "r"})
+        assert seen[-1] == ("t_x", "project-a")
+        # An open parent or a goal-mode task: Hermes handles the call as it is.
+        answer["no_task"] = False
+        assert B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "reason": "r"}) is None
+        # Fail open when the board cannot be read, Hermes is missing, or the card is unknown.
+        answer["no_task"] = RuntimeError("db locked")
+        assert B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "reason": "r"}) is None
+        answer["no_task"] = None
+        assert B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "reason": "r"}) is None
+        # Other kinds and other tools pass without a board read.
+        count = len(seen)
+        assert B.pre_tool_call(tool_name="kanban_block", args={"reason": "awaiting reply: Derek"}) is None
+        assert B.pre_tool_call(tool_name="kanban_block", args={"kind": "needs_input", "reason": "q"}) is None
+        assert B.pre_tool_call(tool_name="kanban_complete", args={"kind": "dependency"}) is None
+        assert len(seen) == count
+        del os.environ["HERMES_KANBAN_TASK"]
+        # No task id at all: Hermes rejects the call itself.
+        assert B.pre_tool_call(tool_name="kanban_block", args={"kind": "dependency", "reason": "r"}) is None
+    finally:
+        B.waits_on_no_task = real
+        os.environ.pop("HERMES_KANBAN_TASK", None)
+    check_block_guard_board()
+
+
+def check_block_guard_board() -> None:
+    """waits_on_no_task against a stand-in of the Kanban modules of Hermes."""
+    assert B.waits_on_no_task("t_track", None) is None  # no Hermes modules
+    tasks = {"t_track": SimpleNamespace(goal_mode=False), "t_child": SimpleNamespace(goal_mode=False),
+             "t_goal": SimpleNamespace(goal_mode=True)}
+    parents = {"t_child": [("t_parent", "running")]}
+    boards: list[str | None] = []
+
+    class Conn:
+        pass
+
+    class Closing:
+        def __init__(self, board):
+            boards.append(board)
+
+        def __enter__(self):
+            return Conn()
+
+        def __exit__(self, *exc):
+            return False
+
+    kb = types.ModuleType("hermes_cli.kanban_db")
+    kb.get_task = lambda conn, task_id: tasks.get(task_id)
+    kb.unsatisfied_parents = lambda conn, task_id: parents.get(task_id, [])
+    kbc = types.ModuleType("hermes_cli.kanban_db_connect")
+    kbc.connect_closing = lambda board=None: Closing(board)
+    pkg = sys.modules.get("hermes_cli")
+    added_pkg = pkg is None
+    if added_pkg:
+        pkg = types.ModuleType("hermes_cli")
+        sys.modules["hermes_cli"] = pkg
+    sys.modules["hermes_cli.kanban_db"] = kb
+    sys.modules["hermes_cli.kanban_db_connect"] = kbc
+    setattr(pkg, "kanban_db", kb)
+    setattr(pkg, "kanban_db_connect", kbc)
+    try:
+        assert B.waits_on_no_task("t_track", "project-a") is True
+        assert boards[-1] == "project-a"
+        assert B.waits_on_no_task("t_child", None) is False
+        assert B.waits_on_no_task("t_goal", None) is False
+        assert B.waits_on_no_task("t_missing", None) is None
+    finally:
+        del sys.modules["hermes_cli.kanban_db"], sys.modules["hermes_cli.kanban_db_connect"]
+        delattr(pkg, "kanban_db")
+        delattr(pkg, "kanban_db_connect")
+        if added_pkg:
+            del sys.modules["hermes_cli"]
+
+
 # PlatformEntry fields of Hermes v0.23.5 (gateway/platform_registry.py); an unknown key raises there.
 PLATFORM_ENTRY_FIELDS = {
     "name", "label", "adapter_factory", "check_fn", "validate_config", "ensure_deps_fn", "is_connected",
@@ -487,7 +587,7 @@ def check_register() -> None:
     email_hint = platforms_seen["joshu_email"]["platform_hint"]
     assert "exactly one reply" in email_hint and "same email thread" in email_hint
     assert "do not say that the owner can leave" in email_hint
-    assert hooks_seen == ["pre_llm_call", "pre_gateway_dispatch", "pre_tool_call"]
+    assert hooks_seen == ["pre_llm_call", "pre_gateway_dispatch", "pre_tool_call", "pre_tool_call"]
     inbox_hint = platforms_seen["joshu_inbox"]["platform_hint"]
     assert "owner inbox" in inbox_hint and "task id" in inbox_hint
     assert "exactly as the worker wrote it" in inbox_hint and "add nothing" in inbox_hint
@@ -510,6 +610,7 @@ if __name__ == "__main__":
     check_slack_dispatch_and_record()
     check_listener()
     check_cron_guard()
+    check_block_guard()
     check_register()
     check_no_stdout()
     print("test-owner-projects-plugin: ok")

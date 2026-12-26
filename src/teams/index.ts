@@ -5,11 +5,10 @@ import { resolveJoshuAvatarUrl, resolveJoshuIdentity } from "../joshuIdentity.js
 import { resolveJoshuFilesPaths } from "../joshuFilesPaths.js";
 import { syncHermesOwnerTimezone } from "../hermesOwnerTimezone.js";
 import { getOwnerTimeAnchor, resolveOwnerTimezone } from "../ownerLocalTime.js";
-import { sendOwnerText } from "../ownerTextChannel.js";
-import { isOwnerProjectsEnabled, ownerTasksService, setOwnerTasksTeamNotice } from "../ownerTasks/index.js";
+import { ownerTasksService, setOwnerTasksTeamNotice } from "../ownerTasks/index.js";
 import { enqueueOwnerMessage } from "../proactive/ownerOutbox.js";
-import { proactiveResolveSessionKey, resolveProactiveOwnerReply } from "../proactive/resolveOwnerReply.js";
-import { ownerLocalDateString, readProactiveState, recordOwnerQuestionText, writeProactiveState } from "../proactive/state.js";
+import { resolveProactiveOwnerReply } from "../proactive/resolveOwnerReply.js";
+import { ownerLocalDateString, readProactiveState, rememberNudgedTask, writeProactiveState } from "../proactive/state.js";
 import { fetchCompanionAvatar } from "./avatar.js";
 import { boxPublicBaseUrl, MembershipStore, teamsDir, type FetchLike } from "./membership.js";
 import { TeamRoomStore } from "./roomStore.js";
@@ -40,7 +39,6 @@ export function teamService(
       const avatar = await fetchCompanionAvatar(resolveJoshuAvatarUrl(identity));
       return { ownerName: identity.owner.displayName, companionName: identity.name, ...(avatar ? { avatar } : {}) };
     },
-    sendText: (input) => sendOwnerText(projectRoot, input),
     cron: callCronBridge,
     kanban: callKanbanBridge,
     standupModel: hooks.standupModel,
@@ -54,18 +52,16 @@ export function teamService(
       const out = await syncHermesOwnerTimezone(resolveOwnerTimezone(projectRoot));
       if (!out.ok) console.warn(`[teams] Hermes time zone sync failed: ${out.error}`);
     },
-    recordOwnerQuestion: (nudge) => writeProactiveState(recordOwnerQuestionText(readProactiveState(projectRoot), nudge), projectRoot),
+    recordOwnerQuestion: (nudge) => writeProactiveState(rememberNudgedTask(readProactiveState(projectRoot), nudge), projectRoot),
     resolveOwnerReply: ({ taskId, board, body }) =>
       resolveProactiveOwnerReply({
         body,
         filesRoot: resolveJoshuFilesPaths(projectRoot)?.filesRoot ?? projectRoot,
         projectRoot,
-        sessionKey: proactiveResolveSessionKey(taskId),
         taskId,
         board,
       }),
     now: () => new Date(),
-    ownerProjects: () => isOwnerProjectsEnabled(),
     enqueueOwnerMessage: (input) => enqueueOwnerMessage(projectRoot, input),
     ensureTeamProject: async (slug) => {
       const board = teamBoardSlug(slug);
@@ -73,7 +69,7 @@ export function teamService(
       if (!made.ok) throw new Error(made.error);
     },
   });
-  if (isOwnerProjectsEnabled() && !teamNoticeSet) {
+  if (!teamNoticeSet) {
     teamNoticeSet = true;
     // Change owner-projects (task 2.5): when the owner deletes a task that a team asked for, the
     // companion says so in the team room.

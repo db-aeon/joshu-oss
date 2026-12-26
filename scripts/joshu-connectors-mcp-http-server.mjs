@@ -19,7 +19,7 @@ import {
   defaultMcpToolPolicy,
   mcpToolPolicyFromApi,
 } from "./lib/mcp-tool-policy.mjs";
-import { handleTeamTool, normalizeTeamToolName, teamToolsFor } from "./lib/team-mcp.mjs";
+import { handleTeamTool, normalizeTeamToolName, TEAM_TOOLS } from "./lib/team-mcp.mjs";
 
 const PORT = Number.parseInt(process.env.JOSHU_CONNECTORS_MCP_PORT || "8795", 10);
 const HOST = process.env.JOSHU_CONNECTORS_MCP_HOST?.trim() || "127.0.0.1";
@@ -240,7 +240,8 @@ const TOOLS = [
   },
   {
     name: "connectors_status",
-    description: "Last sync times and connector availability on this box.",
+    description:
+      "Last sync times and connector availability on this box. `connectedApps` lists every app that the owner connected, also the apps with no joshu-connectors tool (for example slack, googledrive, notion). Read those apps with the Composio tools: find the tool with COMPOSIO_SEARCH_TOOLS, then run it with COMPOSIO_MULTI_EXECUTE_TOOL. `connectedApps: null` means that the list is not available now, not that no app is connected.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -322,7 +323,7 @@ const TOOLS = [
         ownerOkQuestion: {
           type: "boolean",
           description:
-            "true on the owner-OK question of ea-mail-ingress (step 5d). Joshu checks the thread at send time and answers owner_ok_not_needed when the thread is already authorized or the owner was already asked: then send nothing more and file only.",
+            "true on the owner-OK question of ea-mail-ingress (step 5d). Joshu checks the thread and its mail track at send time and answers owner_ok_not_needed when the thread is already authorized or the owner was already asked about the matter: then send nothing more and file only.",
         },
         kanbanTaskId: {
           type: "string",
@@ -495,7 +496,7 @@ const TOOLS = [
   {
     name: "google_calendar_create_event",
     description:
-      "Create an event on an owner Google calendar (book a meeting, add a hold). Check google_calendar_find_free_slots first. Joshu picks the calendar account that can write calendarId (owner or writer access), so personal, work, and shared calendars all work. For a flight, give the departure airport timezone and the arrival airport endTimezone. Video link: a remote meeting gets Google Meet. When createMeetingRoom is omitted, Joshu adds Meet when the event has guests and no location; put a street address or another meeting link (Zoom, Teams) in location, or set createMeetingRoom false for a phone call. The response has event.meetLink. Guests: list the other people only. When the event has guests, Joshu adds the owner (the email of the calendar account that writes the event), because Google does not put the organizer on the guest list. Use this for every booking, also when the request came from SMS, X, LinkedIn, or Slack DMs. Do not use the Composio Tool Router (it cannot choose the calendar account) or the browser (a calendar.google.com template link makes no Meet link). Gated by the action guard: if the owner denies, do not retry.",
+      "Create an event on an owner Google calendar (book a meeting, add a hold). Check google_calendar_find_free_slots first. Guests must accept the time first: create an event with guests only when, for each guest other than the owner, the guest (or a person who schedules for the guest) agreed to this time in a message you can read, or you read the calendar of the guest and the time is free, or the owner said to send the invite without the answer of that guest. An invite is not a question: do not book to ask. One meeting gets one event: look for an event of this meeting first (google_calendar_list_events), and when a time that a guest offered is busy, read the busy event before you pick another time, because it can be this meeting. Joshu picks the calendar account that can write calendarId (owner or writer access), so personal, work, and shared calendars all work. For a flight, give the departure airport timezone and the arrival airport endTimezone. Video link: a remote meeting gets Google Meet. When createMeetingRoom is omitted, Joshu adds Meet when the event has guests and no location; put a street address or another meeting link (Zoom, Teams) in location, or set createMeetingRoom false for a phone call. The response has event.meetLink. Guests: list the other people only. When the event has guests, Joshu adds the owner (the email of the calendar account that writes the event), because Google does not put the organizer on the guest list. Use this for every booking, also when the request came from SMS, X, LinkedIn, or Slack DMs. Do not use the Composio Tool Router (it cannot choose the calendar account) or the browser (a calendar.google.com template link makes no Meet link). Gated by the action guard: if the owner denies, do not retry.",
     inputSchema: {
       type: "object",
       properties: {
@@ -538,7 +539,7 @@ const TOOLS = [
   {
     name: "google_calendar_update_event",
     description:
-      "Change an event on an owner Google calendar: move the time, change the title, guests, or place, add a Google Meet link (createMeetingRoom true), or show the event as busy or free (transparency). Only the given fields change; attendees replaces the guest list, so read the guests first with google_calendar_get_event; Joshu keeps the owner on a new guest list. calendarId + eventId come from google_calendar_list_events. Joshu picks the calendar account that can write calendarId. Set sendUpdates all when guests must get the change (for example a new Meet link). Gated by the action guard: if the owner denies, do not retry.",
+      "Change an event on an owner Google calendar: move the time, change the title, guests, or place, add a Google Meet link (createMeetingRoom true), or show the event as busy or free (transparency). Move an event with guests only to a time that each guest accepts: the guest (or a person who schedules for the guest) agreed to the new time, or you read the calendar of the guest and the time is free, or the owner said to move it without the answer of that guest. An invite is not a question. One meeting gets one event: when a meeting moves, move its event with this tool and do not create a second event. Only the given fields change; attendees replaces the guest list, so read the guests first with google_calendar_get_event; Joshu keeps the owner on a new guest list. calendarId + eventId come from google_calendar_list_events. Joshu picks the calendar account that can write calendarId. Set sendUpdates all when guests must get the change (for example a new Meet link). Gated by the action guard: if the owner denies, do not retry.",
     inputSchema: {
       type: "object",
       properties: {
@@ -763,7 +764,7 @@ const TOOLS = [
   {
     name: "scheduling_create_meeting_task",
     description:
-      "Create a meeting task on Kanban board ea-scheduling (Joshu bridge). Required from ingress — never use kanban_create for meetings.",
+      "Create a meeting task on Kanban board ea-scheduling (Joshu bridge). Required from ingress — never use kanban_create for meetings. When the answer has action held_by_task, a task of the owner holds this thread and already has the meeting: no meeting task was made, task_id and board name that task. Then make no meeting task and send no email; hand the email to that task with mail_handoff_track_task if you have not done so, and file the email only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -851,28 +852,6 @@ const TOOLS = [
     },
   },
   {
-    name: "owner_reply_create_task",
-    description:
-      "Create a ready owner_reply task on ea-owner-reply (Joshu bridge). Only when the ingress card says owner_reply_eligible: true (a box with owner projects off); with owner projects on, Joshu answers 410 owner_reply_retired. Never use kanban_create. Idempotent per thread_id (returns existing_thread).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        messageId: { type: "string", description: "Ingress message_id (idempotency)" },
-        sourcePath: { type: "string", description: "Relative mail mirror path under JOSHU_FILES_ROOT" },
-        threadId: {
-          type: "string",
-          description: "Mail thread id — Joshu returns existing open owner_reply on same thread",
-        },
-        provider: { type: "string", description: "nylas (agent inbox)" },
-        subject: { type: "string" },
-        from: { type: "string", description: "From header — must be the owner" },
-        title: { type: "string" },
-        body: { type: "string" },
-      },
-      required: ["messageId", "sourcePath"],
-    },
-  },
-  {
     name: "owner_reply_handoff_task",
     description:
       "Ingress match: deliver new mail to an owner_reply task — append source_path, comment, unblock if blocked.",
@@ -955,7 +934,7 @@ const TOOLS = [
   {
     name: "mail_handoff_track_task",
     description:
-      "Mail ingress match: deliver new mail to an existing track on project-<slug> — append source_path + mail_handoff. Wakes the worker of the track if the track was blocked (unblock) or done (reopen); then evaluation_queued: true.",
+      "Mail ingress match: deliver new mail to an existing track on project-<slug> — append source_path + mail_handoff. Wakes the worker of the track if the track was blocked (unblock) or done (reopen); then evaluation_queued: true. When the answer has thread_holder: true, the Kanban task is a task of the owner and now holds this thread: its work continues with the email. Then file the email only: make no meeting task (no scheduling_create_meeting_task), send no email, and do not tell the owner about it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1244,27 +1223,8 @@ async function loadMcpToolPolicy() {
   return cachedMcpToolPolicy;
 }
 
-/** Switch JOSHU_OWNER_PROJECTS of the box, read from Joshu and kept for one minute. */
-let ownerProjectsCache = { at: 0, enabled: false };
-
-async function ownerProjectsEnabled() {
-  if (Date.now() - ownerProjectsCache.at < 60_000) return ownerProjectsCache.enabled;
-  let enabled = false;
-  try {
-    const res = await fetch(`${JOSHU_BASE}/api/owner-projects/status`);
-    enabled = res.ok && (await res.json())?.enabled === true;
-  } catch {
-    enabled = false;
-  }
-  ownerProjectsCache = { at: Date.now(), enabled };
-  return enabled;
-}
-
 async function handleTool(name, args) {
   if (OWNER_PROJECTS_TOOL_NAMES.has(name)) {
-    if (!(await ownerProjectsEnabled())) {
-      return { content: [{ type: "text", text: "Owner projects are off on this box." }], isError: true };
-    }
     const out = await handleOwnerProjectsTool(name, args, { post: joshuPost, get: joshuGet });
     return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
   }
@@ -1609,19 +1569,6 @@ async function handleTool(name, args) {
     const out = await joshuGet(`/api/ea/owner-reply/tasks${qs}`);
     return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
   }
-  if (name === "owner_reply_create_task") {
-    const out = await joshuPost("/api/ea/owner-reply/tasks", {
-      messageId: args?.messageId ?? args?.message_id,
-      sourcePath: args?.sourcePath ?? args?.source_path,
-      threadId: args?.threadId ?? args?.thread_id,
-      provider: args?.provider,
-      subject: args?.subject,
-      from: args?.from,
-      title: args?.title,
-      body: args?.body,
-    });
-    return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
-  }
   if (name === "owner_reply_handoff_task") {
     const taskId = args?.taskId ?? args?.task_id;
     if (!taskId) throw new Error("taskId required");
@@ -1818,9 +1765,7 @@ async function createMcpServer() {
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const policy = await loadMcpToolPolicy();
-    const tools = TOOLS.filter((t) => !connectorsToolBlockReason(t.name, policy));
-    if (await ownerProjectsEnabled()) tools.push(...OWNER_PROJECTS_TOOLS);
-    return { tools };
+    return { tools: [...TOOLS.filter((t) => !connectorsToolBlockReason(t.name, policy)), ...OWNER_PROJECTS_TOOLS] };
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -1845,7 +1790,7 @@ async function createMcpServer() {
 /** Team MCP of one team (scripts/lib/team-mcp.mjs). */
 async function createTeamMcpServer(slug) {
   const server = new Server({ name: `joshu-team-${slug}`, version: "1.0.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: teamToolsFor({ ownerProjects: await ownerProjectsEnabled() }) }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TEAM_TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       const name = normalizeTeamToolName(request.params.name);
@@ -1926,6 +1871,8 @@ async function main() {
       ok: ready,
       ready,
       service: "joshu-connectors-mcp",
+      // The MCP supervisor compares the PID to tell a new process from a slow answer.
+      pid: process.pid,
       joshu: { ok: joshu.ok, base: JOSHU_BASE, detail: joshu.detail || undefined },
     });
   });

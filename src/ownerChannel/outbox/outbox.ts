@@ -1,8 +1,7 @@
 /**
  * Owner outbox: every result or question the owner still has to hear, plus where
  * the owner is reachable right now. The realtime-goal broker keeps its outbox in
- * the realtime-goals state file; while switch JOSHU_OWNER_PROJECTS is on, items
- * about tasks live in their own file (OwnerProjectsOutboxStore in store.ts).
+ * the realtime-goals state file; items about tasks live in their own file (OwnerProjectsOutboxStore in store.ts).
  * Both use serialized transactions on one JSON state.
  *
  * Delivery decisions are in outboxPolicy.ts (realtime goals) and taskPolicy.ts
@@ -33,6 +32,7 @@ import {
   type RealtimeGoalRecord,
   type RealtimeGoalState,
   type RealtimeGoalVoiceCallbackOutcome,
+  isTaskQuestion,
   type OwnerMessageKind,
   type OwnerOutboxTaskFields,
 } from "./types.js";
@@ -985,6 +985,22 @@ export class OwnerOutbox {
       .filter((item) => isOpen(item) && item.task?.jchatVisible)
       .filter((item) => !item.smsPending && !(ms(item.lease?.until) > now) && !item.task?.handoff)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /**
+   * Questions and nudges of tasks that jChat shows or showed. A newer question of the task replaces
+   * an older question or nudge, and a newer nudge replaces an older nudge.
+   */
+  async jchatQuestions(): Promise<OwnerOutboxItem[]> {
+    const all = (await this.store.read()).outbox ?? [];
+    return all.filter((item, index) => {
+      const task = item.task;
+      if (!task?.jchatVisible || !isTaskQuestion(item)) return false;
+      if (!isOpen(item) && !(item.state === "heard" && item.heard?.via === "surface")) return false;
+      return !all
+        .slice(index + 1)
+        .some((later) => later.task?.taskId === task.taskId && (later.task.kind === "question" || later.task.kind === task.kind));
+    });
   }
 
   /** Drop finished items after the retention window. */

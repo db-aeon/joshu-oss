@@ -112,7 +112,7 @@ No config rewrite, no gateway restart. Joshu's own CDP use (live frame, window
 fill) keeps the direct URL.
 
 Independently, automatic gateway restarts (MCP catalog reload, LLM env sync,
-takeover) now wait while Hermes turns are in flight or the owner is on a live
+takeover) now wait while a turn runs on any channel or the owner is on a live
 call, for up to 10 minutes (`deferGatewayRestartIfBusy` in
 [`hermesApi.ts`](../src/hermesApi.ts)); the 30 s watchdog retries pending ones.
 
@@ -305,9 +305,9 @@ Cloud alive after the owner leaves — agent lock is unchanged until complete/ca
 **Only the owner ends a handoff:** the owner taps **I'm done** on the mobile link, or writes to the
 companion that they are done, and the companion calls **`browser_handoff_complete`**. Joshu refuses that
 call with `owner_not_confirmed` unless a message of the owner started the turn after the handoff was
-made. A handoff that shows the wrong page ends with **`browser_handoff_cancel`**. The SMS preflight
-(`ownerHandoffConfirm.ts`) completes a pending handoff of the same SMS session before the agent's turn,
-but since Hermes v0.23 the session keys do not match, so the owner SMS reaches the companion as a turn.
+made. A handoff that shows the wrong page ends with **`browser_handoff_cancel`**. A text
+message of the owner starts a turn of the companion, like a message on each other channel. The text does
+not complete the handoff by itself.
 
 **SMS continuation:** [`src/browserHandoff/smsContinue.ts`](../src/browserHandoff/smsContinue.ts) must use the **Joshu process singleton** `HermesApiRunner` from [`src/server.ts`](../src/server.ts) (passed through [`registerBrowserHandoffRoutes`](../src/browserHandoff/routes.ts)). Do **not** construct a second `HermesApiRunner` in the handoff path — an orphan runner sees a healthy `:8642` but does not own `this.gateway`, so `ensureApiServer()` logs `replacing existing Hermes gateway with current process env`, SIGTERMs the live gateway, and the in-flight chat stream aborts with **`terminated`**.
 

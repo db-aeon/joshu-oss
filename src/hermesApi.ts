@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { resolveBoxSecret } from "./boxSecrets/resolve.js";
+import { gatewayStartFinished, readActiveGatewayTurns } from "./jchat/gatewaySocket.js";
 import { pidRunsCommand } from "./pidFile.js";
 import { provisionEnvTrim } from "./provisionInstanceEnv.js";
 import { youAccess } from "./research/pipeline/you.js";
@@ -40,7 +41,7 @@ import {
   ingressSweepAgeHours,
   runIngressSweepOnce,
 } from "./ea/ingressSweep.js";
-import { toolsetsWithComposio } from "./composioHermesMcpPolicy.js";
+import { JOSHU_CONNECTORS_TOOLSET, toolsetsWithComposio, withCurrentToolsetNames } from "./composioHermesMcpPolicy.js";
 import { anyMeteredProviderRelayConfigured, fetchUsageSummaryFromCp } from "./meteredProviders/config.js";
 import { ensureContentCache } from "./contentRouter/store.js";
 import {
@@ -53,7 +54,6 @@ import { isActionGuardEnabled, loadActionGuardPolicy, resolveComposioMcpGuardPro
 import { resolveEnvWithLocalFallback } from "./safetySettings/localEnv.js";
 import { buildHermesMessagingDotenvEntries } from "./hermesMessagingEnv.js";
 import { syncJoshuSlackSuggestedPrompts } from "./hermesSlackSetup.js";
-import { isOwnerProjectsEnabled } from "./ownerTasks/switch.js";
 import { resolveOwnerCaller } from "./telephoneSettings/resolve.js";
 import {
   probeMcpHttpHealth,
@@ -61,13 +61,13 @@ import {
   waitForJoshuMcpDependencies,
 } from "./mcpDependencyHealth.js";
 import { buildOwnerTimeSystemMessage } from "./ownerLocalTime.js";
+import { reviewerPolicy } from "./ownerPrompts/reviewerPolicy.js";
 import { readAgentProfile } from "./nylas/profile.js";
 import { isValidIanaTimezone, normalizeIanaTimezone } from "./ianaTimezone.js";
 import { sanitizeHermesMcpServers } from "./hermesMcpAllowlist.js";
 import { syncTeamMcpServers, teamSlugsSync } from "./teams/hermesConfig.js";
 
 const execFile = promisify(execFileCb);
-const HERMES_GATEWAY_PID_FILE = path.join(homedir(), ".hermes", "gateway.pid");
 /** The command line of the Hermes gateway that startGateway spawns. */
 const HERMES_GATEWAY_COMMAND = /hermes.*gateway run/;
 const MAX_HISTORY_MESSAGES = 12;
@@ -96,17 +96,12 @@ import {
 } from "./joshuOpenRouterDefaults.js";
 import { isJoshuHindsightEnabled } from "./hindsightHealth.js";
 import { hermesUpgradeBackupFailure } from "./joshuStateDir.js";
+import { officeSecret } from "./office/officeEditor.js";
 
 const DEFAULT_JOSHU_HERMES_MODEL = JOSHU_OPENROUTER_DEFAULT_MODEL;
 const DEFAULT_JOSHU_HERMES_PROVIDER = "openrouter";
 const DEFAULT_JOSHU_HERMES_TOOLSETS =
-  '["mcp-gbrain", "mcp-joshu-connectors", "kanban", "hermes-cli", "browser", "joshu-desktop", "joshu-app-gui", "joshu-browser-handoff", "joshu-realtime-goals", "joshu-research", "joshu-skill-harness"]';
-
-/** The default toolsets; without joshu-realtime-goals while JOSHU_OWNER_PROJECTS is on (change owner-projects). */
-function defaultJoshuHermesToolsets(): string {
-  if (!isOwnerProjectsEnabled()) return DEFAULT_JOSHU_HERMES_TOOLSETS;
-  return JSON.stringify(parseToolsets(DEFAULT_JOSHU_HERMES_TOOLSETS).filter((name) => name !== REALTIME_GOALS_PLUGIN));
-}
+  '["mcp-gbrain", "mcp-joshu_connectors", "kanban", "hermes-cli", "browser", "joshu-desktop", "joshu-app-gui", "joshu-browser-handoff", "joshu-research", "joshu-skill-harness"]';
 /** Cap concurrent Hermes cron agent runs (env > config.yaml > unbounded in upstream Hermes). */
 const DEFAULT_JOSHU_HERMES_CRON_MAX_PARALLEL = 2;
 
@@ -178,9 +173,9 @@ export async function applyComposioMcpToHermesConfig(endpoint: ComposioMcpEndpoi
   config.mcp_servers = mcpServers;
   if (applyMcpServerAllowlist(config)) changed = true;
 
-  let toolsets = parseToolsets(config.toolsets);
-  if (toolsets.length === 0) toolsets = parseToolsets(envString("JOSHU_HERMES_TOOLSETS", defaultJoshuHermesToolsets()));
-  if (toolsets.length === 0) toolsets = ["mcp-gbrain", "mcp-joshu-connectors", "kanban", "hermes-cli", "browser"];
+  let toolsets = withCurrentToolsetNames(parseToolsets(config.toolsets));
+  if (toolsets.length === 0) toolsets = withCurrentToolsetNames(parseToolsets(envString("JOSHU_HERMES_TOOLSETS", DEFAULT_JOSHU_HERMES_TOOLSETS)));
+  if (toolsets.length === 0) toolsets = ["mcp-gbrain", JOSHU_CONNECTORS_TOOLSET, "kanban", "hermes-cli", "browser"];
 
   const orderedToolsets = toolsetsWithComposio(toolsets, composioSessionActive);
   if (JSON.stringify(parseToolsets(config.toolsets)) !== JSON.stringify(orderedToolsets)) {
@@ -264,19 +259,43 @@ export function syncHermesReviewNotifications(config: ConfigRecord): boolean {
   return true;
 }
 
+/**
+ * Hermes `tools.connectors.enabled` and `nous.guest`: always false (change hermes-builtin-connectors-off).
+ * Hermes has connectors of its own (tool `manage_connections` and the tools `connectors__<app>__<tool>`).
+ * They run through the tool gateway of Nous and are on by default. They do not see the accounts that the
+ * owner connected in the Connectors app, so the companion said that a connected app is not connected, and
+ * their calls do not pass the Composio MCP guard. `nous.guest: false` stops Hermes from making an anonymous
+ * Nous account for them, and Hermes ignores one that it made before.
+ * Returns true when the config changed.
+ */
+export function syncHermesBuiltinConnectorsOff(config: ConfigRecord): boolean {
+  const tools = asRecord(config.tools);
+  const connectors = asRecord(tools.connectors);
+  const nous = asRecord(config.nous);
+  if (connectors.enabled === false && nous.guest === false) return false;
+  config.tools = { ...tools, connectors: { ...connectors, enabled: false } };
+  config.nous = { ...nous, guest: false };
+  return true;
+}
+
 /** Plugin of change owner-prompt-store: approval transport `joshu` and its hooks. */
 export const OWNER_PROMPTS_PLUGIN = "joshu-owner-prompts";
 /** Approval timeout of Hermes in seconds (design.md of change owner-prompt-store, decision 7). */
 export const OWNER_PROMPT_APPROVAL_TIMEOUT_S = 300;
 
 /**
- * Every Hermes approval prompt goes to the owner prompt store (change owner-prompt-store, design.md,
- * decision 7): `security.approval.transport: joshu`, `security.approval.transport_fallback: deny`
- * (a broken transport denies, and no built-in prompt shows where nobody sees it),
- * `approvals.timeout: 300`, and plugin joshu-owner-prompts in `plugins.enabled`. Leaves
- * `approvals.mode` as it is. Changes `config` in place.
+ * The approval settings of every box. Each Hermes approval prompt goes to the owner prompt store
+ * (change owner-prompt-store, design.md, decision 7): `security.approval.transport: joshu`,
+ * `security.approval.transport_fallback: deny` (a broken transport denies, and no built-in prompt
+ * shows where nobody sees it), `approvals.timeout: 300`, and plugin joshu-owner-prompts in
+ * `plugins.enabled`. The command reviewer looks at each flagged command first, with the reviewer
+ * policy of Joshu (change plain-approvals, design.md, decision 1): `approvals.mode: smart` and
+ * `approvals.smart_policy`. Changes `config` in place.
  */
-export function syncOwnerPromptApprovalConfig(config: ConfigRecord): { changed: boolean; pluginsChanged: boolean } {
+export function syncOwnerPromptApprovalConfig(
+  config: ConfigRecord,
+  policy = reviewerPolicy(),
+): { changed: boolean; pluginsChanged: boolean } {
   let changed = false;
   let pluginsChanged = false;
   const security = asRecord(config.security);
@@ -289,8 +308,13 @@ export function syncOwnerPromptApprovalConfig(config: ConfigRecord): { changed: 
     changed = true;
   }
   const approvals = asRecord(config.approvals);
-  if (approvals.timeout !== OWNER_PROMPT_APPROVAL_TIMEOUT_S) {
-    approvals.timeout = OWNER_PROMPT_APPROVAL_TIMEOUT_S;
+  for (const [key, value] of [
+    ["mode", "smart"],
+    ["smart_policy", policy],
+    ["timeout", OWNER_PROMPT_APPROVAL_TIMEOUT_S],
+  ] as const) {
+    if (approvals[key] === value) continue;
+    approvals[key] = value;
     config.approvals = approvals;
     changed = true;
   }
@@ -657,12 +681,47 @@ export function syncSkillHarnessPlugin(
   return enablePluginAndToolset(config, toolsets, SKILL_HARNESS_PLUGIN);
 }
 
-/** Plugin of the realtime-goal broker; it leaves the box while JOSHU_OWNER_PROJECTS is on. */
+/** Plugin of change public-apps: the eight tools public_app_* of the companion. */
+export const PUBLIC_APPS_PLUGIN = "joshu-public-apps";
+
+/**
+ * joshu-public-apps in `plugins.enabled` and in the global `toolsets` (which workers use), so the
+ * companion can make and change a public app from a chat and from a task. Changes `config` and
+ * `toolsets` in place.
+ */
+export function syncPublicAppsPlugin(
+  config: ConfigRecord,
+  toolsets: string[],
+): { changed: boolean; pluginsChanged: boolean } {
+  return enablePluginAndToolset(config, toolsets, PUBLIC_APPS_PLUGIN);
+}
+
+/** Plugin of change office-companion-edits: tools office_read and office_suggest for the open Office file. */
+export const OFFICE_PLUGIN = "joshu-office";
+
+/** A box without the office editor (JOSHU_OFFICE_EDITOR=0) has no secret, and gets no Office tools. */
+export function isOfficeEditorOn(): boolean {
+  return officeSecret() !== null;
+}
+
+/**
+ * `plugins.enabled` is enough: Hermes gives the toolset of an enabled plugin to each jChat session, and the
+ * Office panel uses the chat of jChat. Elsewhere the tools answer that no file is open in Office.
+ */
+export function syncOfficePlugin(config: ConfigRecord, on = isOfficeEditorOn()): boolean {
+  const plugins = asRecord(config.plugins);
+  const before = asStringArray(plugins.enabled);
+  const enabled = before.filter((name) => on || name !== OFFICE_PLUGIN);
+  if (on && !enabled.includes(OFFICE_PLUGIN)) enabled.push(OFFICE_PLUGIN);
+  if (JSON.stringify(enabled) === JSON.stringify(before)) return false;
+  config.plugins = { ...plugins, enabled };
+  return true;
+}
+
+/** Plugin of the realtime-goal broker. Joshu takes it out of the Hermes config of each box. */
 export const REALTIME_GOALS_PLUGIN = "joshu-realtime-goals";
 /** Plugin of change owner-projects: platforms joshu_sms, joshu_email, and joshu_inbox, and the owner hooks. */
 export const OWNER_PROJECTS_PLUGIN = "joshu-owner-projects";
-/** Hermes platforms of plugin joshu-owner-projects (joshu_email: change owner-email-companion-turn). */
-export const OWNER_PROJECTS_PLATFORMS = ["joshu_sms", "joshu_email", "joshu_inbox"] as const;
 /** Chat platforms of the owner that get the gateway settings of design decision 8. */
 export const OWNER_CHAT_PLATFORMS = ["joshu_sms", "joshu_email", "joshu_inbox", "slack", "telegram"] as const;
 /**
@@ -672,30 +731,27 @@ export const OWNER_CHAT_PLATFORMS = ["joshu_sms", "joshu_email", "joshu_inbox", 
 export const OWNER_EMAIL_HOME_CHAT = "owner-email";
 
 /**
- * Plugin list and toolsets for switch JOSHU_OWNER_PROJECTS (change owner-projects, tasks 4.1 and 4.6).
- * On: plugin joshu-owner-projects is in `plugins.enabled`, and joshu-realtime-goals leaves
- * `plugins.enabled`, the global `toolsets` (changed in place), and every `platform_toolsets` list.
- * Off: joshu-owner-projects leaves `plugins.enabled` when a rollback left it there; the rest of the
- * config is not touched, so a box that never had the switch on gets no change.
+ * Plugin list and toolsets of owner projects (change owner-projects, tasks 4.1 and 4.6): plugin
+ * joshu-owner-projects is in `plugins.enabled`, and joshu-realtime-goals, which an older release
+ * wrote, leaves `plugins.enabled`, the global `toolsets` (changed in place), and every
+ * `platform_toolsets` list.
  */
 export function syncOwnerProjectsPlugins(
   config: ConfigRecord,
   toolsets: string[],
-  enabled: boolean,
 ): { changed: boolean; pluginsChanged: boolean } {
   let changed = false;
   let pluginsChanged = false;
   const plugins = asRecord(config.plugins);
   const before = asStringArray(plugins.enabled);
-  let after = before.filter((name) => name !== (enabled ? REALTIME_GOALS_PLUGIN : OWNER_PROJECTS_PLUGIN));
-  if (enabled && !after.includes(OWNER_PROJECTS_PLUGIN)) after = [...after, OWNER_PROJECTS_PLUGIN];
+  let after = before.filter((name) => name !== REALTIME_GOALS_PLUGIN);
+  if (!after.includes(OWNER_PROJECTS_PLUGIN)) after = [...after, OWNER_PROJECTS_PLUGIN];
   if (JSON.stringify(before) !== JSON.stringify(after)) {
     plugins.enabled = after;
     config.plugins = plugins;
     changed = true;
     pluginsChanged = true;
   }
-  if (!enabled) return { changed, pluginsChanged };
   const index = toolsets.indexOf(REALTIME_GOALS_PLUGIN);
   if (index >= 0) {
     toolsets.splice(index, 1);
@@ -747,8 +803,7 @@ export function ownerHomeChannelsFromBox(projectRoot = process.cwd()): OwnerHome
 }
 
 /**
- * Gateway settings for the owner channels (change owner-projects, task 4.5, design decision 8). Only
- * while switch JOSHU_OWNER_PROJECTS is on:
+ * Gateway settings for the owner channels (change owner-projects, task 4.5, design decision 8):
  * - `display.busy_input_mode: queue`: a second message waits for the running reply.
  * - `streaming.enabled: true`, with `display.platforms.<p>.streaming: false` for joshu_sms,
  *   joshu_email, joshu_inbox, slack, and telegram, so that only jChat streams.
@@ -756,34 +811,14 @@ export function ownerHomeChannelsFromBox(projectRoot = process.cwd()): OwnerHome
  * - `gateway_restart_notification: false` and a home channel for the owner chat platforms: no restart notice
  *   and no "No home channel is set" notice to the owner.
  * - `strict_mention` for Slack channels: the companion answers a channel message only on a mention.
- * Each key is set only when its value differs, so a second sync writes nothing. With the switch off,
- * nothing new is written; the two platforms of the plugin leave the config when a rollback left them.
+ * Each key is set only when its value differs, so a second sync writes nothing.
  * Returns true when the config changed.
  */
 export function syncOwnerProjectsGatewaySettings(
   config: ConfigRecord,
-  opts: { enabled: boolean; homeChannels?: OwnerHomeChannels },
+  opts: { homeChannels?: OwnerHomeChannels } = {},
 ): boolean {
   let changed = false;
-  if (!opts.enabled) {
-    if (config.platforms && typeof config.platforms === "object") {
-      const platforms = asRecord(config.platforms);
-      for (const name of OWNER_PROJECTS_PLATFORMS) {
-        if (name in platforms) {
-          delete platforms[name];
-          changed = true;
-        }
-      }
-    }
-    const displayPlatforms = asRecord(asRecord(config.display).platforms);
-    for (const name of OWNER_PROJECTS_PLATFORMS) {
-      if (name in displayPlatforms) {
-        delete displayPlatforms[name];
-        changed = true;
-      }
-    }
-    return changed;
-  }
   const homes: Record<string, string> = { ...(opts.homeChannels ?? {}), joshu_inbox: "owner", joshu_email: OWNER_EMAIL_HOME_CHAT };
 
   const display = asRecord(config.display);
@@ -830,12 +865,10 @@ export function syncOwnerProjectsGatewaySettings(
  */
 export function syncInteractivePlatformKanbanToolsets(
   config: ConfigRecord,
-  ownerProjects = isOwnerProjectsEnabled(),
   browserAgent = true,
 ): boolean {
   const platformToolsets = asRecord(config.platform_toolsets);
   let changed = false;
-  // With switch JOSHU_OWNER_PROJECTS on, joshu-realtime-goals leaves the box (change owner-projects, 4.6).
   // A box on Browser Use Cloud has no local browser agent (change worker-browsers): `browserAgent`
   // is false there, and the toolset of the plugin leaves the platforms.
   const required = [
@@ -844,9 +877,9 @@ export function syncInteractivePlatformKanbanToolsets(
     "joshu-app-gui",
     "joshu-browser-handoff",
     ...(browserAgent ? ["joshu-browser-agent"] : []),
-    ...(ownerProjects ? [] : [REALTIME_GOALS_PLUGIN]),
     "joshu-research",
     SKILL_HARNESS_PLUGIN,
+    PUBLIC_APPS_PLUGIN,
   ];
   for (const platform of INTERACTIVE_HERMES_PLATFORMS) {
     const existing = asStringArray(platformToolsets[platform]);
@@ -854,7 +887,7 @@ export function syncInteractivePlatformKanbanToolsets(
     const desired = (existing.length > 0 ? [...existing] : ["hermes-api-server"]).filter(
       (name) =>
         name !== RETIRED_LAST30DAYS_PLUGIN &&
-        !(ownerProjects && name === REALTIME_GOALS_PLUGIN) &&
+        name !== REALTIME_GOALS_PLUGIN &&
         !(!browserAgent && name === "joshu-browser-agent"),
     );
     for (const name of required) {
@@ -1048,11 +1081,10 @@ function parseToolsets(value: unknown): string[] {
 
 /**
  * The config of the Hindsight plugin (`$HERMES_HOME/hindsight/config.json`). Mode `local_external`
- * makes the plugin use the Hindsight server of the box and start no server of its own. Kanban
- * workers and Hermes cron jobs keep the defaults of the plugin: a Kanban worker recalls but does
- * not save, and a Hermes cron job neither recalls by itself nor saves. The recall status line
- * stays out of owner replies (spec hindsight-memory, change hermes-v0234-upgrade, design.md
- * decision 4).
+ * makes the plugin use the Hindsight server of the box and start no server of its own. A Kanban
+ * worker neither recalls by itself nor saves (change kanban-worker-recall), and a Hermes cron job
+ * neither recalls by itself nor saves. The recall status line stays out of owner replies (spec
+ * hindsight-memory, change hermes-v0234-upgrade, design.md decision 4).
  */
 export function buildHindsightConfig(): ConfigRecord {
   const config: ConfigRecord = {
@@ -1085,6 +1117,14 @@ export function buildHindsightConfig(): ConfigRecord {
   for (const [key, envName] of optionalEnv) {
     const value = envString(envName);
     if (value) config[key] = /^\d+$/.test(value) ? Number(value) : value;
+  }
+
+  // A Kanban worker gets no automatic recall (change kanban-worker-recall). The plugin uses the
+  // first 800 characters of the first message as the recall query, and for a worker those are the
+  // text of the preloaded skill, not the task. The worker can still call `hindsight_recall`, and
+  // HERMES.md tells it when. The plugin names the Hermes platform of a worker `kanban`.
+  if (!parseEnvBoolean("HINDSIGHT_RECALL_KANBAN", false)) {
+    config.chats = { kanban: { auto_recall: false } };
   }
 
   return config;
@@ -1259,6 +1299,17 @@ function composePrompt(params: StartRunParams): string {
 
 /** A busy gateway defers automatic restarts at most this long. */
 const GATEWAY_RESTART_MAX_DEFER_MS = 10 * 60_000;
+/** A gateway start on a slow box takes minutes (plugins, MCP servers), so Joshu waits this long for it. */
+const GATEWAY_START_MAX_MS = 180_000;
+/** How long a started gateway may have no api_server port before Joshu calls the bind failed. */
+const GATEWAY_BIND_GRACE_MS = 10_000;
+/**
+ * How long a stopped gateway may still run after Hermes removed its PID record. Hermes removes the record as the last
+ * step of the stop, after the drain and the close of its session database. `--replace` of Hermes gives the same 10 s.
+ */
+const GATEWAY_EXIT_GRACE_MS = 10_000;
+/** How long a gateway that still has its PID record may take to stop. Hermes ends itself after its drain limit plus 60 s. */
+const GATEWAY_DRAIN_MAX_MS = 250_000;
 
 export class HermesApiRunner extends EventEmitter {
   private readonly runs = new Map<string, RunRecord>();
@@ -1274,7 +1325,6 @@ export class HermesApiRunner extends EventEmitter {
   private syncedLangfuseUserId = "";
   private mcpGatewayWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private ingressSweepTimer: ReturnType<typeof setInterval> | null = null;
-  private lastConnectorsMcpHealthy = true;
   private gatewayMcpReloadPending = false;
   private mcpGatewayReloadInFlight = false;
   private gatewayReviveInFlight = false;
@@ -1287,6 +1337,8 @@ export class HermesApiRunner extends EventEmitter {
   /** When a busy gateway first deferred a restart (0 = not deferring). */
   private restartDeferredSince = 0;
   private ensureApiServerWait: Promise<{ ok: true }> | null = null;
+  /** The stop of the gateway that runs now. No start may happen before it is done. */
+  private gatewayStop: Promise<void> | null = null;
   private gatewayAutoStart: boolean;
 
   constructor(
@@ -1378,14 +1430,17 @@ export class HermesApiRunner extends EventEmitter {
       this.gatewayMcpReloadPending = true;
       throw new Error("MCP HTTP dependencies not healthy after boot wait");
     }
-    this.gatewayMcpReloadPending = false;
-    this.lastConnectorsMcpHealthy = true;
     this.startMcpGatewayWatchdog();
     if (await this.health()) {
+      // Stays pending; the watchdog restarts the gateway once it is idle.
+      if (await this.deferGatewayRestartIfBusy("MCP boot")) {
+        this.gatewayMcpReloadPending = true;
+        return;
+      }
       console.log("[hermes-api] restarting Hermes gateway after MCP boot for full tool catalog");
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGateway();
     }
+    this.gatewayMcpReloadPending = false;
     await this.ensureApiServer();
   }
 
@@ -1408,8 +1463,7 @@ export class HermesApiRunner extends EventEmitter {
       this.startMcpGatewayWatchdog();
       await this.ensureApiServer();
     } else {
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGateway();
     }
     return this.getGatewayStatus();
   }
@@ -1581,16 +1635,14 @@ export class HermesApiRunner extends EventEmitter {
 
     this.mcpGatewayReloadInFlight = true;
     try {
-      const ownsGateway =
-        this.gateway !== undefined && !this.gateway.killed && this.gateway.exitCode === null;
+      const ownsGateway = this.gatewayRuns();
       const gatewayUp = ownsGateway || (await this.health());
       if (!gatewayUp) {
         this.gatewayMcpReloadPending = false;
         return;
       }
       console.log(`[hermes-api] ${reason}; restarting Hermes gateway to apply config`);
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGateway();
       this.gatewayMcpReloadPending = false;
       await this.ensureApiServer();
     } finally {
@@ -1906,6 +1958,9 @@ export class HermesApiRunner extends EventEmitter {
 
   private async gatewayBusyReason(): Promise<string | undefined> {
     if (this.inFlightTurns > 0) return `${this.inFlightTurns} Hermes turn(s) in flight`;
+    // jChat, Telegram, and Slack turns go straight to the gateway, so only the gateway can count them.
+    const activeTurns = await readActiveGatewayTurns(getHermesHome());
+    if (activeTurns) return `the gateway runs ${activeTurns} turn(s)`;
     for (const probe of this.gatewayBusyProbes) {
       const reason = await probe().catch(() => undefined);
       if (reason) return reason;
@@ -1952,24 +2007,24 @@ export class HermesApiRunner extends EventEmitter {
   }
 
   private async ensureApiServerUnlocked(): Promise<{ ok: true }> {
+    // A gateway that stops can still answer /health, and it takes no new turn.
+    await this.gatewayStop;
     const llmEnvChanged = await syncHermesLlmEnv();
     await this.ensureJoshuHermesConfig();
     if (await this.health()) {
       // Joshu restarted but a prior gateway may still own :8642 with stale env
       // (e.g. Langfuse region). Replace it when this process did not spawn it.
-      const ownsGateway =
-        this.gateway !== undefined && !this.gateway.killed && this.gateway.exitCode === null;
-      const connectorsOk = await probeMcpHttpHealth(resolveConnectorsMcpHealthUrl());
-      const needsMcpCatalogRefresh = this.gatewayMcpReloadPending || !connectorsOk;
+      const ownsGateway = this.gatewayRuns();
+      const needsMcpCatalogRefresh = this.gatewayMcpReloadPending;
       if (llmEnvChanged) {
         if (!(await this.deferGatewayRestartIfBusy("LLM env sync"))) {
           console.log("[hermes-api] restarting Hermes gateway with synchronized LLM credentials");
-          await this.stopGatewayDaemon();
-          this.gateway = undefined;
+          await this.stopGateway();
         } else {
           // The env is already synced on disk; keep the restart pending so the
           // watchdog applies the new credentials once the gateway is idle.
           this.gatewayMcpReloadPending = true;
+          return { ok: true };
         }
       } else if (ownsGateway && !needsMcpCatalogRefresh) {
         return { ok: true };
@@ -1978,13 +2033,15 @@ export class HermesApiRunner extends EventEmitter {
       } else if (ownsGateway && needsMcpCatalogRefresh) {
         if (!(await this.deferGatewayRestartIfBusy("MCP catalog refresh"))) {
           console.log("[hermes-api] restarting owned Hermes gateway to refresh MCP tool catalog");
-          await this.stopGatewayDaemon();
-          this.gateway = undefined;
+          await this.stopGateway();
+        } else {
+          // Going on would clear the pending reload without a restart.
+          return { ok: true };
         }
       } else if (!ownsGateway && this.gatewayAutoStart) {
         if (!(await this.deferGatewayRestartIfBusy("takeover"))) {
           console.log("[hermes-api] replacing existing Hermes gateway with current process env");
-          await this.stopGatewayDaemon();
+          await this.stopGateway();
         } else {
           return { ok: true };
         }
@@ -2001,57 +2058,62 @@ export class HermesApiRunner extends EventEmitter {
       );
     } else {
       this.gatewayMcpReloadPending = false;
-      this.lastConnectorsMcpHealthy = true;
     }
 
-    // Owned child with no /health is almost always "platforms up, api_server bind failed".
-    // startGateway() would no-op and leave jChat dead until the 180s timeout.
-    const ownsUnhealthy =
-      this.gateway !== undefined && !this.gateway.killed && this.gateway.exitCode === null;
-    if (ownsUnhealthy && !(await this.health())) {
-      console.warn(
-        "[hermes-api] owned Hermes gateway is running without a healthy api_server; replacing",
-      );
-      await this.stopOwnedGatewayProcess();
-    }
-    if (!(await this.waitForApiPortFree(15_000))) {
+    if (!this.gatewayRuns() && !(await this.waitForApiPortFree(15_000))) {
       console.warn("[hermes-api] :8642 still busy before gateway start");
     }
-    this.startGateway();
-    // Cold start: gbrain MCP connect_timeout can be 120s + plugin load.
-    const deadline = Date.now() + 180_000;
-    // Don't force-replace until the child has had time for telegram+slack+api bind.
-    let lastForcedReplaceAt = Date.now();
+    // Keeps a gateway that already runs: one slow health answer is no reason to stop it.
+    await this.startGatewayAfterStop();
+    let deadline = Date.now() + GATEWAY_START_MAX_MS;
+    let unboundSince = 0;
     while (Date.now() < deadline) {
+      if (this.gatewayStop) {
+        // Another caller stops the gateway that this loop waits for, so the next start gets the full time.
+        await this.gatewayStop;
+        deadline = Date.now() + GATEWAY_START_MAX_MS;
+      }
       if (await this.health()) return { ok: true };
-      if (this.gateway && this.gateway.exitCode !== null) {
-        console.warn(
-          `[hermes-api] Hermes gateway exited (${this.gateway.exitCode}); restarting`,
-        );
+      if (!this.gatewayRuns()) {
+        const end = this.gateway?.exitCode ?? this.gateway?.signalCode;
+        console.warn(`[hermes-api] Hermes gateway ${this.gateway ? `exited (${end})` : "stopped"}; restarting`);
         await this.releaseStaleGbrainMcp();
         const mcpReady = await waitForJoshuMcpDependencies();
         if (!mcpReady.allReady) this.gatewayMcpReloadPending = true;
         await this.waitForApiPortFree(15_000);
-        this.startGateway();
-        lastForcedReplaceAt = Date.now();
-      } else if (
-        this.gateway &&
-        this.gateway.exitCode === null &&
-        Date.now() - lastForcedReplaceAt > 45_000
-      ) {
-        // Still alive but :8642 never became healthy (bind race). Force one replace
-        // every 45s rather than sitting idle until the outer timeout.
-        lastForcedReplaceAt = Date.now();
-        console.warn(
-          "[hermes-api] Hermes gateway process alive but api_server unhealthy after 45s; forcing replace",
-        );
-        await this.stopOwnedGatewayProcess();
-        await this.waitForApiPortFree(15_000);
-        this.startGateway();
+        await this.startGatewayAfterStop();
+        unboundSince = 0;
+      } else if (await this.gatewayStartedWithoutApiServer()) {
+        // Telegram and Slack are up, but the bind of :8642 failed, so jChat stays dead.
+        unboundSince ||= Date.now();
+        if (Date.now() - unboundSince >= GATEWAY_BIND_GRACE_MS) {
+          if (!(await this.replaceGatewayIfIdle("its start finished without the api_server port"))) break;
+          unboundSince = 0;
+        }
+      } else {
+        // Still starting, or slow. A stop here would start the whole wait again.
+        unboundSince = 0;
       }
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
+    if (this.gatewayRuns() && !(await this.health())) {
+      await this.replaceGatewayIfIdle(`no answer for ${GATEWAY_START_MAX_MS / 1000}s`);
+    }
     throw new Error("Timed out waiting for Hermes API server");
+  }
+
+  /** The gateway says that its start is finished, but nothing listens on the api_server port. */
+  private async gatewayStartedWithoutApiServer(): Promise<boolean> {
+    return !(await this.isApiPortInUse()) && (await gatewayStartFinished(getHermesHome()));
+  }
+
+  private async replaceGatewayIfIdle(reason: string): Promise<boolean> {
+    if (await this.deferGatewayRestartIfBusy(reason)) return false;
+    console.warn(`[hermes-api] replacing the Hermes gateway: ${reason}`);
+    await this.stopOwnedGatewayProcess();
+    await this.waitForApiPortFree(15_000);
+    await this.startGatewayAfterStop();
+    return true;
   }
 
   private async health(): Promise<boolean> {
@@ -2083,8 +2145,7 @@ export class HermesApiRunner extends EventEmitter {
     if (!this.gatewayAutoStart) return;
     this.learningBootstrapPromise = undefined;
     await bootstrapHermesLearning({ seedMode: "overwrite" });
-    await this.stopGatewayDaemon();
-    this.gateway = undefined;
+    await this.stopGateway();
     await this.ensureApiServer();
   }
 
@@ -2094,18 +2155,18 @@ export class HermesApiRunner extends EventEmitter {
     this.startMcpGatewayWatchdog();
   }
 
-  /** Nudge gateway reload after MCP supervisor observes connectors/composio recovery. */
-  nudgeGatewayAfterMcpRecovery(label: string): void {
+  /** The MCP supervisor found a new process of an MCP server: the gateway must connect to it again. */
+  reloadGatewayAfterMcpRestart(label: string): void {
     if (label !== "connectors MCP" && label !== "composio MCP guard") return;
     this.gatewayMcpReloadPending = true;
-    void this.syncGatewayWithMcpHealth();
+    void this.reloadGatewayWhenMcpReady();
   }
 
   private startMcpGatewayWatchdog(): void {
     if (this.mcpGatewayWatchdogTimer) return;
     this.mcpGatewayWatchdogTimer = setInterval(() => {
       void this.reviveGatewayIfDead();
-      void this.syncGatewayWithMcpHealth();
+      void this.reloadGatewayWhenMcpReady();
     }, 30_000);
     this.startIngressSweep();
   }
@@ -2121,9 +2182,8 @@ export class HermesApiRunner extends EventEmitter {
 
   /** SIGTERM/pkill must not leave chat down until someone opens jChat status. */
   private async reviveGatewayIfDead(): Promise<void> {
-    if (!this.gatewayAutoStart || this.gatewayReviveInFlight) return;
-    const ownsGateway =
-      this.gateway !== undefined && !this.gateway.killed && this.gateway.exitCode === null;
+    if (!this.gatewayAutoStart || this.gatewayReviveInFlight || this.gatewayStop) return;
+    const ownsGateway = this.gatewayRuns();
     if (ownsGateway || (await this.health())) return;
     this.gatewayReviveInFlight = true;
     try {
@@ -2136,24 +2196,15 @@ export class HermesApiRunner extends EventEmitter {
     }
   }
 
-  /** Restart gateway when connectors MCP recovers so Hermes re-runs tools/list. */
-  private async syncGatewayWithMcpHealth(): Promise<void> {
-    if (!this.gatewayAutoStart || this.mcpGatewayReloadInFlight) return;
+  /**
+   * Do a pending reload once the connectors MCP is ready, so Hermes runs tools/list again. A slow or
+   * failed health answer never asks for a reload by itself: the MCP supervisor decides from the PID.
+   */
+  private async reloadGatewayWhenMcpReady(): Promise<void> {
+    if (!this.gatewayAutoStart || this.mcpGatewayReloadInFlight || !this.gatewayMcpReloadPending) return;
+    if (!(await probeMcpHttpHealth(resolveConnectorsMcpHealthUrl()))) return;
 
-    const connectorsOk = await probeMcpHttpHealth(resolveConnectorsMcpHealthUrl());
-    if (!connectorsOk) {
-      this.lastConnectorsMcpHealthy = false;
-      this.gatewayMcpReloadPending = true;
-      return;
-    }
-
-    if (!this.gatewayMcpReloadPending && this.lastConnectorsMcpHealthy) return;
-
-    this.lastConnectorsMcpHealthy = true;
-    if (!this.gatewayMcpReloadPending) return;
-
-    const ownsGateway =
-      this.gateway !== undefined && !this.gateway.killed && this.gateway.exitCode === null;
+    const ownsGateway = this.gatewayRuns();
     const gatewayUp = ownsGateway || (await this.health());
     if (!gatewayUp) {
       this.gatewayMcpReloadPending = false;
@@ -2165,8 +2216,7 @@ export class HermesApiRunner extends EventEmitter {
     this.mcpGatewayReloadInFlight = true;
     try {
       console.log("[hermes-api] connectors MCP ready; restarting Hermes gateway for full MCP tool catalog");
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGateway();
       this.gatewayMcpReloadPending = false;
       await this.ensureApiServer();
     } catch (err) {
@@ -2186,12 +2236,29 @@ export class HermesApiRunner extends EventEmitter {
     }
   }
 
+  /** True while the gateway process that this Joshu API started runs. A process that a signal ended has no exit code. */
+  private gatewayRuns(): boolean {
+    const gateway = this.gateway;
+    return gateway !== undefined && !gateway.killed && gateway.exitCode === null && !gateway.signalCode;
+  }
+
+  /**
+   * Start the gateway after the stop that runs now. Before the stop is done, the old process counts as a running
+   * gateway, so startGateway would start nothing, and the caller would wait for a gateway that nobody started.
+   */
+  private async startGatewayAfterStop(): Promise<void> {
+    while (this.gatewayStop) await this.gatewayStop;
+    if (!this.gatewayAutoStart) throw new Error("Hermes API server is not running");
+    this.startGateway();
+  }
+
   private startGateway(): void {
-    if (this.gateway && !this.gateway.killed && this.gateway.exitCode === null) return;
+    if (this.gatewayRuns()) return;
     const backupFailure = hermesUpgradeBackupFailure();
     if (backupFailure) {
-      console.error(`[hermes-api] Hermes gateway not started: ${backupFailure}`);
-      return;
+      const message = `Hermes gateway not started: ${backupFailure}`;
+      console.error(`[hermes-api] ${message}`);
+      throw new Error(message);
     }
     const anthropicKey = resolveAnthropicApiKey();
     const openRouterKey = resolveOpenRouterApiKey();
@@ -2285,6 +2352,8 @@ export class HermesApiRunner extends EventEmitter {
             console.log(
               `[hermes-api] synced app skills for ${synced.copiedApps.join(", ")} → ${synced.hermesSkillsRoot}`,
             );
+          } else {
+            console.warn("[hermes-api] no app skills found: the companion has no instructions for the desktop apps");
           }
         } catch (err) {
           console.warn(`[hermes-api] app skills sync skipped: ${(err as Error).message}`);
@@ -2343,10 +2412,11 @@ export class HermesApiRunner extends EventEmitter {
     }
     config.model = modelBlock;
 
-    const desiredToolsetsRaw = envString("JOSHU_HERMES_TOOLSETS", defaultJoshuHermesToolsets());
-    let toolsets = parseToolsets(config.toolsets);
+    const desiredToolsetsRaw = envString("JOSHU_HERMES_TOOLSETS", DEFAULT_JOSHU_HERMES_TOOLSETS);
+    // withCurrentToolsetNames: a box config can still have the old name mcp-joshu-connectors.
+    let toolsets = withCurrentToolsetNames(parseToolsets(config.toolsets));
     if (toolsets.length === 0) {
-      toolsets = parseToolsets(desiredToolsetsRaw);
+      toolsets = withCurrentToolsetNames(parseToolsets(desiredToolsetsRaw));
     }
     if (toolsets.length === 0) {
       toolsets = ["hermes-cli", "browser"];
@@ -2354,8 +2424,8 @@ export class HermesApiRunner extends EventEmitter {
     if (!toolsets.includes("mcp-gbrain")) {
       toolsets.push("mcp-gbrain");
     }
-    if (!toolsets.includes("mcp-joshu-connectors")) {
-      toolsets.push("mcp-joshu-connectors");
+    if (!toolsets.includes(JOSHU_CONNECTORS_TOOLSET)) {
+      toolsets.push(JOSHU_CONNECTORS_TOOLSET);
     }
     if (!toolsets.includes("kanban")) {
       toolsets.push("kanban");
@@ -2477,27 +2547,17 @@ export class HermesApiRunner extends EventEmitter {
       const harness = syncSkillHarnessPlugin(config, toolsets);
       if (harness.changed) changed = true;
       if (harness.pluginsChanged) pluginsChanged = true;
-    }
-    // Change owner-projects: with switch JOSHU_OWNER_PROJECTS on, plugin joshu-owner-projects
-    // replaces joshu-realtime-goals (tasks 4.1 and 4.6). With it off, the box keeps the old plugin.
-    const ownerProjects = isOwnerProjectsEnabled();
-    if (!ownerProjects) {
-      const plugins = asRecord(config.plugins);
-      const enabled = asStringArray(plugins.enabled);
-      if (!enabled.includes(REALTIME_GOALS_PLUGIN)) {
-        enabled.push(REALTIME_GOALS_PLUGIN);
+      const publicApps = syncPublicAppsPlugin(config, toolsets);
+      if (publicApps.changed) changed = true;
+      if (publicApps.pluginsChanged) pluginsChanged = true;
+      if (syncOfficePlugin(config)) {
         changed = true;
         pluginsChanged = true;
       }
-      plugins.enabled = enabled;
-      config.plugins = plugins;
-      if (!toolsets.includes(REALTIME_GOALS_PLUGIN)) {
-        toolsets.push(REALTIME_GOALS_PLUGIN);
-        changed = true;
-      }
     }
+    // Plugin joshu-owner-projects replaces joshu-realtime-goals (change owner-projects, 4.1 and 4.6).
     {
-      const owner = syncOwnerProjectsPlugins(config, toolsets, ownerProjects);
+      const owner = syncOwnerProjectsPlugins(config, toolsets);
       if (owner.changed) changed = true;
       if (owner.pluginsChanged) pluginsChanged = true;
     }
@@ -2686,7 +2746,7 @@ export class HermesApiRunner extends EventEmitter {
     }
     config.cron = cron;
 
-    if (syncInteractivePlatformKanbanToolsets(config, isOwnerProjectsEnabled(), !this.opts.browserProvider)) {
+    if (syncInteractivePlatformKanbanToolsets(config, !this.opts.browserProvider)) {
       changed = true;
     }
 
@@ -2700,13 +2760,8 @@ export class HermesApiRunner extends EventEmitter {
     if (syncJoshuSlackSuggestedPrompts(config)) {
       changed = true;
     }
-    // Gateway settings of design decision 8 (change owner-projects, task 4.5), only with the switch on.
-    if (
-      syncOwnerProjectsGatewaySettings(config, {
-        enabled: ownerProjects,
-        homeChannels: ownerProjects ? ownerHomeChannelsFromBox(process.cwd()) : undefined,
-      })
-    ) {
+    // Gateway settings of design decision 8 (change owner-projects, task 4.5).
+    if (syncOwnerProjectsGatewaySettings(config, { homeChannels: ownerHomeChannelsFromBox(process.cwd()) })) {
       changed = true;
     }
 
@@ -2731,7 +2786,7 @@ export class HermesApiRunner extends EventEmitter {
     auxiliary.session_search = sessionSearch;
     config.auxiliary = auxiliary;
 
-    // No-training routing and the excluded upstream providers for main turns, Hermes cron jobs,
+    // No-training routing and the allowed quantizations for main turns, Hermes cron jobs,
     // workers, subagents, and each auxiliary task (spec model-provider-privacy).
     if (syncJoshuOpenRouterDataPolicy(config)) changed = true;
     // OpenRouter counts main turns, cron jobs, workers, and subagents toward the Joshu app.
@@ -2760,6 +2815,7 @@ export class HermesApiRunner extends EventEmitter {
     if (syncJoshuAgentLimits(config)) changed = true;
     if (syncHermesSessionAutoPrune(config)) changed = true;
     if (syncHermesReviewNotifications(config)) changed = true;
+    if (syncHermesBuiltinConnectorsOff(config)) changed = true;
     {
       const ownerPrompts = syncOwnerPromptApprovalConfig(config);
       if (ownerPrompts.changed) changed = true;
@@ -2825,9 +2881,7 @@ export class HermesApiRunner extends EventEmitter {
         : skillsDisabledChanged
           ? "skills denylist"
           : "Slack/Telegram session reset";
-      console.log(`[hermes-api] Hermes ${reason} changed; restarting gateway`);
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGatewayForNewConfig(`Hermes ${reason} changed`);
     }
 
     const dotenvSync: Record<string, string> = {
@@ -2907,15 +2961,9 @@ export class HermesApiRunner extends EventEmitter {
     if (
       langfuseUserId &&
       langfuseUserId !== this.syncedLangfuseUserId &&
-      this.gateway &&
-      this.gateway.exitCode === null &&
-      !this.gateway.killed
+      this.gatewayRuns()
     ) {
-      console.log(
-        `[hermes-api] HERMES_LANGFUSE_USER_ID=${langfuseUserId}; restarting gateway for Langfuse user attribution`,
-      );
-      await this.stopGatewayDaemon();
-      this.gateway = undefined;
+      await this.stopGatewayForNewConfig(`HERMES_LANGFUSE_USER_ID=${langfuseUserId}`);
     }
     if (langfuseUserId) this.syncedLangfuseUserId = langfuseUserId;
 
@@ -2949,12 +2997,19 @@ export class HermesApiRunner extends EventEmitter {
     }
   }
 
-  private async stopOwnedGatewayProcess(): Promise<void> {
-    if (this.gateway && !this.gateway.killed && this.gateway.exitCode === null) {
-      this.gateway.kill("SIGTERM");
+  /** New config is on disk: stop the gateway now, or keep the restart pending while a turn runs. */
+  private async stopGatewayForNewConfig(reason: string): Promise<void> {
+    if (await this.deferGatewayRestartIfBusy(reason)) {
+      this.gatewayMcpReloadPending = true;
+      return;
     }
-    this.gateway = undefined;
-    await this.stopGatewayDaemon();
+    console.log(`[hermes-api] ${reason}; restarting gateway`);
+    await this.stopGateway();
+  }
+
+  private async stopOwnedGatewayProcess(): Promise<void> {
+    if (this.gatewayRuns()) this.gateway?.kill("SIGTERM");
+    await this.stopGateway();
   }
 
   /** After an intentional stop, start again when auto-start is on. Do not defer on cron — the daemon is already gone. */
@@ -2969,22 +3024,67 @@ export class HermesApiRunner extends EventEmitter {
     }
   }
 
+  /** Stop the gateway. Callers at the same time share one stop, and each start waits for it. */
+  private stopGateway(): Promise<void> {
+    this.gatewayStop ??= this.stopGatewayDaemon().finally(() => {
+      this.gateway = undefined;
+      this.gatewayStop = null;
+    });
+    return this.gatewayStop;
+  }
+
   private async stopGatewayDaemon(): Promise<void> {
+    // Hermes removes gateway.pid before its process ends, so read the PID first.
+    const pids = new Set([await this.readGatewayPid(), this.gateway?.pid]);
     try {
       // --yes: Hermes v0.23 asks before it interrupts live turns and refuses without a terminal.
       await execFile(this.opts.binary, ["gateway", "stop", "--yes"], { timeout: 10_000 });
     } catch {
-      // Fallback below handles older/broken gateway stop behavior.
+      // The command can fail, or run out of time before it sends SIGTERM on a slow box. A second SIGTERM changes nothing.
+      await this.killByPidFile();
     }
     if (!(await this.waitForGatewayDown(8_000))) {
       await this.killByPidFile();
       await this.waitForGatewayDown(8_000);
+    }
+    for (const pid of pids) {
+      if (pid) await this.waitForGatewayExit(pid);
     }
     // /health can go false while :8642 is still in TIME_WAIT / half-closed.
     // Spawning the next gateway before the port is free leaves telegram+slack up
     // but api_server unbound ("address already in use") — jChat stays 503.
     if (!(await this.waitForApiPortFree(15_000))) {
       console.warn("[hermes-api] :8642 still busy after gateway stop; next start may fail to bind api_server");
+    }
+  }
+
+  /**
+   * Wait until the process of a stopped gateway ends. Hermes closes the api_server port and removes gateway.pid, and
+   * after that its process can live for a minute, until a slow pass of the Kanban dispatcher ends. A new gateway then
+   * refuses to start ("Refusing --replace"), because nothing proves that the old process belongs to this box.
+   */
+  private async waitForGatewayExit(pid: number): Promise<void> {
+    const drainDeadline = Date.now() + GATEWAY_DRAIN_MAX_MS;
+    let stoppedAt = 0;
+    while (await pidRunsCommand(pid, HERMES_GATEWAY_COMMAND)) {
+      // While the PID record is there, Hermes drains a turn or saves its sessions.
+      if ((await this.readGatewayPid()) === pid) stoppedAt = 0;
+      else stoppedAt ||= Date.now();
+      const deadline = stoppedAt ? stoppedAt + GATEWAY_EXIT_GRACE_MS : drainDeadline;
+      if (Date.now() >= deadline) {
+        console.warn(`[hermes-api] the stopped Hermes gateway (pid ${pid}) did not end; sending SIGKILL`);
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // It ended just now.
+        }
+        // A process in a disk wait ends late, also after SIGKILL.
+        for (let i = 0; i < 20 && (await pidRunsCommand(pid, HERMES_GATEWAY_COMMAND)); i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
 
@@ -3034,10 +3134,19 @@ export class HermesApiRunner extends EventEmitter {
     });
   }
 
+  /** The PID in gateway.pid, or undefined when Hermes removed the file. */
+  private async readGatewayPid(): Promise<number | undefined> {
+    try {
+      const raw = await readFile(path.join(getHermesHome(), "gateway.pid"), "utf8");
+      return (JSON.parse(raw) as { pid?: number }).pid;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async killByPidFile(): Promise<void> {
     try {
-      const raw = await readFile(HERMES_GATEWAY_PID_FILE, "utf8");
-      const { pid } = JSON.parse(raw) as { pid?: number };
+      const pid = await this.readGatewayPid();
       if (!pid) return;
       // gateway.pid is on a persistent volume, so the PID can belong to a different process.
       if (await pidRunsCommand(pid, HERMES_GATEWAY_COMMAND)) {

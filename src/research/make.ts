@@ -32,7 +32,7 @@ import {
 } from "./store.js";
 import { customGoalId } from "../contentRouter/goals.js";
 import { collectSocialPool, periodStart, SOCIAL_WINDOW_DAYS, type SocialPoolResult } from "./social/pool.js";
-import { goalsOfSources, socialGoalKinds, type GoalRequest, type SocialDeps } from "./social/sources.js";
+import { goalsOfSources, shortSocialQuery, socialGoalKinds, type GoalRequest, type SocialDeps } from "./social/sources.js";
 import type { RunItem } from "./recurring/collect.js";
 import type { Lane, ResearchSourceId } from "./recurring/types.js";
 import { compareStories, groupStories, reportStories, type RunStory } from "./recurring/stories.js";
@@ -213,9 +213,9 @@ export async function makeResearchReport(projectRoot: string, topic: string, dep
   const goals = reportGoals(plan, chosen, socialDeps);
   // The social posts are searched in parallel with the web; a failure only leaves them out.
   const socialDeadline = Date.now() + STEP_LIMITS_MS.social;
-  const socialRun = (deps.social ?? ((_t, q, d, g) => collectSocialPool(q, d, socialDeadline, { ...socialDeps, goals: g })))(
+  const socialRun = (deps.social ?? ((_t, q, d, g) => collectSocialPool(q, d, socialDeadline, { ...socialDeps, goals: g, names: plan.namedTerms })))(
     clean,
-    plan.socialQuery ?? clean,
+    shortSocialQuery(plan.socialQuery ?? clean, plan.namedTerms),
     day,
     goals,
   ).catch(() => null);

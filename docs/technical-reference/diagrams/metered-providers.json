@@ -32,7 +32,7 @@
       "size": [170, 64],
       "sources": [
         {"path": "integrations/hermes/skills/research/joshu-social-posts/SKILL.md", "line": 16, "end_line": 34, "label": "router tools, route cache"},
-        {"path": "integrations/hermes/skills/research/joshu-content-router/SKILL.md", "line": 23, "end_line": 39, "label": "router call rules"}
+        {"path": "integrations/hermes/skills/research/joshu-content-router/SKILL.md", "line": 23, "end_line": 41, "label": "router call rules"}
       ]
     },
     {

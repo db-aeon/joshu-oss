@@ -13,12 +13,13 @@
 import express, { type Request, type Response, type Router } from "express";
 
 import { isInternalServiceRequest } from "../httpLocalhost.js";
+import { COMMAND_MAX, describeStep, type StepDescription } from "./describe.js";
 import { ORIGIN_DELIVERY } from "./latency.js";
 import { originChannel } from "./origin.js";
 import { handleOwnerReply } from "./reply.js";
 import { sendOwnerPromptSms, type OwnerPromptSmsResult } from "./sms.js";
 import { ownerPromptStore, tokenMatches, type OwnerPromptStore } from "./store.js";
-import { hermesApprovalStep, ownerPromptMessage } from "./text.js";
+import { ownerPromptMessage } from "./text.js";
 import type { OwnerPrompt, OwnerPromptChoice } from "./types.js";
 
 /** The longest single wait of route `wait`. The plugin waits again until the owner prompt ends. */
@@ -36,6 +37,8 @@ export type OwnerPromptRouteOptions = {
   waitStepMs?: number;
   /** Send the text of an owner prompt of route `sms` to the owner mobile (task 4.3); tests replace it. */
   sendSms?: (text: string) => Promise<OwnerPromptSmsResult>;
+  /** Describe the step in plain words (change plain-approvals, decision 3); tests replace it. */
+  describe?: (command: string, reason: string) => Promise<StepDescription>;
 };
 
 function text(value: unknown, max = 4000): string {
@@ -43,8 +46,8 @@ function text(value: unknown, max = 4000): string {
 }
 
 function choicesOf(value: unknown): OwnerPromptChoice[] {
-  const list = Array.isArray(value) ? value.map(String) : ["once", "session", "deny"];
-  const allowed = (["once", "session", "deny"] as const).filter((c) => list.includes(c));
+  const list = Array.isArray(value) ? value.map(String) : ["once", "deny"];
+  const allowed = (["once", "deny"] as const).filter((c) => list.includes(c));
   return allowed.includes("deny") ? [...allowed] : [...allowed, "deny"];
 }
 
@@ -61,7 +64,8 @@ function view(prompt: OwnerPrompt): Record<string, unknown> {
 export function registerOwnerPromptRoutes(router: Router, opts: OwnerPromptRouteOptions): void {
   const store = () => opts.store ?? ownerPromptStore(opts.projectRoot);
   const waitStep = opts.waitStepMs ?? WAIT_STEP_MS;
-  const json = express.json({ limit: "64kb" });
+  // Hermes sends the whole script of a command, and a script can be long.
+  const json = express.json({ limit: "1mb" });
 
   const authorized = (req: Request, res: Response): boolean => {
     if (isInternalServiceRequest(req, opts.apiKey)) return true;
@@ -98,6 +102,13 @@ export function registerOwnerPromptRoutes(router: Router, opts: OwnerPromptRoute
     const seconds = Number(body.timeout_seconds);
     const timeoutSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS;
     try {
+      // One character more than the limit tells the description step that the command is cut.
+      const described = await (opts.describe ?? describeStep)(text(body.command, COMMAND_MAX + 1), text(body.description, 500));
+      if (!described) {
+        // The owner has nothing to judge, so the box denies the step and asks nobody.
+        res.json({ ok: true, deny_now: true, channel });
+        return;
+      }
       const { prompt, token } = await store().open({
         kind: "hermes_approval",
         origin: {
@@ -107,7 +118,7 @@ export function registerOwnerPromptRoutes(router: Router, opts: OwnerPromptRoute
           ...(text(body.chat_id, 200) ? { chatId: text(body.chat_id, 200) } : {}),
           ...(text(body.thread_id, 200) ? { threadId: text(body.thread_id, 200) } : {}),
         },
-        step: hermesApprovalStep(text(body.description, 500), text(body.command)),
+        ...described,
         requestLabel: delivery.requestLabel,
         choices: choicesOf(body.choices),
         route: delivery.route,

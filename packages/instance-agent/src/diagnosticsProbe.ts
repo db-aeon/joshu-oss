@@ -194,6 +194,71 @@ def log_file(name, lines):
     return {"lines": text.splitlines()[-lines:]}
 
 
+def read_json(path):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def temporary_tunnels():
+    # A temporary tunnel is a cloudflared process with the option --url. The tunnel of the box has a token and no --url.
+    proc = os.environ.get("JOSHU_DIAGNOSTICS_PROC") or "/proc"
+    count = 0
+    for path in glob.glob(f"{proc}/[0-9]*/cmdline"):
+        try:
+            with open(path, "rb") as handle:
+                argv = [part.decode("utf-8", "replace") for part in handle.read().split(b"\0") if part]
+        except OSError:
+            continue
+        if argv and os.path.basename(argv[0]) == "cloudflared" and any(a == "--url" or a.startswith("--url=") for a in argv[1:]):
+            count += 1
+    return count
+
+
+def public_apps():
+    # Change public-apps. Only the fields below leave the box: no app passcode, no preview link,
+    # no value of a secrets.env file, and no address of a visitor.
+    state = (os.environ.get("JOSHU_STATE_DIR") or "/var/lib/arozos/joshu-state") + "/public-apps"
+    registry = read_json(f"{state}/apps.json") or {}
+    status = read_json(f"{state}/status.json") or {}
+    counts = (read_json(f"{state}/visitors.json") or {}).get("days") or {}
+    try:
+        age = time.time() - os.path.getmtime(f"{state}/status.json")
+    except OSError:
+        age = None
+    days = [time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * back)) for back in range(6, -1, -1)]
+    running = status.get("apps") if isinstance(status.get("apps"), dict) else {}
+    rows = []
+    for app in registry.get("apps") or []:
+        if not isinstance(app, dict) or not isinstance(app.get("name"), str):
+            continue
+        name = app["name"]
+        now = running.get(name) if isinstance(running.get(name), dict) else {}
+        last = now.get("lastExit") if isinstance(now.get("lastExit"), dict) else None
+        rows.append({
+            "name": name,
+            "hostname": app.get("hostname"),
+            "state": app.get("state"),
+            "access": app.get("access"),
+            "running": bool(now.get("running")),
+            "answering": bool(now.get("answering")),
+            "failing": bool(now.get("failing")),
+            "restartsLastDay": now.get("restartsLastDay"),
+            "lastStop": {"at": last.get("at"), "reason": last.get("reason")} if last else None,
+            "memoryMb": now.get("memoryMb"),
+            "visitors": {day: int((counts.get(day) or {}).get(name) or 0) for day in days},
+        })
+    host = status.get("host") if isinstance(status.get("host"), dict) else None
+    return {
+        "service": {"running": age is not None and age < 60, "statusAgeSeconds": round(age) if age is not None else None},
+        "hostTest": {"ok": bool(host.get("ok")), "reason": host.get("reason"), "checkedAt": host.get("checkedAt")} if host else None,
+        "apps": rows,
+        "temporaryTunnels": temporary_tunnels(),
+    }
+
+
 def main():
     query = sys.argv[1]
     args = sys.argv[2:]
@@ -209,6 +274,8 @@ def main():
         out = env_keys()
     elif query == "skills":
         out = skills()
+    elif query == "public_apps":
+        out = public_apps()
     elif query == "log_file":
         out = log_file(args[0], int(args[1]))
     else:

@@ -224,31 +224,6 @@ async function flushUnlocked(
 }
 
 /**
- * File every waiting owner email through mail ingress (the rollback: switch JOSHU_OWNER_PROJECTS
- * turned off while emails waited for joshu_email). An email whose filing fails stays in the file.
- */
-export async function drainOwnerEmailPending(
-  projectRoot = process.cwd(),
-  deps: EmailPlatformDeps = {},
-): Promise<{ filed: number; remaining: number }> {
-  const file = deps.pendingFile ?? ownerEmailPendingPath(projectRoot);
-  const items = await readPendingFile<PendingEmail>(file);
-  if (items.length === 0 || !deps.fallback) return { filed: 0, remaining: items.length };
-  const done = new Set<string>();
-  for (const item of items) {
-    try {
-      await deps.fallback(item.mirror);
-      done.add(item.messageId);
-    } catch (error) {
-      console.warn(`[owner-email] rollback filing failed for thread=${item.threadId}: ${(error as Error).message}`);
-    }
-  }
-  const left = await changePendingFile<PendingEmail>(file, (current) => current.filter((item) => !done.has(item.messageId)));
-  if (done.size > 0) console.info(`[owner-email] switch off: filed ${done.size} waiting owner email(s) through mail ingress`);
-  return { filed: done.size, remaining: left.length };
-}
-
-/**
  * Hand one owner email to joshu_email. The email waits in the pending file until the listener took it;
  * a second sync of the same message adds nothing. Returns whether the listener took it now.
  */

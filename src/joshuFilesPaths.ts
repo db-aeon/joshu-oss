@@ -6,6 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { publicAppsRoot } from "@joshu/public-app-service";
+
+import { joshuStateDir } from "./joshuStateDir.js";
+
 export interface JoshuFilesPaths {
   arozData: string;
   desktopRoot: string;
@@ -106,7 +110,10 @@ export interface JoshuHermesWorkspaceScope {
   terminalCwd: string;
   /**
    * Hermes HERMES_WRITE_SAFE_ROOT — blocks write_file/patch outside these trees.
-   * Default: the Desktop, HERMES_SCRATCH_DIR, and the Hermes scratch folder, joined with path.delimiter.
+   * Default: the Desktop, HERMES_SCRATCH_DIR, the Hermes scratch folder, and the folder of the
+   * public apps, joined with path.delimiter. The companion writes the code of a public app with
+   * its file tools (change public-apps, design.md, D7). scripts/ensure-hermes-gbrain-mcp.mjs
+   * writes the same list.
    */
   writeSafeRoot: string;
 }
@@ -117,6 +124,8 @@ export function resolveJoshuHermesWorkspaceScope(paths: JoshuFilesPaths): JoshuH
     terminalCwd: envTrim("JOSHU_HERMES_TERMINAL_CWD") || paths.desktopRoot,
     writeSafeRoot:
       envTrim("JOSHU_HERMES_WRITE_SAFE_ROOT") ||
-      [paths.desktopRoot, HERMES_SCRATCH_DIR, hermesHomeScratchDir()].join(path.delimiter),
+      [paths.desktopRoot, HERMES_SCRATCH_DIR, hermesHomeScratchDir(), publicAppsRoot(process.env, joshuStateDir())].join(
+        path.delimiter,
+      ),
   };
 }

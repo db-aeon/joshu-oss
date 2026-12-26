@@ -22,7 +22,8 @@ export type KanbanBridgeAction =
   | "notify_subscribe"
   | "reclaim"
   | "archive_board"
-  | "list_tenant";
+  | "list_tenant"
+  | "board_activity";
 
 export type KanbanBridgePayload = Record<string, unknown> & { action: KanbanBridgeAction };
 
@@ -79,6 +80,31 @@ export type KanbanTaskSummary = {
   };
 };
 
+/** A finished owner task in the reply of action `board_activity` (change box-history-cleanup). */
+export type KanbanFinishedTask = {
+  task_id: string;
+  title: string;
+  /** Epoch seconds. */
+  completed_at: number;
+  /** The summary of the last run, or the summary of the `completed` task event. */
+  summary: string | null;
+  metadata: Record<string, unknown> | null;
+  last_comment: string | null;
+};
+
+/** One Kanban board in the reply of action `board_activity` (change box-history-cleanup). */
+export type KanbanBoardActivity = {
+  board: string;
+  /** False when the Kanban board does not exist or is archived; then no other field is set. */
+  live: boolean;
+  /** Kanban tasks with a status other than `done` or `archived`. */
+  open_tasks?: number;
+  /** Epoch seconds of the last change of the Kanban board. */
+  last_change_at?: number | null;
+  /** Finished tasks of the given tenant after `finished_after`, oldest first. */
+  finished?: KanbanFinishedTask[];
+};
+
 export type KanbanBridgeResult = {
   success?: boolean;
   error?: string;
@@ -94,6 +120,8 @@ export type KanbanBridgeResult = {
   /** Action `archive_stale_blocked`: ids of the archived tasks, and the number of stale tasks left. */
   archived?: string[];
   remaining?: number;
+  /** Action `board_activity`: one entry for each requested Kanban board. */
+  boards?: KanbanBoardActivity[];
 };
 
 /** Kanban bridge call. A test can pass a fake one. */

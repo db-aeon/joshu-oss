@@ -284,62 +284,6 @@ let config;
   assert.ok(!fs.existsSync(path.join(owner, "contacts.xlsx")), "no .xlsx next to the .csv");
   assert.equal(calls[0], "http://127.0.0.1:8793/converter");
 }
-// File list (Office app opened without a file): only the five types, newest first, the same
-// targets as a double-click, hidden folders and links skipped, and fixed limits.
-{
-  const { listOfficeFiles, FILE_LIST_MAX_DEPTH, FILE_LIST_MAX_FILES } = await import("../src/office/fileList.js");
-  assert.deepEqual([FILE_LIST_MAX_DEPTH, FILE_LIST_MAX_FILES], [5, 200], "the limits that the spec names");
-  const desk = path.join(base, "list-desktop");
-  const put = (rel, minutesAgo) => {
-    const abs = path.join(desk, rel);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, rel);
-    const t = new Date(Date.now() - minutesAgo * 60_000);
-    fs.utimesSync(abs, t, t);
-  };
-  put("notes.md", 1);
-  put("joshu's files/Projects/acme/brief.docx", 5);
-  put("Budget/2026/plan.xlsx", 10);
-  put("deck.pptx", 30);
-  put("contacts.CSV", 40);
-  put("report.pdf", 0);
-  put("todo.txt", 0);
-  put(".hidden/secret.docx", 0);
-  put("a/b/c/d/e/deep5.docx", 50);
-  put("a/b/c/d/e/f/deep6.docx", 0);
-  fs.symlinkSync(path.join(base, "aroz"), path.join(desk, "link-out"));
-  const { files, truncated } = listOfficeFiles(desk, "joshu's files");
-  assert.deepEqual(
-    files.map((f) => [f.root, f.path]),
-    [
-      ["desktop", "notes.md"],
-      ["files", "Projects/acme/brief.docx"],
-      ["desktop", "Budget/2026/plan.xlsx"],
-      ["desktop", "deck.pptx"],
-      ["desktop", "contacts.CSV"],
-      ["desktop", "a/b/c/d/e/deep5.docx"],
-    ],
-    "newest first; no pdf, txt, hidden folder, link, or file below 5 levels of subfolders",
-  );
-  assert.equal(truncated, true, "the folder below the depth limit marks the list as cut");
-  const brief = files[1];
-  assert.deepEqual([brief.name, brief.folder], ["brief.docx", "joshu's files/Projects/acme"]);
-  assert.ok(Number.isFinite(Date.parse(brief.modified)) && brief.size > 0);
-  const few = listOfficeFiles(desk, "joshu's files", { maxFiles: 2 });
-  assert.deepEqual([few.files.map((f) => f.name), few.truncated], [["notes.md", "brief.docx"], true], "only the newest files");
-  const shallow = listOfficeFiles(desk, "joshu's files", { maxEntries: 3 });
-  assert.equal(shallow.truncated, true, "the entry limit stops the walk");
-  assert.deepEqual(listOfficeFiles(path.join(base, "missing"), "joshu's files"), { files: [], truncated: false });
-
-  const local = await fetch(`${apiBase}/api/office/files`);
-  assert.equal(local.status, 200);
-  const listed = await local.json();
-  const paths = listed.files.map((f) => `${f.root}:${f.path}`);
-  assert.ok(paths.includes("desktop:contacts.csv") && paths.includes("files:Projects/acme/brief.docx"), "the route lists the owner Desktop");
-  assert.ok(!paths.includes("desktop:report.pdf"), "no PDF");
-  const viaCaddy = await fetch(`${apiBase}/api/office/files`, { headers: { Host: "demo.box.example.com", "X-Forwarded-For": "203.0.113.9" } });
-  assert.deepEqual([viaCaddy.status, await viaCaddy.json()], [401, { error: "desktop_session_required" }]);
-}
 server.close();
 
 // ---------- Office convert command (scripts/office-convert.mjs) ----------
@@ -386,14 +330,22 @@ server.close();
   const moduleInfo = JSON.parse(fs.readFileSync(path.join(repoRoot, "arozos/subservice/office-app/moduleInfo.json"), "utf8"));
   assert.deepEqual(moduleInfo.SupportedExt, OFFICE_APP_EXTENSIONS.map((e) => `.${e}`), "ArozOS matches file types with a dot");
   assert.equal(moduleInfo.Name, "Office");
-  const jnotes = JSON.parse(fs.readFileSync(path.join(repoRoot, "arozos/subservice/md-editor/moduleInfo.json"), "utf8"));
-  assert.ok(jnotes.SupportedExt.includes(".md"), "jNotes still lists .md");
-  assert.equal(jnotes.Name, "jNotes", "the one-time switch of .md names jNotes by its module name");
   assert.equal(moduleInfo.IconPath, "img/joshu/office.png");
   assert.ok(fs.statSync(path.join(repoRoot, "arozos/icons/office.png")).size > 0, "the icon ships in the Joshu icon set");
 
-  const { filesUrl, hashForTarget, targetFromListedFile, folderLabel } = await import("../apps/office/src/editorRequest.js");
-  assert.equal(filesUrl(), "/joshu/api/office/files");
+  const { filesUrl, hashForTarget, targetFromListedFile, folderLabel, fileLook, modifiedLabel, emptyText, NEW_FILES, FILE_KINDS } = await import("../apps/office/src/editorRequest.js");
+  assert.equal(filesUrl({ search: "", kind: "", offset: 0 }), "/joshu/api/office/files");
+  assert.equal(filesUrl({ search: "a&b", kind: "documents", offset: 200 }), "/joshu/api/office/files?q=a%26b&kind=documents&offset=200");
+  const { NEW_FILE_KINDS } = await import("../src/office/newFiles.js");
+  const { OFFICE_FILE_KINDS } = await import("../src/office/fileList.js");
+  assert.deepEqual(NEW_FILES.map((f) => f.kind), Object.keys(NEW_FILE_KINDS), "the app and the routes make the same kinds of file");
+  assert.deepEqual(FILE_KINDS.map((f) => f.kind).slice(1), Object.keys(OFFICE_FILE_KINDS));
+  // Create New makes a file of the same kind as the open one.
+  assert.deepEqual(["a.docx", "a.md", "a.xlsx", "a.CSV", "a.pptx"].map(fileLook), ["document", "document", "spreadsheet", "spreadsheet", "presentation"]);
+  const now = new Date(2026, 11, 15, 10, 0);
+  const at = (...date) => modifiedLabel(new Date(...date).toISOString(), now, "en-US").replace(/\s/g, " ");
+  assert.deepEqual([at(2026, 11, 15, 9, 14), at(2026, 11, 14, 16, 2), at(2026, 10, 30, 9, 0)], ["Today, 9:14 AM", "Yesterday, 4:02 PM", "Nov 30, 2026"]);
+  assert.equal(emptyText("zzzz", "spreadsheets"), 'No spreadsheet on your Desktop has "zzzz" in its name.');
   const listed = { root: "files", path: "Projects/acme/100% plan.docx", name: "100% plan.docx", folder: "joshu's files/Projects/acme", size: 1, modified: "2026-11-30T09:00:00.000Z" };
   const chosen = targetFromListedFile(listed);
   assert.deepEqual(chosen, { root: "files", relativePath: "Projects/acme/100% plan.docx", filename: "100% plan.docx" });
@@ -423,73 +375,6 @@ server.close();
   const expected = "module\nOffice\nOffice\nimg/joshu/office.png\n";
   assert.equal(fs.readFileSync(path.join(aroz, "system/desktop/template/Office.shortcut"), "utf8"), expected);
   assert.equal(fs.readFileSync(path.join(desk, "Office.shortcut"), "utf8"), expected, "line 3 is the module name Office");
-}
-
-// Default opener script: Office for the five types when there is no default or an ArozOS office
-// app; other choices stay. For .md, jNotes is replaced once per owner; the marker lives in the
-// ArozOS user preferences, so a later switch back to jNotes stays.
-{
-  const vm = await import("node:vm");
-  const code = fs.readFileSync(path.join(repoRoot, "arozos/web-overlays-vanilla/aroz-office-defaults.js"), "utf8");
-  const MARKER = "joshu/office/md-default-switched";
-  /** One desktop load against a fake ArozOS. `prefs` is the preference store and survives loads. */
-  const load = async (list, prefs, { prefFails = false, setFails = [] } = {}) => {
-    const sets = [];
-    const fetchStub = async (url) => {
-      const u = new URL(url, "https://box");
-      const params = u.searchParams;
-      if (u.pathname === "/system/file_system/preference") {
-        if (prefFails) return { ok: true, text: async () => '{"error":"Permission Denied"}' };
-        if (params.has("value")) {
-          prefs.set(params.get("key"), params.get("value"));
-          return { ok: true, text: async () => '"OK"' };
-        }
-        const value = prefs.get(params.get("key"));
-        return { ok: true, text: async () => (value === undefined ? '{"error":"Key not found."}' : value) };
-      }
-      if (params.get("opr") === "list") return { json: async () => list };
-      if (setFails.includes(params.get("ext"))) return { json: async () => ({ error: "Given module not exists." }) };
-      sets.push([params.get("ext"), params.get("module")]);
-      return { json: async () => "OK" };
-    };
-    const context = { fetch: fetchStub, URLSearchParams, Array, String, Promise, Date, JSON, Error, SyntaxError, setTimeout: (fn) => fn(), document: { readyState: "complete" }, window: {} };
-    vm.runInNewContext(code, context);
-    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    return sets.sort();
-  };
-  const all = [".csv", ".docx", ".md", ".pptx", ".xlsx"].map((e) => [e, "Office"]);
-
-  let prefs = new Map();
-  assert.deepEqual(await load([], prefs), all, "a new box gets Office for all five");
-  assert.ok(prefs.has(MARKER), "the first load writes the marker");
-
-  prefs = new Map();
-  assert.deepEqual(
-    await load([[".docx", "Docs"], [".md", "jNotes"], [".xlsx", "Office"], [".pdf", "PDF Viewer"]], prefs),
-    [[".csv", "Office"], [".docx", "Office"], [".md", "Office"], [".pptx", "Office"]],
-    "replaces ArozOS Docs and, once, jNotes for .md; leaves .pdf",
-  );
-  assert.ok(prefs.has(MARKER));
-  const switchedBack = [[".docx", "Office"], [".xlsx", "Office"], [".pptx", "Office"], [".csv", "Office"], [".md", "jNotes"]];
-  assert.deepEqual(await load(switchedBack, prefs), [], "the owner set jNotes back: it stays after a reload");
-
-  prefs = new Map([[MARKER, "2026-11-30T09:00:00.000Z"]]);
-  assert.deepEqual(await load([[".md", "jNotes"]], prefs), all.filter(([e]) => e !== ".md"), "with the marker, jNotes stays");
-
-  prefs = new Map();
-  assert.deepEqual(await load([[".md", "Text Editor"]], prefs), all.filter(([e]) => e !== ".md"), "another app that the owner chose for .md stays");
-  assert.ok(prefs.has(MARKER), "the marker is written also when .md needs no change");
-  assert.deepEqual(await load([[".md", "jNotes"]], prefs), all.filter(([e]) => e !== ".md"), "a later jNotes choice stays");
-
-  prefs = new Map();
-  assert.deepEqual(await load([[".md", "jNotes"]], prefs, { prefFails: true }), all.filter(([e]) => e !== ".md"), "ArozOS refuses the preference: no switch");
-  assert.equal(prefs.size, 0);
-
-  prefs = new Map();
-  await load([[".md", "jNotes"]], prefs, { setFails: [".md"] });
-  assert.equal(prefs.has(MARKER), false, "a failed set writes no marker, so the next load tries again");
-  assert.deepEqual(await load([[".md", "jNotes"]], prefs), all, "the next load switches .md");
-  assert.ok(prefs.has(MARKER));
 }
 
 fs.rmSync(base, { recursive: true, force: true });

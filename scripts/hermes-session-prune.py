@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Deletes old worker sessions from the Hermes session history (state.db).
+Deletes old worker sessions and old machine turn sessions from the Hermes session history
+(state.db).
 
 A box writes one Hermes session for each Kanban worker run and each cron run, and Hermes
 never deletes a session by itself on a box. The start script of the box runs this script
@@ -8,15 +9,22 @@ before the Hermes gateway starts, so no other process writes state.db at that ti
 
 The script deletes a session only when its source is in JOSHU_SESSION_PRUNE_SOURCES
 (default: kanban,cron) and its last message is older than JOSHU_SESSION_PRUNE_DAYS days
-(default: 30). Sessions of every other source stay, for example the chats of the owner.
+(default: 7). It also deletes each old machine turn session: a session of source api_server
+whose id starts with one of MACHINE_TURN_PREFIXES. Joshu starts these sessions for turns of
+its own, for example a nudge of the proactive tick or a check script. Every other session
+stays, for example the chats of the owner. The SMS and phone conversations of the owner use
+source api_server too, but their session ids have other prefixes, so they stay.
 
 Hermes deletes only ended sessions, and a Kanban worker session never gets an end time.
 So the script first ends each old session of the chosen sources, and then calls the
-prune function of Hermes, which also removes the transcript files of the session.
+prune function of Hermes, which also removes the transcript files of the session. The prune
+function of Hermes has no filter for the session id, so the script deletes each machine turn
+session alone with the delete function of Hermes.
 
 The start of the box waits for this script, so the script works in steps and has a time
 budget. It deletes the oldest sessions first, in steps of 10 days of age, and it starts
-no new step after the budget. The next start of the box goes on from there.
+no new step after the budget. The machine turn sessions come after the worker sessions,
+oldest first, one at a time, inside the same budget. The next start of the box goes on from there.
 
 After a delete, the script runs VACUUM, which gives the freed space back to the disk.
 VACUUM runs at most one time in 30 days, only inside the time budget, and only when the
@@ -46,10 +54,15 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-DEFAULT_DAYS = 30.0
+DEFAULT_DAYS = 7.0
 DEFAULT_SOURCES = "kanban,cron"
 DEFAULT_TIMEOUT_SEC = 240.0
 END_REASON = "joshu_session_prune"
+# Machine turn sessions: source api_server and one of these session id prefixes. These are a
+# constant and not a setting, because a wrong prefix could delete a conversation of the owner.
+MACHINE_TURN_SOURCE = "api_server"
+MACHINE_TURN_PREFIXES = ("proactive:", "api-")
+MACHINE_TURN_KEY = "machine_turn"
 STEP_DAYS = 10.0
 VACUUM_INTERVAL_DAYS = 30
 VACUUM_PENDING_KEY = "joshu_session_prune_vacuum_pending"
@@ -174,6 +187,24 @@ def oldest_last_active(db_path: Path, source: str) -> Optional[float]:
     return row[0] if row else None
 
 
+def old_machine_turn_sessions(db_path: Path, cutoff: float) -> list[tuple[str, bool]]:
+    """Machine turn sessions with no message after the cutoff, oldest first, with "is open"."""
+    prefix_match = " OR ".join("substr(s.id, 1, ?) = ?" for _ in MACHINE_TURN_PREFIXES)
+    prefix_args: list[Any] = []
+    for prefix in MACHINE_TURN_PREFIXES:
+        prefix_args += [len(prefix), prefix]
+    conn = _read_only(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT s.id, s.ended_at IS NULL FROM sessions s WHERE s.source = ? "
+            f"AND ({prefix_match}) AND {LAST_ACTIVE_SQL} < ? ORDER BY {LAST_ACTIVE_SQL}",
+            (MACHINE_TURN_SOURCE, *prefix_args, cutoff),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(row[0], bool(row[1])) for row in rows]
+
+
 def prune(db: Any, db_path: Path, hermes_home: Path, days: float, sources: list[str],
           budget_sec: float, result: dict[str, Any]) -> None:
     started = time.monotonic()
@@ -201,6 +232,20 @@ def prune(db: Any, db_path: Path, hermes_home: Path, days: float, sources: list[
                 source=source,
                 sessions_dir=hermes_home / "sessions",
             )
+
+    machine_turns = old_machine_turn_sessions(db_path, now - days * 86400)
+    result["ended"][MACHINE_TURN_KEY] = 0
+    result["pruned"][MACHINE_TURN_KEY] = 0
+    for session_id, is_open in machine_turns:
+        if is_open:
+            db.end_session(session_id, END_REASON)
+            result["ended"][MACHINE_TURN_KEY] += 1
+    for session_id, _ in machine_turns:
+        if not in_budget():
+            result["out_of_time"] = True
+            break
+        if db.delete_session(session_id, sessions_dir=hermes_home / "sessions"):
+            result["pruned"][MACHINE_TURN_KEY] += 1
 
     if sum(result["pruned"].values()) > 0:
         db.set_meta(VACUUM_PENDING_KEY, "1")

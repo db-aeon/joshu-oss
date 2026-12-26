@@ -14,7 +14,7 @@ Reminders come by text message when your box can text you. Your box can text you
 
 If you prefer email to text messages, tell your companion, for example "Please stop texting me, email is fine." From then on, reminders, nudges, and results come by email. You can also pick "Email" under "How should Joshu reach you?" in Welcome or in the Telephone app. Approval requests still come by text message, and when you text your companion, it answers by text. Say "You can text me again" to switch back.
 
-- To stop a repeating reminder, reply **DONE** to the reminder text within two hours. Your companion answers, for example, "Done. I stopped the reminder 'Write to Alex'." You can also tell your companion at any time, for example "I wrote to Alex, stop that reminder."
+- To stop a repeating reminder, reply "done" right after the reminder text. Your companion answers, for example, "Done. I stopped the reminder 'Write to Alex'." You can also tell your companion at any time, for example "I wrote to Alex, stop that reminder."
 - A repeating reminder comes at most once each hour. It stops after 30 days unless you give an end date, and it can last at most 180 days.
 - You can have up to 20 reminders at the same time. Ask "What reminders do I have?" to see them.
 
@@ -22,7 +22,7 @@ If you prefer email to text messages, tell your companion, for example "Please s
 
 Sometimes your companion needs a decision from you, for example "Should I accept the new meeting time from Alex?" When nobody else can answer, your companion sends you a **nudge**: a short message about one open question.
 
-By default, you get at most one nudge each day, on weekdays between 08:00 and 17:00, and never during a meeting.
+By default, you get at most one nudge each day, on weekdays between 08:00 and 17:00, and never during a meeting. Your companion asks about the same thing at most once in 4 days.
 
 Nudges come the same way as reminders, by text or by email.
 
@@ -30,7 +30,7 @@ Reply in your own words, on any channel, also hours or days later. You can answe
 
 To change how nudges come, tell your companion, for example "Send me more nudges", "Evenings are fine", or "No nudges on weekends".
 
-Each workday morning, your companion also cleans up old questions that no longer matter. If it is not sure, it asks you with a nudge.
+Each workday morning, your companion also cleans up old questions that no longer matter.
 
 ## Daily briefs
 

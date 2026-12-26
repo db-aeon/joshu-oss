@@ -4,7 +4,7 @@ This page follows one email to an ingress task on `ea-mail-ingress`, then to a p
 
 A project board is always named `project-` plus the folder name, so `Projects/family-school-logistics/` belongs to `project-family-school-logistics` (`projectBoardSlug` in `src/ea/mailTypes.ts`). `ensureProjectBoard` creates the folder and the board together. An unknown slug becomes `other`.
 
-With switch `JOSHU_OWNER_PROJECTS` on, a project board also holds the tasks of the owner: goal-mode Kanban tasks with tenant `owner` that the task tools make ([`owner-projects.md`](../technical-reference/owner-projects.md)). Tracks stay Kanban tasks without that tenant, so they are not tasks. When the owner merges a project, mail ingress files a later email of the thread into the project that it was merged into (`resolveMergedProjectSlugSync` in `src/ownerTasks/projectsStore.ts`, called from `src/ea/mailCron.ts`). The ingress worker of an email of the owner gets the project block and the task tools, so an owner email can answer the open question of a task.
+A project board also holds the tasks of the owner: goal-mode Kanban tasks with tenant `owner` that the task tools make ([`owner-projects.md`](../technical-reference/owner-projects.md)). Tracks stay Kanban tasks without that tenant, so they are not tasks. When the owner merges a project, mail ingress files a later email of the thread into the project that it was merged into (`resolveMergedProjectSlugSync` in `src/ownerTasks/projectsStore.ts`, called from `src/ea/mailCron.ts`). The ingress worker of an email of the owner gets the project block and the task tools, so an owner email can answer the open question of a task.
 
 ## From email to ingress task
 
@@ -26,7 +26,7 @@ Within a minute the dispatcher starts a worker, which follows the "Mail ingress"
 3. **Find the track** with `mail_list_track_tasks(projectSlug, threadId)`. If no open track has this thread, the response can name a done track of the thread (`done_match`). Otherwise the worker gets the compact list of the project's open tracks (title, status, thread ids, and latest handoff summary, without the task bodies) and matches by judgment.
 4. **Hand off** to the matching track, or **create** a new one with `mail_create_track_task`. A handoff to a blocked track unblocks it, and a handoff to a done track reopens it. In both cases the worker of the track reads the email.
 5. **Project reconcile:** complete the tracks that this email makes unnecessary. The ingress worker skips this step when the handoff woke the worker of a track, because that worker runs Project reconcile.
-6. Open or hand off a meeting task or owner-reply task, only when the body allows it.
+6. Open or hand off a meeting task, or hand off to an open owner-reply task, only when the body allows it, and not after a handoff that answered `thread_holder: true` (see [An email on a thread that a task holds](#an-email-on-a-thread-that-a-task-holds)).
 7. Move the triage stub to `Triage/_done/` and complete the ingress task.
 
 ```mermaid
@@ -51,6 +51,23 @@ sequenceDiagram
   W->>Ingress: kanban_complete
 ```
 
+## An email on a thread that a task holds
+
+A task of the owner that works on a mail thread is the thread holder of the thread. It becomes the thread holder when its work emails another person on the thread, or when a mail worker hands an email of the thread to it. [Owner projects](../technical-reference/owner-projects.md#the-thread-holder-of-a-mail-thread) tells how the box records this.
+
+`queueMailIngressTask` looks up the thread holder before it makes the ingress task. For an open task, Joshu adds the email to the task as a comment "## Reply from <sender>" and wakes the work on the task. The ingress task is still made, so that the email is filed, and its body allows filing only:
+
+```text
+scheduling_eligible: false
+allowed_actions: file
+handed_to_task: t_5d0e7a31
+Note: handed to task t_5d0e7a31. That task holds this thread and continues with this email. File the email only: do not answer the sender, do not tell the owner about it, send no email, and make no meeting task.
+```
+
+The body has no line for a new meeting task, for an owner-OK question, or for a file-only notice. The handoff line for an open meeting task of the thread stays.
+
+The track list of a project board also lists the tasks of the owner. When the ingress worker hands an email to such a task with `mail_handoff_track_task`, the answer has `thread_holder: true` and a note: the task now holds the thread, and the ingress worker files the email only. A handoff to a track answers as before, and a track holds no thread.
+
 ## An ingress task that cannot finish
 
 A worker can fail: the dispatcher crashes, the worker uses up its iteration budget, or the worker exits without a Kanban tool call. The ingress task then stays `blocked` (event `gave_up`, or a block kind `transient` or `capability`). No code retries it, because a worker that runs weeks later would read the old email as new mail.
@@ -65,7 +82,7 @@ When a new email belongs to a track, the ingress worker hands it off (`handoffMa
 
 An owner Gmail reply gets the same handoff without an ingress task. When the newest message of an owner Gmail thread is the owner's reply after an inbound message, the Gmail sync mirrors the thread, does not triage it, and calls `handoffOwnerGmailReply` (`src/ea/ownerGmailReply.ts`). That function finds each open track of the thread on all project boards with one bridge call (action `find_open_by_text`) and hands off the reply. It skips the handoff when the companion is a recipient, because the Nylas sync and mail ingress handle that email.
 
-No Joshu code completes a track by itself. A track closes when a worker or a chat turn completes it: the track worker after a handoff, a later ingress worker during Project reconcile, the owner replying DONE to a nudge (switch `JOSHU_OWNER_PROJECTS` off), or the daily hygiene cron.
+No Joshu code completes a track by itself. A track closes when a worker or a chat turn completes it: the track worker after a handoff, a later ingress worker during Project reconcile, a companion turn in which the owner says that it is done, or the daily hygiene cron.
 
 ## Skills of the mail workers
 

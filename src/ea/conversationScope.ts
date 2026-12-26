@@ -11,7 +11,6 @@ export {
   listActiveCoordinationForScope,
   taskBodyMatchesScope,
   findOpenMeetingByScope,
-  findOpenOwnerReplyByScope,
 } from "../coordination/index.js";
 export type {
   ActiveCoordination,

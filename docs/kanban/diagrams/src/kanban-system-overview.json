@@ -612,7 +612,7 @@
       "dot": "rose",
       "title": "Cross-board readers",
       "items": [
-        "Proactive tick: lists blocked tasks on every board except realtime-goals, and nudges the owner about one task with block kind needs_input",
+        "Proactive tick: reads the tasks of the owner on project and team boards, and nudges about one open question",
         "Realtime-goal broker: reads its own board every 5 s and texts or calls the owner",
         "Weekday cron Joshu proactive hygiene reviews blocked tasks"
       ]

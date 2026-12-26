@@ -44,7 +44,7 @@ A callback comes during your working hours, or between 07:00 and 22:00 soon afte
 
 Open **jChat** from its icon on your desktop. jChat opens in a large window. Your past chats are in a list on the left, and a new chat is on the right.
 
-Type your request and press Enter. While your companion works, each step that it takes shows up as a small card, for example "Searched the web" or "Read your calendar". Click a card to see what your companion looked for and what it found. The answer comes below the cards.
+Type your request and press Enter. While your companion works, one line shows what it does at the moment, for example "Searching the web". When it is done, the line says what it did, for example "Searched the web, read 3 pages", with a check mark if no step failed. Click the line to see each step, and click a step to see what your companion looked for and what it found. The answer comes below the line.
 
 > **You:** Find a dentist near Sam's office who is open on Saturdays.
 >
@@ -59,10 +59,13 @@ Type your request and press Enter. While your companion works, each step that it
 When your companion asks a question with choices, like the one above, click a choice to answer. You can also type your answer.
 
 - **Stop:** click **Stop** while your companion works, and it stops working on that request. A step that already finished stays done. For example, an email that your companion already sent is not called back.
-- **Edit:** hover over a message that you sent and click **Edit**. Change the text and send it again, and your companion answers the new text. Everything after that message in the chat is replaced by the new answer.
-- **Files:** drag a photo, a PDF, or a document into the chat, paste it, or click the paper clip. Your companion reads the file with your message. One message can have up to 10 files, and each file can be up to 25 MB. jChat tells you when a file is too big.
+- **Copy:** click the copy button below an answer to copy the whole answer. The newest answer always shows the button. For an older answer, or for a message that you sent, hover over it first. On a phone, tap it first.
+- **Edit:** hover over a message that you sent and click the pencil below it. On a phone, tap the message first. Change the text and send it again, and your companion answers the new text. Everything after that message in the chat is replaced by the new answer.
+- **Files:** drag a photo, a PDF, or a document into the chat, paste it, or click the paper clip. Your companion reads the file with your message. One message can have up to 10 files, and each file can be up to 25 MB. jChat tells you when a file is too big. The files stay with your message, also when you open the chat again later. Each file shows with its name, and a photo shows as a picture. Click a file to open it. When you edit a message, its files go with it again.
+- **Files and folders in an answer:** when your companion names a file or a folder that is on your desktop, the name is a link. Click a folder to open it in **Files**, or click a file to open it in its app.
 - **Long answers:** a long piece of writing or code opens in a panel next to the chat. Click **Copy** to copy it, or close the panel to go back to the chat.
-- **Past chats:** type in the search box above the list to find a chat by its title. Click the three dots next to a chat to rename it or delete it. jChat asks you to confirm a delete, because a deleted chat cannot be brought back.
+- **Past chats:** the chat with the newest message is first in the list. Click a chat to open it. A long chat opens at its newest messages, and the older messages load as you scroll up. Type in the search box above the list to find a chat by its title. Click the three dots next to a chat to rename it or delete it. jChat asks you to confirm a delete, because a deleted chat cannot be brought back.
+- **If something does not load:** jChat says what did not load, for example "This chat did not load.", and shows **Try again**. If jChat says "The connection to your box dropped. Connecting again.", wait a moment. Your messages stay on the screen, and the line goes away when the connection is back.
 - **Talk:** click the microphone to talk instead of typing. Say "wait until I finish" if you want to dictate a longer message.
 - **Apps:** say "open mail" or "open browser" to open an app. Your companion can also open files and apps on your screen for you.
 - **Dark mode:** jChat uses dark colors when your computer is set to dark mode.
@@ -73,7 +76,7 @@ The avatar in the taskbar opens a smaller chat panel on the right that keeps its
 
 A message appears when an answer arrives while jChat is hidden. If an answer comes back as an error, type **continue**.
 
-Chats from before this version of jChat are in the list too. They show your messages and the answers, but not the step cards.
+Chats from before this version of jChat are in the list too. They show your messages and the answers, but not the steps.
 
 The list has only your chats in jChat. Your texts, calls, emails, and Slack messages with your companion are not in it.
 
@@ -149,7 +152,7 @@ Telegram needs a one-time setup in the **Safety** app, with a Telegram bot that 
 
 ## Your projects and tasks
 
-> **Coming soon.** This section describes how projects and tasks work when the feature is turned on for your box.
+> **Coming soon:** projects and tasks as this section describes come with the next release of Joshu.
 
 Your companion keeps your work in projects, for example "Chicago trip" or "Harbor client". A project holds the tasks that your companion does for you, the questions that it has for you, and what it waits for from other people. Your projects are the same on every channel, so you can start something by text, talk it through on a call, and finish it by email.
 
@@ -171,7 +174,7 @@ If your companion cannot tell which project you mean, it asks you before it does
 
 If your companion cannot finish a task, it tells you why, and you can say "try again" or drop the task.
 
-**Add details or change your mind.** Tell your companion at any time, for example "nonstop only" or "make it Wednesday". Your companion passes your words to the work on that task.
+**Add details or change your mind.** Tell your companion at any time, for example "nonstop only" or "make it Wednesday". Your companion passes your words to the work on that task. The same holds for a correction, for example "the email address is wrong, it is sam@example.com": the task sends the corrected email, so the answer comes back to the task.
 
 **Answer on any channel.** When your companion needs a choice from you, it asks one question. Answer in your own words, on the channel that you like, and your answer goes to the task that the question is about. Your companion does not ask the same question again. If more than one question is open and your companion cannot tell which one you answered, it asks you which one.
 

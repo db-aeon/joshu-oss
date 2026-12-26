@@ -28,8 +28,8 @@ Wire protocol: [`voiceSurfaceSync.ts`](../../packages/voice-realtime/src/voiceSu
 
 | Tier | Surface | Trigger | Path |
 | --- | --- | --- | --- |
-| **Fast — typed** | jChat text | `open the mail app`, `open jWeb` | [`matchQuickDesktopOpen`](../../apps/hermes-chat/src/desktopActions.ts) → local `openModule()` — skips Hermes |
-| **Fast — voice** | jChat / jMail mic | “open browser”, “open email”, … | Realtime `open_desktop` → `desktop_action` → [`desktopActions.ts`](../../apps/hermes-chat/src/desktopActions.ts) |
+| **Fast — typed** | jChat text | `open the mail app`, `open jWeb` | [`matchQuickDesktopOpen`](../../packages/jchat/src/desktopActions.ts) → local `openModule()` — skips Hermes |
+| **Fast — voice** | jChat / jMail mic | “open browser”, “open email”, … | Realtime `open_desktop` → `desktop_action` → [`desktopActions.ts`](../../packages/jchat/src/desktopActions.ts) |
 | **Brain** | Text + voice | File path, search, multi-step | `think` → Hermes `desktop_open` → Joshu enqueue → `desktop_action` SSE |
 
 **Hermes path details:** Plugin [`.hermes/plugins/joshu-desktop/`](../../.hermes/plugins/joshu-desktop/) validates module/file targets and enqueues via `POST /joshu/api/desktop-actions/enqueue` in a **`post_tool_call` hook** (session id is available there). [`src/server.ts`](../../src/server.ts) drains on `desktop_open` tool completion and emits `desktop_action`; falls back to parsing the tool result JSON if the queue is empty.

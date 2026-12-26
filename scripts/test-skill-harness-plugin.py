@@ -109,8 +109,7 @@ def test_flag(tmp: Path) -> None:
 
 def test_hook(tmp: Path) -> None:
     os.environ["HERMES_HOME"] = str(make_home(tmp))
-    os.environ.pop("JOSHU_OWNER_PROJECTS", None)
-    os.environ.pop("HERMES_KANBAN_TASK", None)
+    os.environ["HERMES_KANBAN_TASK"] = "t_1234abcd"
     view = json.dumps({"success": True, "name": "report-writer", "content": FLAGGED,
                        "linked_files": {"references": ["references/guide.md"]}})
     out = plugin.transform_tool_result(tool_name="skill_view", args={"name": "report-writer"}, result=view)
@@ -125,14 +124,9 @@ def test_hook(tmp: Path) -> None:
     plain = json.dumps({"success": True, "name": "plain", "content": PLAIN})
     check("hook: plain skill is not changed",
           plugin.transform_tool_result(tool_name="skill_view", args={"name": "plain"}, result=plain) is None)
-    os.environ["JOSHU_OWNER_PROJECTS"] = "1"
-    data = json.loads(plugin.transform_tool_result(tool_name="skill_view", args={"name": "report-writer"}, result=view))
-    check("hook: owner projects on, chat turn gets the task instruction", "task_start" in data["content"])
-    os.environ["HERMES_KANBAN_TASK"] = "t_1234abcd"
-    data = json.loads(plugin.transform_tool_result(tool_name="skill_view", args={"name": "report-writer"}, result=view))
-    check("hook: owner projects on, worker gets the route note", "Call run_skill" in data["content"])
-    os.environ.pop("JOSHU_OWNER_PROJECTS", None)
     os.environ.pop("HERMES_KANBAN_TASK", None)
+    data = json.loads(plugin.transform_tool_result(tool_name="skill_view", args={"name": "report-writer"}, result=view))
+    check("hook: a chat turn gets the task instruction", "task_start" in data["content"])
 
 
 # --- 3.1 the session parser, and 3.2 the step checks on a recorded session ------------------------
@@ -267,8 +261,7 @@ def setup_runner(tmp: Path) -> tuple[Path, Path]:
         "JOSHU_PI_ROOT": str(tmp / "pi-root"), "OPENROUTER_API_KEY": "test-openrouter-key",
         "COMPOSIO_API_KEY": "test-composio-key", "HERMES_API_KEY": "test-hermes-key",
     })
-    os.environ.pop("JOSHU_OWNER_PROJECTS", None)
-    os.environ.pop("HERMES_KANBAN_TASK", None)
+    os.environ["HERMES_KANBAN_TASK"] = "t_1234abcd"
     os.chdir(desktop)  # outside Hermes, the owner Desktop is the working folder
     return home, desktop
 
@@ -327,12 +320,12 @@ def test_runner_still_missed(tmp: Path) -> None:
 
 def test_runner_gates(tmp: Path) -> None:
     setup_runner(tmp)
-    os.environ["JOSHU_OWNER_PROJECTS"] = "1"
+    os.environ.pop("HERMES_KANBAN_TASK", None)
     refused = json.loads(runner.run_skill({"skill": "report-writer", "request": "A report."}))
-    check("run_skill: owner projects on, chat turn is refused", not refused["ok"] and "task_start" in refused["error"])
+    check("run_skill: a chat turn is refused", not refused["ok"] and "task_start" in refused["error"])
     os.environ["HERMES_KANBAN_TASK"] = "t_1234abcd"
     task = json.loads(runner.run_skill({"skill": "report-writer", "request": "A report."}))
-    check("run_skill: owner projects on, worker runs", task.get("state") == "needs_owner", str(task))
+    check("run_skill: a worker runs", task.get("state") == "needs_owner", str(task))
     check("run_skill: worker next uses kanban_block", "kanban_block" in task.get("next", ""))
     check("run_skill: worker next keeps the question whole", "do not shorten" in task.get("next", ""))
     again = json.loads(runner.run_skill({"skill": "report-writer", "request": "A report. The owner approved."}))
@@ -347,8 +340,7 @@ def test_runner_gates(tmp: Path) -> None:
     check("run_skill: worker done next completes the task with the path first",
           done.get("state") == "done" and "kanban_complete" in done.get("next", "") and "first path" in done.get("next", ""),
           str(done)[:300])
-    os.environ.pop("JOSHU_OWNER_PROJECTS", None)
-    os.environ.pop("HERMES_KANBAN_TASK", None)
+    os.environ["HERMES_KANBAN_TASK"] = "t_missing1"
     os.environ.pop("OPENROUTER_API_KEY", None)
     missing = json.loads(runner.run_skill({"skill": "report-writer", "request": "A report."}))
     check("run_skill: missing key names the provider", not missing["ok"] and "'openrouter'" in missing["error"], str(missing))
@@ -387,6 +379,7 @@ def test_agent_models(tmp: Path) -> None:
     plain_run = runner.write_agent_dir("plain-run", {})
     check("agents: without a model, the agent has no model line", "model:" not in (plain_run / "agents/reviewer.md").read_text())
     os.environ.pop("ANTHROPIC_API_KEY", None)
+    os.environ["HERMES_KANBAN_TASK"] = "t_missing2"
     missing = json.loads(runner.run_skill({"skill": "report-writer", "request": "A report."}))
     check("agents: a missing key of an agent model fails the start", not missing["ok"] and "'anthropic'" in missing["error"],
           str(missing))
@@ -429,7 +422,7 @@ def test_technical_writing(tmp: Path) -> None:
     os.environ["HERMES_HOME"] = str(home)
     flag = flag_mod.skill_flag("technical-writing")
     check("technical-writing: harness pi", flag is not None and flag.harness == "pi", str(flag))
-    check("technical-writing: model", flag.model == "openrouter/deepseek/deepseek-v4.1-flash-1017", flag.model)
+    check("technical-writing: model", flag.model == "openrouter/deepseek/deepseek-v4.1-flash-1214", flag.model)
     check("technical-writing: tools", flag.tools == ("read", "write", "edit", "subagent"), str(flag.tools))
     check("technical-writing: critic on Haiku 5.5",
           runner.agent_models(flag) == {"reviewer": "openrouter/anthropic/claude-haiku-5.5"}, str(flag.agents))

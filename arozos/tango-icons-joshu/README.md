@@ -10,4 +10,4 @@ The icons are here and not in `../tango-icons/`, because `scripts/build-arozos-t
 
 The Tango icons are in the public domain, and the letters use the default font of Pillow (Aileron, public domain), so these icons are in the public domain too.
 
-`scripts/build-arozos-desktop-file-icons.sh` reads this folder and `../tango-icons/` to make the icons of the desktop.
+`scripts/build-arozos-desktop-file-icons.sh` reads this folder and `../tango-icons/` to make the icons of the desktop. The theme script copies this folder to `web/img/tango/`, the address of the shared icon set, together with `../tango-icons/`.

@@ -3,14 +3,16 @@ import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import test, { after } from "node:test";
 
-/** Fake Joshu API: an opener with no items, and think jobs that finish at once. */
+/** Fake Joshu API: an opener with no items, and a Hermes api_server that answers at once. */
 const joshu = http.createServer((req, res) => {
   req.resume();
   req.on("end", () => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    if (req.method === "POST" && req.url === "/joshu/api/realtime-goals/jobs") {
-      return res.end(JSON.stringify({ jobId: "job-1", status: "done", source: "hermes", answer: "Dentist at 3:15 PM.", delivered: [] }));
+    if (req.url === "/v1/chat/completions") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Dentist at 3:15 PM." } }] })}\n\n`);
+      return res.end("data: [DONE]\n\n");
     }
+    res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ items: [] }));
   });
 });
@@ -23,6 +25,7 @@ Object.assign(process.env, {
   GEMINI_LIVE_MODEL: "gemini-3.8-live-extended-thinking",
   GEMINI_API_KEY: "test",
   HERMES_API_KEY: "svc",
+  HERMES_API_BASE_URL: `http://127.0.0.1:${joshu.address().port}`,
   JOSHU_API_BASE_URL: `http://127.0.0.1:${joshu.address().port}/joshu`,
 });
 

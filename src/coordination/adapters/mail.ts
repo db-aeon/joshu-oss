@@ -250,19 +250,6 @@ export function taskBodyMatchesScope(body: string, scope: CoordinationScope): bo
   return false;
 }
 
-export function findOpenOwnerReplyByScope(
-  tasks: OwnerReplyTaskSummary[],
-  scope: CoordinationScope,
-): OwnerReplyTaskSummary | undefined {
-  return tasks.find((t) => {
-    const body = t.body ?? "";
-    if (!body.includes("kind: owner_reply") && !body.includes("owner_reply")) {
-      /* board is owner-reply-only; accept bodies without explicit kind */
-    }
-    return taskBodyMatchesScope(body, scope);
-  });
-}
-
 export function findOpenMeetingByScope(
   tasks: SchedulingMeetingTaskSummary[],
   scope: CoordinationScope,

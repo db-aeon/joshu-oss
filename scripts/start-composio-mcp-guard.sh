@@ -23,7 +23,7 @@ mkdir -p "$(dirname "${PID_FILE}")" "$(dirname "${LOG_FILE}")"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pid-file.sh"
 
 guard_health_ok() {
-  curl -fsS "${HEALTH_URL}" >/dev/null 2>&1
+  curl -fsS --max-time 10 "${HEALTH_URL}" >/dev/null 2>&1
 }
 
 stop_stale_guard() {

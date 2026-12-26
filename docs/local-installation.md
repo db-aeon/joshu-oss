@@ -48,7 +48,7 @@ HERMES_API_AUTO_START=true
 # LLM via OpenRouter (verified local default — see docs/hermes-integration.md)
 JOSHU_HERMES_PROVIDER=openrouter
 # Optional: unset runs the model of the release (JOSHU_OPENROUTER_DEFAULT_MODEL).
-# JOSHU_HERMES_MODEL=deepseek/deepseek-v4.1-flash-1017
+# JOSHU_HERMES_MODEL=deepseek/deepseek-v4.1-flash-1214
 OPENROUTER_API_KEY=sk-or-...
 ```
 
@@ -518,7 +518,7 @@ npm run box -- factory-reset --mode hard --confirm   # wipe personal state (see 
 
 **Hard factory reset** clears Desktop files, Hermes user config (including **`~/.hermes/skills/`** and **`cron/`**), Hindsight memories, gbrain index contents, and **Composio OAuth connections** (cloud-side disconnect so mail cron cannot re-sync). Restores factory desktop shortcuts. Joshu then **re-seeds joshu skills and re-applies the bundled-skills denylist** via `resyncHermesAfterBoxHardReset()` — start a **new jChat** session. Companion persona is not restored automatically; run `configure identity in /etc/joshu/instance.env (see self-host.md)` locally. Details: [`docs/box-state.md`](box-state.md#hard-factory-reset), [`hermes-integration — Disabled skills`](hermes-integration.md#disabled-skills-product-denylist).
 
-Factory vs personal layers, GCS durable storage (`aeon-joshu-box-snapshots`), and Welcome onboarding: [`docs/box-state.md`](box-state.md), [`docs/welcome-onboarding.md`](welcome-onboarding.md). System Setting UI: **Settings → Joshu → Box State** (after `npm run dev:arozos`).
+Factory vs personal layers, GCS durable storage (`aeon-joshu-box-snapshots`), and Welcome onboarding: [`docs/box-state.md`](box-state.md), [`docs/welcome-onboarding.md`](welcome-onboarding.md). On a local installation, use the CLI above. The Box State page of System Settings needs the host in `CUSTOMER_DOMAIN`.
 
 ## Verification Commands
 

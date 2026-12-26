@@ -47,7 +47,6 @@ export {
   listAllActiveCoordination,
   taskBodyMatchesScope,
   findOpenMeetingByScope,
-  findOpenOwnerReplyByScope,
   activeFromKanbanTasks,
 } from "./adapters/mail.js";
 export { registerCoordination, unregisterCoordination } from "./registry.js";

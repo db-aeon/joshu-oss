@@ -1,6 +1,6 @@
 # Excalidraw Markdown WYSIWYG (jWhiteboard)
 
-jWhiteboard uses a forked Excalidraw monorepo at [`vendor/excalidraw`](../vendor/excalidraw)
+jWhiteboard uses a forked Excalidraw monorepo at `vendor/excalidraw`
 (branch **`joshu-markdown-wysiwyg`**, remote `https://github.com/db-aeon/excalidraw.git`).
 
 The fork adds basic Markdown file support by treating an opened `.md` file as a
@@ -8,7 +8,7 @@ native Excalidraw text element. Editing uses the raw Markdown source; the elemen
 renders formatted Markdown on the canvas when not actively being edited.
 
 Canonical implementation notes live in the fork at
-[`vendor/excalidraw/MARKDOWN_WYSIWYG_CHANGES.md`](../vendor/excalidraw/MARKDOWN_WYSIWYG_CHANGES.md).
+`vendor/excalidraw/MARKDOWN_WYSIWYG_CHANGES.md`.
 
 ## jWhiteboard integration
 
@@ -67,7 +67,7 @@ before inserting — used for ArozOS file opens so time-block or stale canvas st
 
 ## User-facing behavior
 
-- Double-click `.md` in ArozOS Files → **Office** (the default app of `.md` since change office-editor); jNotes (see [`jnotes-arozos-app.md`](jnotes-arozos-app.md)) stays under Open with
+- Double-click `.md` in ArozOS Files → **jNotes** (see [`jnotes-arozos-app.md`](jnotes-arozos-app.md)); Office stays under Open with
 - **Open Markdown** toolbar button + Import accepts `.md` onto the canvas (import only)
 - Drag-and-drop `.md` onto the canvas
 - `joshu://` links to `.md` open **jNotes**

@@ -19,7 +19,6 @@ import {
   realtimeGoalCallbackWindow,
 } from "./callbackWindow.js";
 import type { OwnerCallBatch } from "../ownerChannel/outbox/outbox.js";
-import { isOwnerProjectsEnabled } from "../ownerTasks/switch.js";
 import { realtimeGoalDeliveryContentKey } from "./store.js";
 import type {
   OwnerHeardEvidence,
@@ -312,9 +311,9 @@ async function offerPendingItems(
   callSid: string,
 ): Promise<Array<{ id: string; kind: string; title: string; text: string }>> {
   const pending = await broker.ownerOutbox.pendingForCall(callSid);
-  // Switch JOSHU_OWNER_PROJECTS on: the owner is on the call, so it offers the items about tasks too.
-  const taskOutbox = isOwnerProjectsEnabled() ? await import("../ownerChannel/outbox/index.js") : null;
-  const taskItems = taskOutbox ? await taskOutbox.offerTaskItemsOnCall(broker.projectRoot, callSid).catch(() => []) : [];
+  // The owner is on the call, so it offers the items about tasks too.
+  const taskOutbox = await import("../ownerChannel/outbox/index.js");
+  const taskItems = await taskOutbox.offerTaskItemsOnCall(broker.projectRoot, callSid).catch(() => []);
   const taskIds = new Set(taskItems.map((item) => item.id));
   const offered = (await speakableBatchText(broker, [...pending, ...taskItems])).items.map((item) => ({
     ...item,
@@ -324,9 +323,7 @@ async function offerPendingItems(
   if (goalOffered.length > 0) {
     await broker.ownerOutbox.markOffered(goalOffered, callSid);
   }
-  if (taskOutbox) {
-    await taskOutbox.markTaskItemsOfferedOnCall(broker.projectRoot, offered.filter((item) => taskIds.has(item.id)).map((item) => item.id), callSid);
-  }
+  await taskOutbox.markTaskItemsOfferedOnCall(broker.projectRoot, offered.filter((item) => taskIds.has(item.id)).map((item) => item.id), callSid);
   return offered;
 }
 
@@ -552,12 +549,10 @@ export function registerRealtimeGoalVoiceRoutes(
         return;
       }
       await broker.recordVoicePresence(callSid, event);
-      if (isOwnerProjectsEnabled()) {
-        const tasks = await import("../ownerChannel/outbox/index.js");
-        // A call that ended: offered items that the owner did not hear take the next route.
-        if (event === "ended") await tasks.endTaskItemsCall(broker.projectRoot, callSid).catch(() => undefined);
-        else tasks.ownerProjectsOutbox(broker.projectRoot).dispatcher.kick();
-      }
+      const tasks = await import("../ownerChannel/outbox/index.js");
+      // A call that ended: offered items that the owner did not hear take the next route.
+      if (event === "ended") await tasks.endTaskItemsCall(broker.projectRoot, callSid).catch(() => undefined);
+      else tasks.ownerProjectsOutbox(broker.projectRoot).dispatcher.kick();
       res.json({ ok: true });
     },
   );
@@ -581,17 +576,15 @@ export function registerRealtimeGoalVoiceRoutes(
         return;
       }
       const heard = await broker.ownerOutbox.markHeard(itemIds, "voice", evidence, callSid);
-      if (isOwnerProjectsEnabled()) {
-        const { markTaskItemsHeardOnCall } = await import("../ownerChannel/outbox/index.js");
-        heard.push(
-          ...(await markTaskItemsHeardOnCall(
-            broker.projectRoot,
-            itemIds,
-            evidence as "transcript_coverage" | "owner_reply" | "playback_complete",
-            callSid,
-          ).catch(() => [] as string[])),
-        );
-      }
+      const { markTaskItemsHeardOnCall } = await import("../ownerChannel/outbox/index.js");
+      heard.push(
+        ...(await markTaskItemsHeardOnCall(
+          broker.projectRoot,
+          itemIds,
+          evidence as "transcript_coverage" | "owner_reply" | "playback_complete",
+          callSid,
+        ).catch(() => [] as string[])),
+      );
       if (heard.length > 0) {
         console.info(`[owner-outbox] heard on call=${callSid ?? "-"} items=${heard.join(",")} evidence=${evidence}`);
       }

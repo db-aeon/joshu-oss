@@ -73,12 +73,12 @@ try {
 
   // A cloud box has no local browser agent, so its toolset leaves the platform lists.
   const cloudPlatforms = { platform_toolsets: { api_server: ["hermes-api-server", "joshu-browser-agent", "browser"] } };
-  assert.equal(syncInteractivePlatformKanbanToolsets(cloudPlatforms, false, false), true);
+  assert.equal(syncInteractivePlatformKanbanToolsets(cloudPlatforms, false), true);
   assert.ok(!cloudPlatforms.platform_toolsets.api_server.includes("joshu-browser-agent"));
   assert.ok(cloudPlatforms.platform_toolsets.api_server.includes("browser"));
-  assert.equal(syncInteractivePlatformKanbanToolsets(cloudPlatforms, false, false), false);
+  assert.equal(syncInteractivePlatformKanbanToolsets(cloudPlatforms, false), false);
   const localPlatforms = { platform_toolsets: { api_server: ["hermes-api-server"] } };
-  syncInteractivePlatformKanbanToolsets(localPlatforms, false);
+  syncInteractivePlatformKanbanToolsets(localPlatforms);
   assert.ok(localPlatforms.platform_toolsets.api_server.includes("joshu-browser-agent"));
 
   // A box on local Chromium: the CDP address, and no provider. A box that moved back from

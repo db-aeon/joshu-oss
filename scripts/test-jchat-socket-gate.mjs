@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import http from "node:http";
-import { verifyArozosDesktopSocket } from "../src/httpLocalhost.ts";
+import { hasSignedInDesktopCookie, verifyArozosDesktopSocket } from "../src/httpLocalhost.ts";
 
 const aroz = http.createServer((req, res) => {
   res.setHeader("content-type", "application/json");
@@ -34,5 +34,8 @@ assert.equal(
   true,
   "direct localhost client (tests, local tools)",
 );
+assert.equal(await hasSignedInDesktopCookie({ headers: { host: "127.0.0.1:8788" } }), false, "a shell command on the box is not the owner");
+assert.equal(await hasSignedInDesktopCookie(upgrade(browser)), true);
+assert.equal(await hasSignedInDesktopCookie(upgrade({ cookie: "session=bad; x=1" })), false);
 aroz.close();
 console.log("test-jchat-socket-gate: ok");

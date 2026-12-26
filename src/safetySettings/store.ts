@@ -12,6 +12,7 @@ import {
   type BrowserBackend,
 } from "../browserBackend.js";
 import { cloudBrowserConfigured } from "../cloudBrowser.js";
+import { isOfficeChangeMode, readOfficeChangeMode, writeOfficeChangeMode, type OfficeChangeMode } from "../office/changeMode.js";
 import { readLocalEnvOverrides, writeLocalEnvOverrides } from "./localEnv.js";
 
 export type SettingSource = "env" | "local-env" | "policy-file" | "default";
@@ -72,6 +73,8 @@ export type SafetySettingsPayload = {
     cloudConfigured: boolean;
     requiresStackRestart: boolean;
   };
+  /** "Changes in Office": whether the companion asks before it changes an open Office file. */
+  office: { changes: OfficeChangeMode };
 };
 
 function envTrim(name: string): string {
@@ -205,6 +208,7 @@ export function readSafetySettings(projectRoot = process.cwd()): SafetySettingsP
       cloudConfigured: cloudBrowserConfigured(),
       requiresStackRestart: true,
     },
+    office: { changes: readOfficeChangeMode(projectRoot) },
   };
 }
 
@@ -239,6 +243,7 @@ export type SafetySettingsUpdate = {
   browser?: {
     backend?: BrowserBackend;
   };
+  office?: { changes?: OfficeChangeMode };
 };
 
 export function writeSafetySettings(update: SafetySettingsUpdate, projectRoot = process.cwd()): SafetySettingsPayload {
@@ -320,6 +325,8 @@ export function writeSafetySettings(update: SafetySettingsUpdate, projectRoot = 
       writeLocalEnvOverrides(localUpdates, projectRoot);
     }
   }
+
+  if (isOfficeChangeMode(update.office?.changes)) writeOfficeChangeMode(update.office.changes, projectRoot);
 
   if (typeof ag?.terminalMailGuardEnabled === "boolean") {
     writeLocalEnvOverrides(

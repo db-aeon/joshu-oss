@@ -1,4 +1,5 @@
-import type { Request, Response, Router } from "express";
+import type { Request, RequestHandler, Response, Router } from "express";
+import { boxStateGate } from "../boxStateAccess.js";
 import type { HermesApiRunner } from "../hermesApi.js";
 import { syncHermesLlmEnv } from "../hermesApi.js";
 import {
@@ -37,9 +38,12 @@ function readUpdateBody(body: unknown): Partial<Record<BoxSecretsUiKey, string>>
 
 export function registerBoxSecretsRoutes(
   router: Router,
-  opts: { projectRoot: string; runner?: HermesApiRunner },
+  opts: { projectRoot: string; runner?: HermesApiRunner; gate?: RequestHandler },
 ): void {
-  const { projectRoot, runner } = opts;
+  const { projectRoot, runner, gate = boxStateGate() } = opts;
+
+  // Only the signed-in owner: a stranger who can save a key sends the chats to their own account.
+  router.use("/api/box-secrets", gate);
 
   router.get("/api/box-secrets/status", (_req: Request, res: Response) => {
     try {

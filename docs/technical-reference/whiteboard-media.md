@@ -118,7 +118,7 @@ The companion names a file on a whiteboard in an answer with its media card link
 - **Email:** the companion attaches a picture or an audio file by its path. The media folder is inside the Desktop of the owner, which is the folder that an email attachment can come from. A clip goes as a media card link, because an email through the mail relay carries at most 3 MB.
 - **Text message and phone call:** the media card link.
 - **Slack and Telegram:** the senders of the owner outbox upload the media file of each media card link in the text, with the text (`mediaFilesInText`). The same senders upload the PDF of a report link. A file over 45 MB is not uploaded, and a text brings at most 10 files. The text keeps each link, so a failed upload loses nothing.
-- **jChat:** the links, and the companion opens the whiteboard on the desktop with `desktop_open`. A file with no whiteboard goes as a line `MEDIA:<path>`, the way of the Hermes gateway. jChat gets the raw text of the answer, so it takes each such line out of the text and shows the file in the chat, with a player for a video or an audio file and a download link (`apps/hermes-chat/src/mediaLines.ts`). The browser reads the file through the media route of ArozOS (`/media?file=user:/...`) with the desktop session, so only a file in the files of the owner gets a preview, and jChat needs no route of its own.
+- **jChat:** the links, and the companion opens the whiteboard on the desktop with `desktop_open`. A file with no whiteboard goes as a line `MEDIA:<path>`, the way of the Hermes gateway. jChat gets the raw text of the answer, so it takes each such line out of the text and shows the file in the chat, with a player for a video or an audio file and a download link (`packages/jchat/src/mediaLines.ts`). The browser reads the file through the media route of ArozOS (`/media?file=user:/...`) with the desktop session, so only a file in the files of the owner gets a preview, and jChat needs no route of its own.
 
 ### The drawing in jWhiteboard
 
@@ -223,7 +223,7 @@ Each media route passes only with a desktop session that ArozOS confirms, or wit
 
 Why: the media routes serve files of the owner, also to a phone outside the desktop. A check that only looks at the headers would let a forged request read a media file.
 
-Limit: the files route `GET /api/files/read` still has the check that only looks at the headers, and it serves each file of the owner, also a file of a media folder. So the strong check protects the media routes, and the media files are as safe as the other files of the owner. The follow-up in [`box-api-edge-security.md`](../vps-sandbox/box-api-edge-security.md) closes the gap for all files.
+The files route `GET /api/files/read` serves each file of the owner, also a file of a media folder. It has the same strong check as the media routes. See [`box-api-edge-security.md`](../vps-sandbox/box-api-edge-security.md).
 
 ### 2026-11-30: The whiteboard view is a second page of the jWhiteboard build, behind the desktop sign-in
 

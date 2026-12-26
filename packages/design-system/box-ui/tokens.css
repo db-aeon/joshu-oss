@@ -1,12 +1,12 @@
 /*
- * Box UI design language, draft 1 (2026-11-29).
+ * Box UI design language: the tokens.
  *
- * These tokens are a draft for review. No app imports this file yet. When the draft is approved,
- * the tokens replace tokens.css, typography.css, and base.css of @joshu/design-system.
+ * In force since 2026-12-21. The tokens replace tokens.css, typography.css, and base.css of
+ * @joshu/design-system in each app that moves.
  * The rules for using the tokens are in the box UI design document. theme.css maps the tokens
  * into Tailwind 4 and into the color names of shadcn/ui.
  *
- * Every token has the prefix --ui- so that the draft can load next to the old tokens while
+ * Every token has the prefix --ui- so that they can load next to the old tokens while
  * the apps move over one at a time. Light mode is the default. Dark mode sets the same names
  * under [data-theme="dark"] on the root element.
  *
@@ -53,9 +53,9 @@
 
   --ui-text-xs: 11.5px;   /* badges and kind labels */
   --ui-text-sm: 13px;     /* meta, chips, table cells */
-  --ui-text-md: 14px;     /* default UI text in dense app surfaces */
-  --ui-text-base: 15px;   /* body text, messages, fields */
-  --ui-text-prose: 16px;  /* the companion's long answers */
+  --ui-text-md: 14px;     /* default UI text in dense app surfaces, chat messages, answers */
+  --ui-text-base: 15px;   /* body text, fields */
+  --ui-text-prose: 16px;  /* a long text that has the window for itself */
   --ui-text-lg: 18px;     /* section titles */
   --ui-text-xl: 22px;     /* window and page titles */
   --ui-text-2xl: 30px;    /* empty-state and welcome headings */
@@ -106,8 +106,8 @@
   --ui-duration-instant: 0ms;     /* parts the owner uses many times a day */
   --ui-duration-fast: 150ms;      /* close, text swap, checkbox fill */
   --ui-duration-base: 250ms;      /* open a menu, popover, dialog, or tab */
-  --ui-duration-medium: 350ms;    /* toast in, streamed word, toggle, check draw */
-  --ui-duration-slow: 450ms;      /* entrances the owner sees rarely, the done check */
+  --ui-duration-medium: 350ms;    /* toast in, streamed word, toggle, done check */
+  --ui-duration-slow: 450ms;      /* entrances the owner sees rarely */
   --ui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ui-ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
   --ui-ease-pop: cubic-bezier(0.34, 1.36, 0.64, 1);   /* about 4% overshoot, for badges and checks only */

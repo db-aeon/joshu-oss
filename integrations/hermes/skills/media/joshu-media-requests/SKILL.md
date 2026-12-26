@@ -4,7 +4,7 @@ description: Make a picture, a video clip, a voiceover, or a piece of music that
 metadata:
   hermes:
     category: media
-    version: "1.2.0"
+    version: "1.2.1"
 ---
 
 # Media requests
@@ -145,8 +145,8 @@ A file that is not on a whiteboard:
 A file on a whiteboard:
 
 - **Email** (worker of `ea-owner-reply`): put the `path` of each file into `attachments` when all the files of the reply together are at most 3 MB. A picture or a voiceover is usually smaller. For a video clip, read its size first (`ls -l` with its `path`). For a file that does not fit, put its `media_card_link` on its own line in place of the attachment. Put the `whiteboard_link` alone on the last line. When the send fails because the attachments are too large, send the reply again with no attachments and with the `media_card_link` of each file.
-- **Text message and phone call** (worker of `realtime-goal`): complete the task with one sentence, then the `media_card_link` of each file on its own line, then the `whiteboard_link` alone on the last line. Joshu sends that text to the owner.
-- **Slack and Telegram** (worker of `realtime-goal`): the same text as for a text message. Joshu uploads the file of each `media_card_link` with the text.
+- **Text message and phone call** (worker of a task of the owner): complete the task with one sentence, then the `media_card_link` of each file on its own line, then the `whiteboard_link` alone on the last line. Joshu sends that text to the owner.
+- **Slack and Telegram** (worker of a task of the owner): the same text as for a text message. Joshu uploads the file of each `media_card_link` with the text.
 - **Worker of a task of the owner:** the same text as for a text message, as the result when you complete the task, or with your question when you block the task. Joshu sends it to the owner on the channel of the request.
 - **jChat**: answer with one sentence for each file and its `media_card_link` as a Markdown link, for example "Open the picture", and the `whiteboard_link` as a Markdown link named "Open the whiteboard". Then call `desktop_open` with `kind: "file"` and the path of the whiteboard as `target`.
 - **Chat of jWhiteboard**: the media card appears on the open whiteboard by itself within a few seconds. Say in one sentence what you added, and give the `media_card_link` as a Markdown link, for example "Open the picture", and the `whiteboard_link` as a Markdown link named "Open on a phone".

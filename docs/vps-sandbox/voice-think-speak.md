@@ -27,25 +27,24 @@ The voice model follows three rules (prompt: `buildVoiceSystemPrompt(..., { nati
 | Request | Model does | Backend |
 | --- | --- | --- |
 | General knowledge / small talk | Answers itself | none |
-| Anything about the owner (files, calendar, email, memory, quick personal action) | Calls `think`; may say one short ack ("Let me check"), never owner facts before the result | Broker `route` → Hermes (`runJoshuThinkDetailed`), same as legacy |
-| Long work (browsing, travel, multi-step research) | Calls `start_task` with a self-contained objective, confirms it is queued | Broker `defer` → Kanban worker; callback / channel delivery as usual |
+| Anything about the owner (files, calendar, email, memory, quick personal action) | Calls `think`; may say one short ack ("Let me check"), never owner facts before the result | Hermes (`runJoshuThinkDetailed`), with the project block |
+| Long work (browsing, travel, multi-step research) | Calls `start_task` with a self-contained objective, confirms that the task started | Joshu task API → task on a project board; the result comes back through the owner outbox |
 
-**Phone `think` has a 10 s budget.** It runs as a Joshu **inline job** ([`inlineJobs.ts`](../../src/realtimeGoals/inlineJobs.ts)): broker `route`, then Hermes, counted as an in-flight turn (no gateway restart under it). Within the budget the model gets the answer as usual. Past it the function result is `{ status: "working" }` — the model says it is still working (never a guess) — and the session long-polls the job; when it lands, the call claims it and speaks it as a `late_answer` turn at the next pause. If the caller hangs up first, the session detaches the job and Joshu's owner outbox texts the answer (a Joshu restart mid-job becomes "I restarted before I could finish …"). Results carry `delivered` — the sends Joshu actually made (links texted when the answer is claimed) — and the model may only claim a send listed there. Saying "I texted it" while a job is still running logs `ANTIPATTERN delivery-claim-before-result`; if the result shows nothing was sent, it arrives with a `correction` ([`deliveryClaimGuard.ts`](../../packages/voice-realtime/src/deliveryClaimGuard.ts)). Browser voice and embedded apps keep the direct stream.
+**`think` has a 10 s budget.** Within the budget the model gets the answer as usual. Past it, the voice service drops the think request and starts a task with the words of the owner, and the function result says that a task started ([voice as a scribe](../technical-reference/voice-agent-tools.md#voice-as-a-scribe)). Results carry `delivered`, the sends that Joshu actually made, and the model may only claim a send listed there. Saying "I texted it" while a think call is still running logs `ANTIPATTERN delivery-claim-before-result`; if the result shows nothing was sent, it arrives with a `correction` ([`deliveryClaimGuard.ts`](../../packages/voice-realtime/src/deliveryClaimGuard.ts)).
 
-Follow-ups on queued work (status, answers, changes, "never mind") go to `think`, whose broker `route` binds them to the active branch. The broker classifier also stays as a safety net inside `think`: work it classifies as `queue` is still queued if the model under-calls `start_task`.
+Questions about running work ("where are we on the flight?") need no tool, because the model has the project block. An answer or a change for a task goes through `think`.
 
 ```mermaid
 sequenceDiagram
   participant Caller
   participant Gemini as Gemini38Live
   participant VR as voiceRealtime
-  participant Broker as GoalBroker
+  participant Tasks as Joshu task API
   participant Hermes
 
   Caller->>Gemini: "What's on my calendar tomorrow?"
   Gemini->>VR: toolCall think (NON_BLOCKING)
   Gemini-->>Caller: "Let me check."
-  VR->>Broker: route (pass)
   VR->>Hermes: chat completion
   Hermes-->>VR: answer
   VR->>Gemini: toolResponse (answer + relay instruction)
@@ -53,8 +52,8 @@ sequenceDiagram
 
   Caller->>Gemini: "Find me flights to Austin next week"
   Gemini->>VR: toolCall start_task
-  VR->>Broker: defer (queued goal)
-  VR->>Gemini: toolResponse (queued, callback promised)
+  VR->>Tasks: start task
+  VR->>Gemini: toolResponse (task started, callback promised)
   Gemini-->>Caller: confirms, keeps chatting
 ```
 
@@ -70,11 +69,11 @@ sequenceDiagram
 
 **Goal callbacks:** the unlock context says the call is outbound ("Joshu called the owner… they did not call you"), and the result is injected as `callback_answer` / `callback_question` so the model opens with why it called. Without that, the model "forgot why it called".
 
-**Hang-up:** phone declares `end_call`; the model says goodbye and calls it, Joshu hangs up once the goodbye has played (unfinished answers are texted).
+**Hang-up:** phone declares `end_call`; the model says goodbye and calls it, Joshu hangs up once the goodbye has played (the pass over the transcript makes a task for each request that has none).
 
 **Still Joshu-owned** (security / plumbing): passphrase lock with pre-rendered clips (the model is muted until unlock and then told via context that the call is open — it cannot hear the clips), barge-in Twilio buffer clears, dictation buffering, goal-callback delivery.
 
-**Background work context.** The broker snapshot (active, blocked, recently finished goals) is added to the Live session as non-turn context (`appendContext`) — on phone only **after** passphrase unlock, on browser at session start.
+**Background work context.** The project block (active projects, the project that the owner talked about last, and the open questions) is added to the Live session as non-turn context (`appendContext`) — on phone only **after** passphrase unlock, on browser at session start.
 
 **Protocol notes** ([`geminiLiveClient.ts`](../../packages/voice-realtime/src/geminiLiveClient.ts)):
 
@@ -423,7 +422,7 @@ sequenceDiagram
 | [`realtimeTools.ts`](../../packages/voice-realtime/src/realtimeTools.ts) | Tool defs; PSTN uses `PHONE_TOOL_NAMES` (`think` + dictation, + `start_task` natively); native defs are `NON_BLOCKING` |
 | [`nativeToolRunner.ts`](../../packages/voice-realtime/src/nativeToolRunner.ts) | Native path: run `think` / `start_task`, build the function response |
 | [`dictationSession.ts`](../../packages/voice-realtime/src/dictationSession.ts) | Multi-turn voice buffer + format guidance for Hermes |
-| [`brainThink.ts`](../../packages/voice-realtime/src/brainThink.ts) | Hermes SSE delegate; broker origin, `route` / `defer` / context calls |
+| [`brainThink.ts`](../../packages/voice-realtime/src/brainThink.ts) | Hermes SSE delegate; `think` with the project block |
 | [`speechPresentation.ts`](../../packages/voice-realtime/src/speechPresentation.ts) | Inject wording (screen vs voice_only) |
 | [`joshuIdentity.ts`](../../packages/voice-realtime/src/joshuIdentity.ts) | Realtime + think system prompts |
 | [`twilioRealtimeSession.ts`](../../packages/voice-realtime/src/twilioRealtimeSession.ts) | Phone orchestration + passphrase gate + dictation |

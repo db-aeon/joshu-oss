@@ -221,7 +221,6 @@ writeMirror();
   );
   assert.match(answer, /allowed_actions: file,schedule/);
   assert.match(answer, /owner_ok_answer: true/);
-  assert.match(answer, /owner_reply_eligible: false/);
   const notMeeting = await card("t-other", "project");
   assert.match(notMeeting, /allowed_actions: file\n/);
   assert.doesNotMatch(notMeeting, /owner-OK question/);

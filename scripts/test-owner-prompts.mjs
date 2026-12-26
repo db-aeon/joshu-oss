@@ -47,9 +47,11 @@ const guardInput = (overrides = {}) => ({
 const hermesInput = (overrides = {}) => ({
   kind: "hermes_approval",
   origin: { channel: "jchat", sessionKey: "agent:main:local:dm:s1", sessionId: "s1" },
-  step: "script execution via -e/-c flag: python -c \"import docx\"",
+  step: "Delete the folder Consulting?",
+  detail: "Files in this step: Consulting (folder, 14 files)",
+  effect: "delete",
   requestLabel: "a jChat chat",
-  choices: ["once", "session", "deny"],
+  choices: ["once", "deny"],
   route: "card",
   expiresInMs: 300_000,
   withToken: true,
@@ -238,10 +240,9 @@ assert.equal(parseApprovalReply("reject"), "denied");
 {
   // The text names the step, the request, the number, and the time left.
   const now = Date.parse("2026-12-06T12:00:00Z");
-  const prompt = { id: 2, kind: "hermes_approval", step: "script execution: python -c 1", requestLabel: "your text messages", expiresAt: new Date(now + 300_000).toISOString() };
+  const prompt = { id: 2, kind: "hermes_approval", step: "Delete the folder Consulting?", detail: "Files in this step: Consulting (folder, 14 files)", requestLabel: "your text messages", expiresAt: new Date(now + 300_000).toISOString() };
   const message = ownerPromptMessage(prompt, now);
-  assert.match(message, /\(from your text messages\):/);
-  assert.match(message, /python -c 1/);
+  assert.match(message, /^Your companion asks for your OK \(from your text messages\):\nDelete the folder Consulting\?\nFiles in this step: Consulting \(folder, 14 files\)\n/);
   assert.match(message, /Reply YES 2 to allow it or NO 2 to deny it\. If you don't answer in 5 minutes, it won't run\./);
   assert.equal(timeLeft({ expiresAt: new Date(now + 30_000).toISOString() }, now), "30 seconds");
 }
@@ -250,6 +251,7 @@ assert.equal(parseApprovalReply("reject"), "denied");
 
 {
   const store = newStore();
+  const described = [];
   const app = express();
   const router = express.Router();
   registerOwnerPromptRoutes(router, {
@@ -257,6 +259,10 @@ assert.equal(parseApprovalReply("reject"), "denied");
     store,
     isJChatSession: (id) => id === "jchat-1",
     waitStepMs: 300,
+    describe: async (command, reason) => {
+      described.push([command, reason]);
+      return command.startsWith("rm ") ? { step: "Delete the folder Consulting?", detail: "Files in this step: Consulting (folder, 14 files)", effect: "delete" } : null;
+    },
   });
   app.use(router);
   const server = await new Promise((resolve) => {
@@ -277,8 +283,8 @@ assert.equal(parseApprovalReply("reject"), "denied");
       kind: "hermes_approval",
       session_key: "agent:main:local:dm:jchat-1",
       session_id: "jchat-1",
-      command: 'python -c "import docx, pptx, openpyxl"',
-      description: "script execution via -e/-c flag",
+      command: "rm -rf Consulting",
+      description: "recursive delete",
       choices: ["once", "session", "always", "deny"],
       timeout_seconds: 300,
     });
@@ -288,7 +294,21 @@ assert.equal(parseApprovalReply("reject"), "denied");
     assert.ok(opened.body.token);
     assert.match(opened.body.text, /YES 1/);
     const stored = await store.get(opened.body.id);
-    assert.deepEqual(stored.choices, ["once", "session", "deny"], "always is never a choice");
+    assert.deepEqual(stored.choices, ["once", "deny"], "an approval covers one run, so session and always are no choices");
+    assert.deepEqual([stored.step, stored.detail, stored.effect], ["Delete the folder Consulting?", "Files in this step: Consulting (folder, 14 files)", "delete"]);
+    assert.deepEqual(described, [["rm -rf Consulting", "recursive delete"]]);
+    assert.equal(opened.body.text.includes("rm -rf"), false, "no code in the text for the owner");
+
+    // A step with nothing for the owner to judge: the box denies it and asks nobody.
+    const technical = await call("POST", "/api/owner-prompts", {
+      kind: "hermes_approval",
+      session_key: "agent:main:local:dm:jchat-1",
+      session_id: "jchat-1",
+      command: 'python -c "import docx"',
+      description: "script execution via -e/-c flag",
+    });
+    assert.deepEqual(technical.body, { ok: true, deny_now: true, channel: "jchat" });
+    assert.equal((await store.list()).length, 1, "a technical step opens no owner prompt");
 
     const email = await call("POST", "/api/owner-prompts", {
       kind: "hermes_approval",
@@ -297,6 +317,7 @@ assert.equal(parseApprovalReply("reject"), "denied");
     });
     assert.deepEqual(email.body, { ok: true, deny_now: true, channel: "email" });
     assert.equal((await store.list()).length, 1, "an email origin opens no owner prompt");
+    assert.equal(described.length, 2, "an email origin asks no model");
 
     const badKind = await call("POST", "/api/owner-prompts", { kind: "action_guard" });
     assert.equal(badKind.status, 400, "the action guard opens owner prompts in process only");

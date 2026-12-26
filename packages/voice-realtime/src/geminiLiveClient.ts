@@ -311,7 +311,6 @@ export class GeminiLiveClient implements VoiceS2sClient {
           },
           tools: geminiToolDefinitions(this.config.extraTools ?? [], this.config.toolNames, {
             nativeAsyncTools: this.nativeAsyncTools,
-            ownerProjects: this.config.ownerProjects === true,
           }),
           // Native: Gemini's own turn-taking (VAD + always-on proactive audio) decides when
           // the caller is done — our sensitivity/silence overrides split sentences on "mmm".

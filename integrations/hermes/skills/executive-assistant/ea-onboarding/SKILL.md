@@ -4,7 +4,7 @@ description: "Resolve setup cards on ea-onboarding: required setup steps (profil
 metadata:
   hermes:
     category: joshu
-    version: "1.0.2"
+    version: "1.0.3"
 ---
 
 # EA Onboarding
@@ -12,20 +12,17 @@ metadata:
 **Board:** `ea-onboarding` — the setup board. One card for each setup step in `factory/onboarding-prompts.yaml` that the owner has not done. Cards have `kind: onboarding`, `prompt_id:`, and `type:` in the body, then the how-to: sections "Why", "Steps", and "Common mistakes".
 
 Two types of card:
-- **Required setup step** (`type: required`): blocked, block kind `needs_input` (an owner question). Gets the daily nudge and the setup mention.
+- **Required setup step** (`type: required`): blocked, block kind `needs_input` (an owner question). Gets the setup mention, and no nudge.
 - **Setup tip** (`type: tip`): blocked with reason `optional setup tip` and no block kind. No nudge. After required setup is done, Joshu asks you once to end a reply with the setup tip sentence (setup mention); do not repeat it later. The owner may ignore it; Joshu closes it when its check passes. Setup tips: `tip-connect-work-account` (shows when no connected Google account has the work email; closes when the work account is connected or when the work mail is not on Google), `tip-voice-pin`, `tip-first-phone-request` (closes after the first owner call), `tip-email-a-request` (closes after the first owner email to the box).
 
 Used when:
-- Proactive resolve runs on an `ea-onboarding` blocked card (`proactive:resolve:<taskId>`)
-- Owner replies to a setup nudge (SMS/jChat)
+- The owner asks for help with a setup step, or says that a setup step is done, on any channel
 
 **Not** mail ingress, scheduling, or project work — no `nylas_send_message`.
 
-## Resolve mode
+## Help with a setup step
 
-When Joshu routes an owner reply to this skill:
-
-1. `skill_view('ea-onboarding')` — this section.
+1. Find the open card of the setup step on board `ea-onboarding`.
 2. `kanban_show` — read `prompt_id`, `type`, `deep_link`, title, block_reason, comments, and the how-to in the body.
 3. **Re-check completion** (box state, not owner assertion alone). The required setup steps:
    - `owner-profile` → owner name, time zone, and primary work email in the profile (Welcome → "Schedule & email")

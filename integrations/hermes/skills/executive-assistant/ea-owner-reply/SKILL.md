@@ -4,12 +4,12 @@ description: Do the owner's ask then reply on that Nylas thread. Board ea-owner-
 metadata:
   hermes:
     category: executive-assistant
-    version: "1.7.0"
+    version: "1.8.0"
 ---
 
 # EA Owner Reply
 
-**Owner mailed the companion** (agent Nylas). Board **`ea-owner-reply`**, `kind: owner_reply`. Ingress already **filed**; your job is **do the ask** then **`nylas_send_message`** on that thread.
+An email of the owner to the companion alone is a companion turn now, so Joshu makes no new cards on this board. This skill is for the cards that are still open there. Board **`ea-owner-reply`**, `kind: owner_reply`. Ingress already **filed**; your job is **do the ask** then **`nylas_send_message`** on that thread.
 
 | Board | `kind:` | Job |
 |-------|---------|-----|
@@ -17,7 +17,7 @@ metadata:
 | **`ea-mail-ingress`** | `mail_ingress` | File only — **never** send from ingress |
 | **`project-*`** | `mail_track` | File / wait — **must not** send owner replies |
 
-Spawned after filing via **`owner_reply_*` MCP**. Hermes `kanban_create` cannot cross boards.
+Hermes `kanban_create` cannot cross boards.
 
 ---
 
@@ -47,7 +47,7 @@ kanban_show()
    - Owner-only recipients bypass action guard; mixed threads may prompt SMS.
    - **Setup mention:** when the task body has a line `setup_mention: "<sentence>"`, end the reply with that sentence, in your voice, as the last line. Add nothing else about setup. Without that line, do not mention setup.
 7. **`kanban_complete`** if the deliverable was emailed. **`kanban_block(reason="awaiting owner — <question>", kind="needs_input")`** only if the reply asked a **real** question the owner must answer. Name the question in the reason.
-   - **Owner projects:** if the tool **`mcp__joshu_connectors__task_start`** is available, first call it for that question: `kind: "question"`, `question` = the question in plain words, `title` = a short title, `linked` = `{ "board": "ea-owner-reply", "taskId": "<this task id>" }`, `project` = the project slug of the thread (or leave it empty for project other), `origin` = `{ "channel": "email", "threadId": "<thread_id>", "messageId": "<message_id>" }`, `createdBy` = `"worker:ea-owner-reply"`. Then block as above. The owner can answer on any channel; the answer arrives here as a comment that starts with "Owner answer:", and this task is unblocked. If the tool is not available, block with kind `needs_input` as before.
+   - **Owner projects:** first call **`mcp__joshu_connectors__task_start`** for that question: `kind: "question"`, `question` = the question in plain words, `title` = a short title, `linked` = `{ "board": "ea-owner-reply", "taskId": "<this task id>" }`, `project` = the project slug of the thread (or leave it empty for project other), `origin` = `{ "channel": "email", "threadId": "<thread_id>", "messageId": "<message_id>" }`, `createdBy` = `"worker:ea-owner-reply"`. Then block as above. The owner can answer on any channel; the answer arrives here as a comment that starts with "Owner answer:", and this task is unblocked.
 8. Never **delete/trash** Gmail or Nylas. Never send **scheduling slots** — `scheduling_list_meeting_tasks` / hand off to **`ea-scheduling`**.
 
 ### Forbidden
@@ -62,7 +62,6 @@ kanban_show()
 
 - **`owner_reply_list_tasks`** — optional `threadId`
 - **`coordination_scope_resolve`** / **`coordination_list_active`** — preflight before create or browser book
-- **`owner_reply_create_task`** — ingress only; returns `existing_thread` or `existing_coordination` if open card on same scope
 - **`owner_reply_handoff_task`** — later mail on the same thread (ingress)
 - **`owner_reminder_create`** / **`owner_reminder_list`** / **`owner_reminder_stop`** — owner reminders
 

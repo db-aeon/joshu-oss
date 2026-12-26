@@ -1,6 +1,5 @@
 /**
- * Executes the routes of the outbox items about tasks (taskPolicy.ts) while switch
- * JOSHU_OWNER_PROJECTS is on: texts with the SMS receipt and the 10-minute settle, email, Slack
+ * Executes the routes of the outbox items about tasks (taskPolicy.ts): texts with the SMS receipt and the 10-minute settle, email, Slack
  * and Telegram through `hermes send`, a live call, a callback with one try (change
  * owner-direct-channels, design decision 5), and jChat for a task from jChat or when no route
  * delivers. Each send goes to the owner message record. One pass runs at a time; `kick()`
@@ -21,6 +20,8 @@ export type TaskDeliveryState = {
   deleted: boolean;
   /** The named channel of the task, or null. */
   namedChannel: DirectChannel | null;
+  /** The next step of the task is the owner. Missing when the box could not read the task. */
+  waitsOnOwner?: boolean;
 };
 
 const NO_TASK_STATE: TaskDeliveryState = { deleted: false, namedChannel: null };

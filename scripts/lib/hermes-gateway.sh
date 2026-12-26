@@ -105,6 +105,21 @@ reload_hermes_gateway_after_config_change() {
   fi
 }
 
+# A checksum of the files that the gateway reads at its start.
+hermes_config_checksum() {
+  { cat "${HERMES_HOME:-/root/.hermes}/config.yaml" "${HERMES_HOME:-/root/.hermes}/.env" 2>/dev/null || true; } | cksum
+}
+
+# Reload only when the config differs from the checksum in $1. A reload stops a healthy gateway,
+# and the box cannot answer until the new one is up (change gateway-one-boot-reload).
+reload_hermes_gateway_if_config_changed() {
+  if [[ "$(hermes_config_checksum)" == "$1" ]]; then
+    echo "[hermes-gateway] config unchanged; no gateway reload"
+    return 0
+  fi
+  reload_hermes_gateway_after_config_change
+}
+
 wait_for_hermes_gateway() {
   [[ "${HERMES_API_AUTO_START:-true}" =~ ^(1|true|yes)$ ]] || return 0
 
@@ -125,25 +140,28 @@ wait_for_hermes_gateway() {
   return 1
 }
 
+# The number of skills in skills.disabled of the Hermes config. Prints nothing when it cannot tell.
+# Node and the yaml package of Joshu read the file: the system Python of the image has no PyYAML.
+count_disabled_hermes_skills() {
+  ( cd "${APP_DIR:-/opt/joshu}" && node --input-type=module -e '
+    import fs from "node:fs";
+    import YAML from "yaml";
+    const disabled = YAML.parse(fs.readFileSync(process.argv[1], "utf8"))?.skills?.disabled;
+    console.log(Array.isArray(disabled) ? disabled.length : 0);
+  ' "$1" ) 2>/dev/null || true
+}
+
 # Product sandboxes disable ~150 bundled Hermes skills via skills.disabled (computed at Joshu gateway sync).
 # Empty denylist after image upgrade or factory reset means every bundled skill is enabled — re-nudge Joshu.
 verify_hermes_skills_denylist() {
   local config="${HERMES_HOME}/config.yaml"
   [[ -f "${config}" ]] || return 0
   local count
-  count="$(python3 - "${config}" <<'PY' 2>/dev/null || echo 0
-import sys
-try:
-    import yaml
-except ImportError:
-    sys.exit(0)
-path = sys.argv[1]
-with open(path, encoding="utf-8") as f:
-    doc = yaml.safe_load(f) or {}
-disabled = doc.get("skills", {}).get("disabled") or []
-print(len(disabled) if isinstance(disabled, list) else 0)
-PY
-)"
+  count="$(count_disabled_hermes_skills "${config}")"
+  if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
+    echo "[vps-start] WARN: could not count skills.disabled in ${config}; not nudging Joshu" >&2
+    return 0
+  fi
   if [[ "${count}" -lt 50 ]]; then
     echo "[vps-start] WARN: skills.disabled=${count} (expected ~150+); nudging Joshu Hermes skills policy sync" >&2
     nudge_joshu_hermes_gateway || true

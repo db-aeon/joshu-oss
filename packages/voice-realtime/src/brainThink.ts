@@ -30,11 +30,6 @@ export type ThinkParams = {
   appContext?: EmbeddedAppSurfaceContext;
   /** screen = rich markdown for UI; phone = plain speakable text. */
   presentation?: "screen" | "phone";
-  /**
-   * Switch `JOSHU_OWNER_PROJECTS` is on (change owner-projects): no realtime-goal broker; the
-   * think call gets the project block and the think rules of capability voice-scribe.
-   */
-  ownerProjects?: boolean;
 };
 
 const identity = resolveJoshuIdentity();
@@ -70,43 +65,6 @@ export function buildThinkUserMessage(params: {
   return lines.join("\n");
 }
 
-export type VoiceThreadOrigin = {
-  channel: "browser_voice" | "pstn_voice";
-  sessionKey: string;
-  sessionId: string;
-  messageId: string;
-  appId?: string;
-};
-
-/** Identifies a voice surface to the goal broker (same keys for think, start_task, context). */
-export type VoiceSurfaceRef = {
-  callSid: string;
-  /** Per-request id (think job / start_task call) — broker idempotency key. */
-  jobId: string;
-  presentation?: "screen" | "phone";
-  appContext?: EmbeddedAppSurfaceContext;
-};
-
-/**
- * Broker origin for a voice request. PSTN uses one owner trunk (`pstn:owner`) so
- * queued work and callbacks follow the owner across calls; browser voice uses the
- * same session key as the chat surface it is attached to.
- */
-export function buildVoiceOrigin(ref: VoiceSurfaceRef): VoiceThreadOrigin {
-  const appCtx = ref.appContext;
-  const forScreen = ref.presentation === "screen";
-  const sessionKey = appCtx
-    ? buildAppAgentSessionKey(appCtx.appId, appCtx.threadId)
-    : `joshu-hermes-chat:${ref.callSid}`;
-  return {
-    channel: forScreen ? "browser_voice" : "pstn_voice",
-    sessionKey: forScreen ? sessionKey : "pstn:owner",
-    sessionId: appCtx?.threadId ?? ref.callSid,
-    messageId: ref.jobId,
-    ...(appCtx?.appId ? { appId: appCtx.appId } : {}),
-  };
-}
-
 /** POST to an internal realtime-goals endpoint (voice-realtime → Joshu, localhost + service key). */
 async function postRealtimeGoals(path: string, body: unknown, timeoutMs: number): Promise<Response> {
   return fetch(`${JOSHU_API_BASE}/api/realtime-goals/${path}`, {
@@ -120,79 +78,14 @@ async function postRealtimeGoals(path: string, body: unknown, timeoutMs: number)
   });
 }
 
-async function fetchBrokerContext(origin: VoiceThreadOrigin): Promise<string | undefined> {
-  try {
-    // The turn answers the owner: the context can carry the setup mention (change owner-setup-board).
-    const res = await postRealtimeGoals("context", { origin, setupMention: true }, 5_000);
-    if (!res.ok) return undefined;
-    const json = (await res.json()) as { context?: string | null };
-    return typeof json.context === "string" && json.context.trim() ? json.context : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Broker snapshot (active, blocked, recently finished background work) framed for the
- * voice model. Native path: the model answers "how's that going?" from it and knows
- * not to re-queue work that is already running.
- */
-export async function fetchVoiceSessionContext(ref: VoiceSurfaceRef): Promise<string | undefined> {
-  const context = await fetchBrokerContext(buildVoiceOrigin(ref));
-  if (!context) return undefined;
-  return `[Background work context — for your awareness. Mention results marked NOT yet heard briefly once; read the rest only if the owner asks]\n${context}`;
-}
-
-async function recordVoiceThreadBox(origin: VoiceThreadOrigin, text: string): Promise<void> {
-  try {
-    await postRealtimeGoals("thread/box", { origin, text, source: "hermes" }, 5_000);
-  } catch {
-    /* fail open */
-  }
-}
-
-export type VoiceTaskParams = VoiceSurfaceRef & {
+/** A `start_task` call of the voice agent. */
+export type VoiceTaskParams = {
+  /** Per-request id of the call, used as the idempotency key of the task. */
+  jobId: string;
   title?: string;
   objective: string;
   userQuote?: string;
 };
-
-export type VoiceTaskResult =
-  | { ok: true; goalId: string; reply: string }
-  | { ok: false; error: string };
-
-/**
- * `start_task`: queue long work as a durable background goal. The voice model already
- * decided this is long, so it goes straight to broker `defer` instead of back through
- * the classifier. Text carries the same Intent / User said shape as think, so the
- * worker and Langfuse see the owner's words.
- */
-export async function startVoiceTask(params: VoiceTaskParams): Promise<VoiceTaskResult> {
-  const text = buildThinkUserMessage({
-    intent: params.title?.trim() || "background task",
-    summary: params.objective,
-    userQuote: params.userQuote,
-  });
-  try {
-    const res = await postRealtimeGoals(
-      "defer",
-      { origin: buildVoiceOrigin(params), text, title: params.title?.trim() || undefined },
-      10_000,
-    );
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      goalId?: string;
-      reply?: string;
-      error?: string;
-    };
-    if (!res.ok || !json.ok || !json.goalId) {
-      return { ok: false, error: json.error ?? `defer HTTP ${res.status}` };
-    }
-    return { ok: true, goalId: json.goalId, reply: json.reply ?? "Queued." };
-  } catch (error) {
-    return { ok: false, error: (error as Error).message };
-  }
-}
 
 async function drainDesktopActionsFromJoshu(sessionKey: string): Promise<DesktopSurfaceAction[]> {
   try {
@@ -216,9 +109,6 @@ function parseSseEvent(raw: string): { name: string; data: string } {
   return { name, data };
 }
 
-/** Where a think answer came from: the goal broker's quick routed reply, or Hermes. */
-export type ThinkResult = { text: string; source: "broker" | "hermes" };
-
 /**
  * Hermes session of one think call on a call (change hermes-v0234-upgrade). Since v0.23 the
  * api_server of Hermes runs the calls of one session one after another, and an aborted request
@@ -230,11 +120,8 @@ export function phoneThinkSessionId(params: Pick<ThinkParams, "callSid" | "jobId
   return `${params.callSid}:${params.jobId}`;
 }
 
+/** One think call: a Hermes turn with the project block and the think rules of capability voice-scribe. */
 export async function runJoshuThink(params: ThinkParams): Promise<string> {
-  return (await runJoshuThinkDetailed(params)).text;
-}
-
-export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkResult> {
   const base = HERMES_API_BASE_URL.replace(/\/+$/, "");
   const appCtx = params.appContext;
   const hermesSessionId = appCtx?.threadId ?? phoneThinkSessionId(params);
@@ -243,54 +130,13 @@ export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkR
     : `joshu-hermes-chat:${params.callSid}`;
   const voiceThinkKey = `voice-think:${params.callSid}:${params.jobId}`;
   const forScreen = params.presentation === "screen";
-  const voiceOrigin = buildVoiceOrigin(params);
-  const ownerText =
-    resolveThinkUserQuote(params.userQuote) ||
-    [params.intent, params.summary].filter(Boolean).join("\n");
-  // Same structured payload Hermes sees — Realtime paraphrases alone look vague to
-  // the goal classifier (canary PSTN flight booking passed at 0.62 vs SMS queue 0.90).
-  const brokerText = buildThinkUserMessage({
-    intent: params.intent,
-    summary: params.summary,
-    userQuote: params.userQuote,
-  });
-
-  if (brokerText.trim() && !params.ownerProjects) {
-    try {
-      const admission = await postRealtimeGoals(
-        "route",
-        { origin: voiceOrigin, text: brokerText },
-        10_000,
-      );
-      if (admission.ok) {
-        const result = (await admission.json()) as {
-          action?: string;
-          text?: string;
-        };
-        if (result.action === "reply" && result.text) {
-          if (forScreen) params.onDelta?.(result.text);
-          return { text: result.text, source: "broker" };
-        }
-      }
-    } catch (error) {
-      console.warn(
-        `[voice-think] realtime goal admission failed open: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  // Switch on: the project block replaces the broker snapshot (capability voice-scribe).
-  const brokerContext = params.ownerProjects
-    ? projectBlockContext(await fetchProjectBlock())
-    : await fetchBrokerContext(voiceOrigin);
+  const projectBlock = projectBlockContext(await fetchProjectBlock(undefined, { setupMention: !forScreen }));
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildThinkSystemPrompt(identity, forScreen ? "screen" : "phone", {
-        ownerProjects: params.ownerProjects === true,
-      }),
+      content: buildThinkSystemPrompt(identity, forScreen ? "screen" : "phone"),
     },
-    ...(brokerContext ? [{ role: "system" as const, content: brokerContext }] : []),
+    ...(projectBlock ? [{ role: "system" as const, content: projectBlock }] : []),
     ...(appCtx ? buildEmbeddedAppThinkMessages(appCtx) : []),
     {
       role: "user",
@@ -414,10 +260,7 @@ export async function runJoshuThinkDetailed(params: ThinkParams): Promise<ThinkR
   await flushSurfaceActions();
 
   const name = identity.name;
-  const spoken = finalText.trim() || `(No response from ${name}.)`;
-  // Switch on: the pass over the transcript writes the talk to the owner message record instead.
-  if (!params.ownerProjects) await recordVoiceThreadBox(voiceOrigin, spoken);
-  return { text: spoken, source: "hermes" };
+  return finalText.trim() || `(No response from ${name}.)`;
 }
 
 async function postOwnerText(
@@ -453,84 +296,4 @@ export async function textAnswerToOwner(text: string): Promise<boolean> {
     mode: "full",
   });
   return result?.texted === true;
-}
-
-/** Something Joshu actually sent for the owner (see Joshu realtimeGoals/inlineJobs.ts). */
-export type DeliveredFact = {
-  what: "link" | "answer";
-  via: "sms" | "email";
-  ok: boolean;
-  at: string;
-  count?: number;
-};
-
-/** A phone think run by Joshu as an inline job (time-budgeted, survives hang-up). */
-export type PhoneThinkJob = {
-  jobId: string;
-  status: "running" | "done" | "failed";
-  source?: "broker" | "hermes";
-  /** Speakable answer (links already texted) once claimed; raw while unclaimed. */
-  answer?: string;
-  error?: string;
-  delivered: DeliveredFact[];
-  /** Delivered by the owner outbox instead (the call could not take it). */
-  deliveredElsewhere?: boolean;
-  claimed?: boolean;
-};
-
-async function jobsRequest(path: string, init: { method?: "GET" | "POST"; body?: unknown; timeoutMs: number }): Promise<PhoneThinkJob> {
-  const method = init.method ?? "GET";
-  const res = await fetch(`${JOSHU_API_BASE}/api/realtime-goals/jobs${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${HERMES_API_KEY}`,
-      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
-    },
-    ...(method === "POST" ? { body: JSON.stringify(init.body ?? {}) } : {}),
-    signal: AbortSignal.timeout(init.timeoutMs),
-  });
-  if (!res.ok) throw new Error(`jobs${path || ""} HTTP ${res.status}`);
-  const json = (await res.json()) as Partial<PhoneThinkJob>;
-  if (!json.jobId || !json.status) throw new Error("malformed job response");
-  return { delivered: [], ...json } as PhoneThinkJob;
-}
-
-/**
- * Phone think through Joshu's inline jobs: routed by the goal broker, run by
- * Hermes, answered within `budgetMs` or reported as still running.
- */
-export async function startPhoneThinkJob(params: ThinkParams, budgetMs: number): Promise<PhoneThinkJob> {
-  return jobsRequest("", {
-    method: "POST",
-    timeoutMs: budgetMs + 15_000,
-    body: {
-      origin: buildVoiceOrigin(params),
-      text: buildThinkUserMessage({ intent: params.intent, summary: params.summary, userQuote: params.userQuote }),
-      title: resolveThinkUserQuote(params.userQuote)?.slice(0, 100) || params.intent,
-      systemPrompt: buildThinkSystemPrompt(identity, "phone"),
-      hermesSessionId: phoneThinkSessionId(params),
-      hermesSessionKey: `joshu-hermes-chat:${params.callSid}`,
-      presentation: "phone",
-      budgetMs,
-    },
-  });
-}
-
-export function waitPhoneThinkJob(jobId: string, waitMs: number): Promise<PhoneThinkJob> {
-  return jobsRequest(`/${encodeURIComponent(jobId)}?waitMs=${waitMs}`, { timeoutMs: waitMs + 10_000 });
-}
-
-/** The call is about to speak this answer (Joshu texts its links now). */
-export function claimPhoneThinkJob(jobId: string): Promise<PhoneThinkJob> {
-  return jobsRequest(`/${encodeURIComponent(jobId)}/claim`, { method: "POST", timeoutMs: 20_000, body: { presentation: "phone" } });
-}
-
-/** The caller hung up: Joshu delivers the answer through the owner outbox. */
-export async function detachPhoneThinkJob(jobId: string): Promise<boolean> {
-  try {
-    await jobsRequest(`/${encodeURIComponent(jobId)}/detach`, { method: "POST", timeoutMs: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
 }

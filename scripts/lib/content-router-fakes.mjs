@@ -90,7 +90,8 @@ export function tempHermesHome(opts = {}) {
 
 /**
  * A fake router client. `replies` maps a provider endpoint to its body (or a function of the
- * params); `fail` maps a provider endpoint to a failure kind or a function that returns one.
+ * params); `fail` maps a provider endpoint to a failure kind, to a `RouterError`, or to a function
+ * of the calls that returns one of them.
  */
 export function fakeRouter(opts = {}) {
   const calls = [];
@@ -109,6 +110,7 @@ export function fakeRouter(opts = {}) {
         calls.push(request);
         const fail = typeof opts.fail?.[request.endpoint] === "function" ? opts.fail[request.endpoint](calls) : opts.fail?.[request.endpoint];
         if (opts.failAll) throw new RouterError(opts.failAll, `fake ${opts.failAll}`);
+        if (fail instanceof RouterError) throw fail;
         if (fail) throw new RouterError(fail, `fake ${fail}`);
         const reply = replies[request.endpoint];
         if (!reply) throw new RouterError("unknown endpoint", "unknown_endpoint");

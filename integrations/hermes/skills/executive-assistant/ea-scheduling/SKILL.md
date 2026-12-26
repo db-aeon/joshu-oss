@@ -4,7 +4,7 @@ description: Meeting-mail scheduling. Kanban ea-sched-*; Calendly fallback.
 metadata:
   hermes:
     category: executive-assistant
-    version: "4.31.0"
+    version: "4.32.0"
 ---
 
 # EA Scheduling
@@ -43,7 +43,7 @@ When **`ea-mail-ingress`** filing is done and the ingress task has **`scheduling
 0. **`coordination_list_active`** with ingress `thread_id` + `source_path` — if open task on scope, **handoff only** (skip create).
 1. **`scheduling_list_meeting_tasks`** — match open/blocked meeting on **`ea-scheduling`** by `thread_id` / subject.
 2. **Match** → **`scheduling_handoff_meeting_task`** with neutral summary of this mail.
-3. **No match** → **`scheduling_create_meeting_task`** — always pass **`threadId`** + **`provider`** from the ingress body (Joshu dedupes: returns `action: existing_thread` if an open meeting already exists for that thread → then **`scheduling_handoff_meeting_task`** instead).
+3. **No match** → **`scheduling_create_meeting_task`** — always pass **`threadId`** + **`provider`** from the ingress body (Joshu dedupes: returns `action: existing_thread` if an open meeting already exists for that thread → then **`scheduling_handoff_meeting_task`** instead). If Joshu returns **`action: held_by_task`**, a task of the owner holds this meeting and Joshu made no meeting task: make none, send no email, and hand the email to that task with `mail_handoff_track_task` if you have not done so (skill `ea-mail-ingress`, step 3).
 4. For **owner intro handoff** ("Copying [companion] to suggest times") you may offer slots + `nylas_send_message` **without** a meeting task — see [Owner self-introduction handoff](#owner-self-introduction-handoff-companion-intro-reply). **Study the thread first** — [Study the thread before sending](#study-the-thread-before-sending).
 
 **Hard stop:** If ingress has **`agent_authorized: false`** or **`scheduling_eligible: false`** — do not create meeting tasks, do not send mail. File-only mail is not your job on that card. Being copied by an outsider is not enough: the owner must have written in the thread, or the companion must already have written to that outsider for the owner (skill `ea-mail-ingress`, step 5d). The send route refuses a reply to an outsider on any other thread (`mail_send_not_authorized`, reason `outsider_needs_owner_ok`).
@@ -197,11 +197,12 @@ Responses include **`timeAnchor`** (owner-local now) and per-event **`localDate`
 8. **No quote, no retelling.** Joshu adds the **quoted parent message** under your signature on every reply (Gmail folds it). Do not paste or summarize earlier messages yourself, and do not retell who introduced whom or why the meeting matters: the people on the thread already have it.
 
 4. **After ingress handoff**: **you** decide:
-   - **Actionable** — confirmed slot → **`google_calendar_find_free_slots`** for that window → if free, book
+   - **Actionable** — **each guest** accepts one slot ([Each guest accepts the time before you book](#each-guest-accepts-the-time-before-you-book)) → **`google_calendar_find_free_slots`** for that window → if the owner is free, book
+   - **Some guests have not answered** — one guest offered or accepted times, and another guest has not → ask the guests who have not answered which of those times works (study the thread, `nylas_send_message`), then **`kanban_block`** on those guests (no book)
    - **Still waiting** — "let me find a time", vague deferral → **`kanban_block`** (no book)
    - **Need outreach** — study the thread ([above](#study-the-thread-before-sending)), then `nylas_send_message`, then **`kanban_block`**
    - **Unsure / duplicate risk** — see [HITL defer on meeting tasks](#hitl-defer-on-meeting-tasks) (no book, no send)
-5. **Book** (slot confirmed + owner free on live Google): **`google_calendar_create_event`** (Joshu connectors MCP) — `calendarId` = the target calendar (usually the owner `primaryWorkEmail`; for an existing event use its `calendarId` from `google_calendar_list_events`), `summary`, local `start` + `end` + `timezone` (+ `endTimezone` when the event ends in another time zone, see [Flights](#flights-and-other-events-that-end-in-another-time-zone)), attendees. Then `nylas_send_message` confirmation → `kanban_comment` → `kanban_complete`.
+5. **Book** (each guest accepts the slot + owner free on live Google + no event of this meeting yet, see [One meeting gets one event](#one-meeting-gets-one-event)): **`google_calendar_create_event`** (Joshu connectors MCP) — `calendarId` = the target calendar (usually the owner `primaryWorkEmail`; for an existing event use its `calendarId` from `google_calendar_list_events`), `summary`, local `start` + `end` + `timezone` (+ `endTimezone` when the event ends in another time zone, see [Flights](#flights-and-other-events-that-end-in-another-time-zone)), attendees. Then `nylas_send_message` confirmation → `kanban_comment` → `kanban_complete`.
 
    **Video link:** a remote meeting needs a video link. When you omit `createMeetingRoom`, Joshu adds Google Meet to an event with guests and no `location`. For an in-person meeting, put the address in `location`. When the counterparty sent their own link (Zoom, Teams), put that link in `location`. For a phone call, set `createMeetingRoom: false` and put the number in `description`. Check `event.meetLink` in the response and put the link in the confirmation. To add Meet to an event that has none, call `google_calendar_update_event` with `createMeetingRoom: true` and `sendUpdates: "all"`.
 
@@ -209,6 +210,30 @@ Responses include **`timeAnchor`** (owner-local now) and per-event **`localDate`
 
    **Owners can have several calendar accounts** (personal Gmail, work, …). `google_calendar_find_free_slots` and `google_calendar_list_events` cover all of them when you omit `connectedAccountId`; `incomplete: true` means one calendar account failed — tell the owner before you book. `google_calendar_create_event` / `google_calendar_update_event` pick the calendar account that can write `calendarId`. Do **not** book through the Composio Tool Router (`GOOGLECALENDAR_CREATE_EVENT` in `COMPOSIO_MULTI_EXECUTE_TOOL`): it ignores the account and writes with the newest connection. Do **not** use the browser for calendar writes. If the tool answers that no calendar account can write the calendar, pick one from the listed writable calendars or ask the owner.
 6. **Negotiate** when vague/conflict: study the thread, email proposal, `kanban_block`.
+
+### Each guest accepts the time before you book
+
+This rule holds for every event with guests, for a meeting task, a task of the owner, and a chat turn. Create an event with guests, or move one, only when one of these holds for **each guest other than the owner**:
+
+1. **The guest agreed to this time** in a message that you can read (email, SMS, chat). A person who schedules for the guest counts as the guest: an assistant, a coordinator, or the companion of another owner. "9:00 or 14:00 works for me" is a yes to both times for that guest only.
+2. **You read the calendar of the guest and the time is free.** This works only for a calendar that a calendar account of this box can read: pass the calendar id of the guest in `items` of `google_calendar_find_free_slots`. A calendar that the box cannot read gives no answer, and no answer is not "free".
+3. **The owner said to send the invite without the answer of that guest**, in words about this meeting ("send them the invite for 9:00, they can decline"). "Set up a meeting with A, B, and C" is not such a sentence.
+
+**An invite is not a question.** Do not create an event so that the guests answer through the invite. Do not write "the invite asks them" as a reason to book. A guest who gets an invite for a time that nobody asked them about has to decline it or move it, and the owner looks careless.
+
+While a guest has not answered:
+
+- Ask that guest, or the person who schedules for the guest, which of the times on the table works. One email to the guests who have not answered is enough; name the times that the other guests already accept.
+- Then wait: `kanban_block` a meeting task with the names of the guests you wait on. In a task of the owner, call `task_wait_on` with those guests.
+- When the owner tells you to check a time against the calendar of a guest and the box cannot read that calendar, do not report the time as checked. Ask the guest or the person who schedules for the guest, and book nothing before the answer.
+- When the answers leave no time that every guest accepts, propose new times to all guests. Do not book the time that most guests accept.
+
+### One meeting gets one event
+
+Before `google_calendar_create_event`, look for an event of this meeting: `google_calendar_list_events` for the day of each time on the table, and the `calendar_event_id` of the task. An event with the same guests and the same subject is this meeting.
+
+- **The meeting has an event** → create no second event. When the time is right, record the event and finish. When the guests agreed to another time, move the event with `google_calendar_update_event` and `sendUpdates: "all"`.
+- **A time that a guest offered is busy on the calendar of the owner** → read the busy event with `google_calendar_list_events` before you pick another time. When the busy event is this meeting, the meeting is booked at that time: do not book the other time that the guest offered.
 
 ### Flights and other events that end in another time zone
 
@@ -245,7 +270,7 @@ Joshu **auto-CCs** the owner's primary work email on external sends (API-enforce
 | **Timeout / `TimeoutError` on `nylas_send_message`** while guard is on | **Approval still pending** — not MCP down | **`kanban_block(reason="awaiting owner approval", kind="needs_input")`** — do **not** retry send from another task or board. Joshu will rewrite the reason after the owner decides. |
 | **`503`** / `action_guard_unavailable` | Owner channel delivery failed or guard broken | **`kanban_block(reason="action-guard-unavailable: …")`** — not MCP down |
 | **`ok: true`** with `messageId` starting **`blocked-`** | Owner denied or approval timed out at Joshu | **No mail sent** — do not treat as success; block or complete without re-send |
-| **`ok: true`** with real UUID `messageId` | Mail sent | **`kanban_block`** waiting on reply (or book if confirmed). Prefer reason like `awaiting reply: …` — Joshu may already have rewritten it. |
+| **`ok: true`** with real UUID `messageId` | Mail sent | **`kanban_block`** waiting on reply (or book when each guest accepts the time). Prefer reason like `awaiting reply: …` — Joshu may already have rewritten it. |
 
 **Before claiming "MCP down":** run **`connectors_status`**. A timeout on send alone is **not** connectors failure.
 

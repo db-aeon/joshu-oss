@@ -232,7 +232,7 @@ release/version metadata; it is not the build recipe.
 
 ## Markdown WYSIWYG (2026-06)
 
-Fork branch **`joshu-markdown-wysiwyg`** in [`vendor/excalidraw`](../vendor/excalidraw) treats
+Fork branch **`joshu-markdown-wysiwyg`** in `vendor/excalidraw` treats
 `.md` content as native Excalidraw text elements with canvas rendering when not
 in edit mode. See [`excalidraw-markdown-wysiwyg.md`](excalidraw-markdown-wysiwyg.md).
 
@@ -240,7 +240,7 @@ in edit mode. See [`excalidraw-markdown-wysiwyg.md`](excalidraw-markdown-wysiwyg
 
 - Toolbar **Open Markdown** + Import still accepts `.md` onto the canvas (import only — no save-back)
 - Drag-and-drop `.md` onto the canvas
-- Double-click `.md` in ArozOS Files → **Office** (the default app of `.md` since change office-editor), not jWhiteboard; jNotes (Milkdown) stays under Open with
+- Double-click `.md` in ArozOS Files → **jNotes** (Milkdown), not jWhiteboard; Office stays under Open with
 - `joshu://` links to `.md` open **jNotes**
 
 See [`jnotes-arozos-app.md`](jnotes-arozos-app.md).
@@ -343,7 +343,7 @@ Bundled Hermes **`excalidraw`** skill supplies JSON envelope / container-label r
 - **Auto-load** — today's `Planning/time-block-YYYY-MM-DD.excalidraw` on startup (skipped when ArozOS opens a specific file)
 - **Open from Files** — ArozOS hash `[{filepath, filename}]` → `/media`; also `?file=`, `#file=`, Joshu-relative paths → files API
 - **Link clicks** — `onLinkOpen` on native Excalidraw `link`; `joshu://…` → ArozOS
-  `newFloatWindow` (jWhiteboard for `.excalidraw`; **jNotes** for `.md` / `.txt`; the PDF Viewer for `.pdf`; previously MDEditor)
+  `newFloatWindow` (jWhiteboard for `.excalidraw`; **jNotes** for `.md` / `.txt`; the PDF Viewer for `.pdf`; HTML Viewer for `.html` / `.htm`; previously MDEditor)
 - **Markdown fork** — WYSIWYG rendering via vendored Excalidraw source; **`onExcalidrawAPI`** (not `excalidrawAPI`) for scene control
 
 **Joshu files API** ([`src/filesApi.ts`](../src/filesApi.ts)) — load diagrams and Joshu-relative paths; ArozOS file opens prefer `/media`:

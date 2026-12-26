@@ -3,7 +3,6 @@
  * owner-nudge "The owner changes the nudge settings in plain words"). The companion reads what the
  * owner wants and calls the tool `nudge_settings`, which posts here. No reply word is parsed.
  */
-import { applyKeyword, type FeedbackKeyword } from "./feedback.js";
 import { readProactiveState, writeProactiveState } from "./state.js";
 import type { ProactiveState } from "./types.js";
 
@@ -34,14 +33,16 @@ export function parseNudgeSettingsChange(body: unknown): NudgeSettingsChange | n
   return Object.keys(out).length ? out : null;
 }
 
-/** Apply a change to the proactive state, with the same rules as the old reply words. */
+/** Apply a change to the proactive state. */
 export function applyNudgeSettingsChange(state: ProactiveState, change: NudgeSettingsChange): ProactiveState {
-  const words: FeedbackKeyword[] = [];
-  if (change.nudges === "more") words.push("MORE");
-  if (change.nudges === "fewer") words.push("LESS");
-  if (change.evenings !== undefined) words.push(change.evenings ? "EVENINGS_OK" : "NO_EVENINGS");
-  if (change.weekends !== undefined) words.push(change.weekends ? "WEEKENDS_OK" : "NO_WEEKENDS");
-  return words.reduce(applyKeyword, state);
+  const preferences = { ...state.preferences };
+  let { dailyCap } = state;
+  if (change.nudges) preferences.allowMorePerDay = change.nudges === "more";
+  if (change.nudges === "more") dailyCap = Math.min(Math.max(dailyCap, 2) + 1, 5);
+  if (change.nudges === "fewer") dailyCap = 1;
+  if (change.evenings !== undefined) preferences.allowEvenings = change.evenings;
+  if (change.weekends !== undefined) preferences.allowWeekends = change.weekends;
+  return { ...state, dailyCap, preferences };
 }
 
 export function nudgeSettingsOf(state: ProactiveState): NudgeSettings {

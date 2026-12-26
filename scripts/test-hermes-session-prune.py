@@ -61,6 +61,15 @@ class SessionDB:
         self._conn.commit()
         return len(rows)
 
+    def delete_session(self, session_id, sessions_dir=None):
+        found = self._conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        if sessions_dir is not None:
+            (Path(sessions_dir) / f"{session_id}.jsonl").unlink(missing_ok=True)
+        self._conn.commit()
+        return found is not None
+
     def get_meta(self, key):
         row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None
@@ -78,12 +87,29 @@ SESSIONS = [
     ("kanban-old", "kanban", 45, False),
     ("kanban-old-ended", "kanban", 40, True),
     ("kanban-new", "kanban", 5, False),
+    ("kanban-10", "kanban", 10, False),
     ("cron-old", "cron", 60, True),
     ("cron-new", "cron", 2, True),
     ("chat-old", "api_server", 90, False),
     ("slack-old", "slack", 90, True),
     ("no-messages-old", "kanban", 50, False),
+    # Machine turn sessions: source api_server and the prefix proactive: or api-.
+    ("proactive:compose:nudge:t_1a2b3c:2026-11-01T17:00:00.000Z", "api_server", 20, False),
+    ("api-6a7aab0e17d28815", "api_server", 20, True),
+    ("proactive:resolve:r1", "api_server", 2, False),
+    # Conversations of the owner with source api_server: SMS and a phone call.
+    ("sms:+15550001111:abc", "api_server", 90, False),
+    ("CA0123456789abcdef0123456789abcdef", "api_server", 90, True),
+    ("cli-old", "cli", 90, True),
+    ("local-old", "local", 90, False),
 ]
+
+NUDGE = "proactive:compose:nudge:t_1a2b3c:2026-11-01T17:00:00.000Z"
+CHECK = "api-6a7aab0e17d28815"
+KEPT_BY_DEFAULT = {
+    "kanban-new", "cron-new", "chat-old", "slack-old", "proactive:resolve:r1",
+    "sms:+15550001111:abc", "CA0123456789abcdef0123456789abcdef", "cli-old", "local-old",
+}
 
 
 def build_home(home: Path) -> None:
@@ -206,7 +232,7 @@ def main() -> None:
     module = load_script()
 
     # Settings.
-    assert module.parse_days(None) == 30.0
+    assert module.parse_days(None) == 7.0
     assert module.parse_days("45") == 45.0
     assert module.parse_days("0") == 0.0
     assert module.parse_days("off") == 0.0, "a value that is no number turns the script off"
@@ -242,13 +268,16 @@ def main() -> None:
         build_home(home)
         result = run(home, hermes_root)
         assert result["sources"] == ["kanban", "cron"], result
-        assert result["days"] == 30.0, result
-        assert result["ended"] == {"kanban": 2, "cron": 0}, result
-        assert result["pruned"] == {"kanban": 3, "cron": 1}, result
+        assert result["days"] == 7.0, result
+        assert result["ended"] == {"kanban": 3, "cron": 0, "machine_turn": 1}, result
+        assert result["pruned"] == {"kanban": 4, "cron": 1, "machine_turn": 2}, result
         assert result["vacuumed"] is True, result
-        assert session_ids(home) == {"kanban-new", "cron-new", "chat-old", "slack-old"}
+        assert session_ids(home) == KEPT_BY_DEFAULT
         left = {path.stem for path in (home / "sessions").iterdir()}
-        assert left == {"kanban-new", "cron-new", "chat-old", "slack-old"}, left
+        assert left == KEPT_BY_DEFAULT, left
+        assert message_count(home, NUDGE) == 0, "the messages of a machine turn session go"
+        assert message_count(home, CHECK) == 0
+        assert message_count(home, "sms:+15550001111:abc") == 1, "an SMS conversation stays"
         assert message_count(home, "chat-old") == 1, "the messages of the owner stay"
         assert message_count(home, "slack-old") == 1
         assert message_count(home, "kanban-old") == 0
@@ -257,7 +286,7 @@ def main() -> None:
 
         # A second run finds nothing to delete and does not run VACUUM again.
         result = run(home, hermes_root)
-        assert result["pruned"] == {"kanban": 0, "cron": 0}, result
+        assert result["pruned"] == {"kanban": 0, "cron": 0, "machine_turn": 0}, result
         assert result["vacuumed"] is False, result
         assert meta(home, "last_vacuum") == first_vacuum
 
@@ -267,7 +296,7 @@ def main() -> None:
         recent = str(time.time() - 86400)
         set_meta(home, "last_vacuum", recent)
         result = run(home, hermes_root)
-        assert sum(result["pruned"].values()) == 4, result
+        assert sum(result["pruned"].values()) == 7, result
         assert result["vacuumed"] is False, result
         assert "30 days" in result["vacuum_skipped"], result
         assert meta(home, "last_vacuum") == recent
@@ -286,8 +315,9 @@ def main() -> None:
         assert result["out_of_time"] is True, result
         assert sum(result["pruned"].values()) == 0, result
         assert len(session_ids(home)) == len(SESSIONS)
+        assert result["pruned"]["machine_turn"] == 0, result
         result = run(home, hermes_root)
-        assert result["pruned"] == {"kanban": 3, "cron": 1}, result
+        assert result["pruned"] == {"kanban": 4, "cron": 1, "machine_turn": 2}, result
 
         # Another source list and another age limit.
         home = root / "home-custom"
@@ -295,8 +325,20 @@ def main() -> None:
         result = run(
             home, hermes_root, JOSHU_SESSION_PRUNE_SOURCES="cron", JOSHU_SESSION_PRUNE_DAYS="1"
         )
-        assert result["pruned"] == {"cron": 2}, result
+        assert result["pruned"]["cron"] == 2, result
         assert "kanban-old" in session_ids(home)
+        # The source list does not change the machine turn sessions: the age limit of 1 day
+        # deletes all three of them.
+        assert result["pruned"]["machine_turn"] == 3, result
+
+        # A longer age limit holds for worker sessions and machine turn sessions alike.
+        home = root / "home-30-days"
+        build_home(home)
+        result = run(home, hermes_root, JOSHU_SESSION_PRUNE_DAYS="30")
+        assert result["pruned"]["machine_turn"] == 0, result
+        kept = session_ids(home)
+        assert {"kanban-10", NUDGE, CHECK} <= kept, kept
+        assert "kanban-old" not in kept
 
         # 0 days turns the script off, and so does a value that is no number.
         for value in ("0", "off"):
@@ -367,7 +409,9 @@ home = Path(os.environ["HERMES_HOME"])
 db = SessionDB(home / "state.db")
 plan = [("k-old-1", "kanban", 45, False), ("k-old-2", "kanban", 31, False),
         ("k-new", "kanban", 5, False), ("c-old", "cron", 60, True), ("c-new", "cron", 2, True),
-        ("chat-old", "api_server", 90, False), ("slack-old", "slack", 90, True)]
+        ("chat-old", "api_server", 90, False), ("slack-old", "slack", 90, True),
+        ("proactive:compose:nudge:t1:x", "api_server", 20, False),
+        ("sms:+15550001111:abc", "api_server", 90, False)]
 for sid, source, age, ended in plan:
     db.create_session(sid, source)
     for i in range(40):
@@ -395,13 +439,14 @@ def run_with_real_hermes(root: Path, python: str, hermes_root: Path) -> None:
     home.mkdir()
     subprocess.run([python, "-c", REAL_BUILD], env=env, check=True, capture_output=True)
     result = run(home, hermes_root, python=python)
-    assert result["ended"] == {"kanban": 2, "cron": 0}, result
-    assert result["pruned"] == {"kanban": 2, "cron": 1}, result
+    assert result["ended"] == {"kanban": 2, "cron": 0, "machine_turn": 1}, result
+    assert result["pruned"] == {"kanban": 2, "cron": 1, "machine_turn": 1}, result
     assert result["vacuumed"] is True, result
     assert result["bytes_after"] < result["bytes_before"], result
-    assert session_ids(home) == {"k-new", "c-new", "chat-old", "slack-old"}
+    kept = {"k-new", "c-new", "chat-old", "slack-old", "sms:+15550001111:abc"}
+    assert session_ids(home) == kept
     left = {path.stem for path in (home / "sessions").iterdir()}
-    assert left == {"k-new", "c-new", "chat-old", "slack-old"}, left
+    assert left == kept, left
     assert message_count(home, "chat-old") == 40
     result = run(home, hermes_root, python=python)
     assert sum(result["pruned"].values()) == 0 and result["vacuumed"] is False, result

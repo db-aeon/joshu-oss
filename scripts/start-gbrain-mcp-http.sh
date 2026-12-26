@@ -35,6 +35,32 @@ if command -v flock >/dev/null 2>&1; then
     exit 1
   fi
 fi
+
+GBRAIN_MCP_HTTP_PORT="${GBRAIN_MCP_HTTP_PORT:-8794}"
+GBRAIN_MCP_HTTP_HOST="${GBRAIN_MCP_HTTP_HOST:-127.0.0.1}"
+GBRAIN_MCP_HTTP_URL="${GBRAIN_MCP_HTTP_URL:-http://${GBRAIN_MCP_HTTP_HOST}:${GBRAIN_MCP_HTTP_PORT}}"
+GBRAIN_MCP_HTTP_PID_FILE="${GBRAIN_MCP_HTTP_PID_FILE:-${GBRAIN_HOME}/gbrain-mcp-http.pid}"
+GBRAIN_LOG_FILE="${GBRAIN_LOG_FILE:-${GBRAIN_HOME}/gbrain-mcp-http.log}"
+
+health_url="${GBRAIN_MCP_HTTP_URL%/}/health"
+
+gbrain_mcp_session_ready() {
+  curl -fsS "${health_url}" 2>/dev/null | grep -q '"session_ready":true'
+}
+
+gbrain_mcp_process_up() {
+  curl -fsS "${health_url}" 2>/dev/null | grep -q '"ok":true'
+}
+
+# Check before anything that stops gbrain. A run that waited for the lock usually finds the
+# bridge of the run before it healthy, and must leave that bridge running. (Before this check
+# came first, the waiting run stopped the new bridge and started its own, so two restarts at
+# once became a loop of restarts.)
+if gbrain_mcp_session_ready; then
+  echo "[gbrain-mcp-http] already healthy at ${health_url}"
+  exit 0
+fi
+
 # Joshu gbrain fixes (idempotent; also baked into the image).
 node "${SCRIPTS_DIR}/patch-gbrain.mjs" || true
 
@@ -54,26 +80,6 @@ if [[ -n "${JOSHU_DESKTOP_ROOT:-}" ]]; then
   ensure_gbrain_git_repo "${JOSHU_DESKTOP_ROOT}"
 fi
 
-GBRAIN_MCP_HTTP_PORT="${GBRAIN_MCP_HTTP_PORT:-8794}"
-GBRAIN_MCP_HTTP_HOST="${GBRAIN_MCP_HTTP_HOST:-127.0.0.1}"
-GBRAIN_MCP_HTTP_URL="${GBRAIN_MCP_HTTP_URL:-http://${GBRAIN_MCP_HTTP_HOST}:${GBRAIN_MCP_HTTP_PORT}}"
-GBRAIN_MCP_HTTP_PID_FILE="${GBRAIN_MCP_HTTP_PID_FILE:-${GBRAIN_HOME}/gbrain-mcp-http.pid}"
-GBRAIN_LOG_FILE="${GBRAIN_LOG_FILE:-${GBRAIN_HOME}/gbrain-mcp-http.log}"
-
-health_url="${GBRAIN_MCP_HTTP_URL%/}/health"
-
-gbrain_mcp_session_ready() {
-  curl -fsS "${health_url}" 2>/dev/null | grep -q '"session_ready":true'
-}
-
-gbrain_mcp_process_up() {
-  curl -fsS "${health_url}" 2>/dev/null | grep -q '"ok":true'
-}
-
-if gbrain_mcp_session_ready; then
-  echo "[gbrain-mcp-http] already healthy at ${health_url}"
-  exit 0
-fi
 
 mkdir -p "$(dirname "${GBRAIN_LOG_FILE}")" "${GBRAIN_HOME}"
 

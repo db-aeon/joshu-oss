@@ -75,10 +75,10 @@ assert.deepEqual(empty.model.default_headers, JOSHU_OPENROUTER_APP_HEADERS);
 assert.equal(syncJoshuOpenRouterAttribution(empty), false, "second sync changes nothing");
 
 const withModel = {
-  model: { default: "deepseek/deepseek-v4.1-flash-1017", provider: "openrouter", default_headers: { "User-Agent": "box" } },
+  model: { default: "deepseek/deepseek-v4.1-flash-1214", provider: "openrouter", default_headers: { "User-Agent": "box" } },
 };
 assert.equal(syncJoshuOpenRouterAttribution(withModel), true);
-assert.equal(withModel.model.default, "deepseek/deepseek-v4.1-flash-1017", "the model stays");
+assert.equal(withModel.model.default, "deepseek/deepseek-v4.1-flash-1214", "the model stays");
 assert.equal(withModel.model.provider, "openrouter", "the provider stays");
 assert.equal(withModel.model.default_headers["User-Agent"], "box", "other headers stay");
 assert.equal(withModel.model.default_headers["HTTP-Referer"], "https://joshu.me");

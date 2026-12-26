@@ -1,0 +1,3 @@
+/* The Office panel: the look of the chat from packages/jchat, and the Tailwind classes of this folder. */
+@import "@joshu/jchat/jchat.css";
+@source "./";

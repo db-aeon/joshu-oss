@@ -121,16 +121,9 @@ function fakeSenders(log, opts = {}) {
       if (opts.failEmail) throw new Error("Nylas down");
       return "msg-1";
     },
-    async ownerText(input) {
-      log.push({ channel: "sms", text: input.sms, subject: input.emailSubject });
-      return opts.smsFallsBack ? { delivered: true, channel: "email" } : { delivered: true, channel: "sms" };
-    },
-    async origin(channel) {
-      return opts.origins?.[channel] ?? null;
-    },
-    async chat(channel, origin, text) {
-      log.push({ channel, to: origin.replyAddress, text });
-      return { delivered: true };
+    async ownerOutbox(input) {
+      log.push({ channel: input.preferChannel, text: input.text, subject: input.title, kind: input.kind });
+      return opts.outboxError ? { ok: false, error: opts.outboxError } : { ok: true, itemId: "item-1" };
     },
   };
 }
@@ -599,19 +592,15 @@ async function testDelivery() {
   assert.equal(emailText("Ends with a link https://a.example/x."), "Ends with a link [a.example](https://a.example/x).", "the period after a link stays out of the link");
   assert.equal(linkLabel("not a url"), "not a url");
   log = [];
-  r = await deliver("sms", msg, fakeSenders(log));
-  assert.deepEqual([r.delivered, r.channel], [true, "sms"]);
-  r = await deliver("sms", msg, fakeSenders(log, { smsFallsBack: true }));
-  assert.equal(r.channel, "email", "an SMS that fails goes by email");
-  log = [];
-  r = await deliver("slack", msg, fakeSenders(log, { origins: { slack: { replyAddress: "D123", threadId: "1.2" } } }));
-  assert.deepEqual([r.channel, log[0].channel, log[0].to], ["slack", "slack", "D123"]);
-  log = [];
-  r = await deliver("telegram", msg, fakeSenders(log, { origins: { telegram: { replyAddress: "42" } } }));
-  assert.deepEqual([r.channel, log[0].to], ["telegram", "42"]);
-  log = [];
-  r = await deliver("slack", msg, fakeSenders(log));
-  assert.equal(r.channel, "sms", "without a Slack origin the box sends on the owner text channel");
+  for (const channel of ["sms", "slack", "telegram"]) {
+    r = await deliver(channel, msg, fakeSenders(log));
+    assert.deepEqual([r.delivered, r.channel, r.messageId], [true, channel, "item-1"], "the owner outbox takes the update");
+    assert.deepEqual([log.at(-1).channel, log.at(-1).kind], [channel, "result"], "with the channel of the report as the named channel");
+  }
+  r = await deliver("sms", { ...msg, dedupeKey: "x:failed" }, fakeSenders(log));
+  assert.equal(log.at(-1).kind, "failed");
+  r = await deliver("slack", msg, fakeSenders(log, { outboxError: "full" }));
+  assert.deepEqual([r.delivered, r.error], [false, "full"]);
   r = await deliver("email", msg, fakeSenders([], { failEmail: true }));
   assert.equal(r.delivered, false);
 
@@ -643,7 +632,7 @@ async function testDelivery() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  console.log("ok delivery: email recipients from the profile, SMS fallback, Slack and Telegram origins, Research report from the app");
+  console.log("ok delivery: email recipients from the profile, the owner outbox for SMS, Slack, and Telegram, Research report from the app");
 }
 
 async function testAppRoutes() {

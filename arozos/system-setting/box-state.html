@@ -54,22 +54,16 @@
 
         <div class="ui segment">
           <h4 class="ui header">Create snapshot</h4>
-          <p class="muted">Captures Desktop files, Hindsight memory, Hermes sessions, and optionally gbrain.</p>
+          <p class="muted">A snapshot is a copy of your files and of your companion's memory and skills. It can take a few minutes.</p>
           <div class="ui form">
             <div class="field">
               <label>Label</label>
-              <input id="snapLabel" type="text" placeholder="e.g. before-refactor" />
+              <input id="snapLabel" type="text" placeholder="For example: before the move" />
             </div>
             <div class="field">
               <div class="ui checkbox" id="includeGbrainCheck">
                 <input type="checkbox" checked />
-                <label>Include gbrain index (larger archive)</label>
-              </div>
-            </div>
-            <div class="field">
-              <div class="ui checkbox" id="sharedSnapCheck">
-                <input type="checkbox" />
-                <label>Save as shared snapshot (restorable on new boxes)</label>
+                <label>Include the file search index (gbrain). The snapshot is then larger.</label>
               </div>
             </div>
             <button id="btnSnap" class="ui primary button" type="button">
@@ -89,25 +83,28 @@
                 <th>Label</th>
                 <th>Release</th>
                 <th>Storage</th>
-                <th></th>
               </tr>
             </thead>
             <tbody id="snapshotsBody">
-              <tr><td colspan="5" class="muted">Loading…</td></tr>
+              <tr><td colspan="4" class="muted">Loading…</td></tr>
             </tbody>
           </table>
         </div>
 
         <div class="ui segment">
-          <h4 class="ui header">Factory</h4>
-          <p class="muted">Factory = repo templates and product defaults. Personal = your files and memory.</p>
-          <div class="ui buttons">
-            <button id="btnFactoryApply" class="ui button" type="button">Soft apply</button>
-            <button id="btnFactoryHard" class="ui red button" type="button">Hard reset…</button>
-          </div>
+          <h4 class="ui header">Default files</h4>
+          <button id="btnFactoryApply" class="ui button" type="button">Soft apply</button>
           <p class="muted" style="margin-top: 0.75em">
-            <strong>Soft apply</strong> re-seeds missing factory files without wiping your data.
-            <strong>Hard reset</strong> removes personal state then re-applies factory.
+            <strong>Soft apply</strong> puts back missing default folders and files. It deletes nothing.
+          </p>
+        </div>
+
+        <div class="ui segment">
+          <h4 class="ui header">Restore and hard reset</h4>
+          <p class="muted">
+            This page cannot restore a snapshot, and it cannot do a hard reset. Both delete the files and the
+            memory that are on the box now, so the box accepts them only from its own command line.
+            If you need one of them, ask the person who manages your box.
           </p>
         </div>
       </div>
@@ -118,6 +115,7 @@
 <script>
   (function () {
     var API = "/joshu/api/box";
+    var NO_MEMORY = "Your companion's memory is not in this snapshot.";
     var root = document.querySelector(".joshu-box-state");
     if (!root) return;
 
@@ -129,6 +127,13 @@
     function hideMessage(el) {
       el.className = "ui message hidden";
       el.textContent = "";
+    }
+
+    // A label or a file name must show as text, also when it holds HTML.
+    function esc(value) {
+      return String(value == null || value === "" ? "—" : value).replace(/[&<>"']/g, function (c) {
+        return "&#" + c.charCodeAt(0) + ";";
+      });
     }
 
     function formatBytes(n) {
@@ -148,8 +153,8 @@
 
     function api(path, options) {
       return fetch(API + path, options).then(function (res) {
-        return res.json().then(function (body) {
-          if (!res.ok) {
+        return res.json().catch(function () { return null; }).then(function (body) {
+          if (!res.ok || !body) {
             throw new Error(body && body.error ? body.error : "HTTP " + res.status);
           }
           return body;
@@ -159,23 +164,20 @@
 
     function renderStatus(status) {
       var p = status.paths || {};
-      var st = status.storage || {};
+      var local = !status.storage || status.storage.mode !== "gcs";
       var html = "";
-      html += "<p><strong>Release</strong> " + (status.releaseVersion || "—") + "</p>";
-      html += "<p><strong>User</strong> <span class=\"mono\">" + (p.arozUser || "—") + "</span></p>";
+      html += "<p><strong>Release</strong> " + esc(status.releaseVersion) + "</p>";
+      html += "<p><strong>User</strong> <span class=\"mono\">" + esc(status.user) + "</span></p>";
       html += "<p><strong>Snapshot storage</strong> ";
-      if (st.mode === "gcs" && st.primary) {
-        html += "GCS <span class=\"mono\">" + (st.primary.bucket || "—") + "</span>";
-        html += " · box <span class=\"mono\">" + (st.boxId || "—") + "</span>";
-      } else {
-        html += "Local only <span class=\"mono\">" + (st.localCacheDir || p.snapshotDir || "—") + "</span>";
-      }
+      html += local
+        ? "Only on this box. A software update of the box can remove the snapshots."
+        : "Google Cloud Storage";
       html += "</p>";
       html += "<ul class=\"path-list\">";
-      html += "<li>Desktop: <span class=\"mono\">" + (p.desktopRoot || "—") + "</span></li>";
-      html += "<li>Files: <span class=\"mono\">" + (p.filesRoot || "—") + "</span></li>";
-      html += "<li>gbrain: <span class=\"mono\">" + (p.gbrainHome || "—") + "</span></li>";
-      html += "<li>Hindsight DB: <span class=\"mono\">" + (p.hindsightDatabaseUrl || "—") + "</span></li>";
+      html += "<li>Desktop: <span class=\"mono\">" + esc(p.desktop) + "</span></li>";
+      html += "<li>Files: <span class=\"mono\">" + esc(p.files) + "</span></li>";
+      html += "<li>File search index (gbrain): <span class=\"mono\">" + esc(p.gbrain) + "</span></li>";
+      if (local) html += "<li>Snapshots: <span class=\"mono\">" + esc(p.snapshots) + "</span></li>";
       html += "</ul>";
       document.getElementById("statusPanel").innerHTML = html;
     }
@@ -184,12 +186,11 @@
       var tbody = document.getElementById("snapshotsBody");
       tbody.innerHTML = "";
       if (!snapshots || snapshots.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" class="muted">No snapshots yet</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">No snapshots yet</td></tr>';
         return;
       }
       snapshots.forEach(function (s) {
-        var archive = (s.components || []).find(function (c) { return c.name === "archive"; });
-        var size = archive ? formatBytes(archive.bytes) : "—";
+        var size = s.bytes ? formatBytes(s.bytes) : "—";
         var storageLabel = s.storageBackend || "local";
         if (s.storageBoxId && s.storageBoxId !== "shared") {
           storageLabel += " · " + s.storageBoxId;
@@ -198,48 +199,35 @@
         }
         var tr = document.createElement("tr");
         tr.innerHTML =
-          "<td>" + formatDate(s.createdAt) + "<br><span class=\"muted mono\">" + s.snapshotId + "</span><br><span class=\"muted\">" + size + "</span></td>" +
-          "<td>" + (s.label || "—") + "</td>" +
-          "<td>" + (s.releaseVersion || "—") + "</td>" +
-          "<td><span class=\"muted\">" + storageLabel + "</span></td>" +
-          '<td><button class="ui mini button restore-btn" data-id="' + s.snapshotId + '" data-box="' + (s.storageBoxId || "") + '">Restore</button></td>';
+          "<td>" + esc(formatDate(s.createdAt)) + "<br><span class=\"muted mono\">" + esc(s.snapshotId) + "</span><br><span class=\"muted\">" + size + "</span></td>" +
+          "<td>" + esc(s.label) + (s.memoryIncluded === false ? "<br><span class=\"muted\">" + NO_MEMORY + "</span>" : "") + "</td>" +
+          "<td>" + esc(s.releaseVersion) + "</td>" +
+          "<td><span class=\"muted\">" + esc(storageLabel) + "</span></td>";
         tbody.appendChild(tr);
-      });
-      window.jQuery(".restore-btn", root).off("click").on("click", function () {
-        var id = window.jQuery(this).data("id");
-        var boxId = window.jQuery(this).data("box");
-        if (!confirm("Restore snapshot " + id + "?\n\nRunning services may need a restart after restore.")) return;
-        setBusy(true);
-        var body = { snapshotId: id };
-        if (boxId) body.sourceBoxId = boxId;
-        api("/restore", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        })
-          .then(function () {
-            showMessage(document.getElementById("actionMessage"), "positive", "Restored " + id);
-            refreshAll();
-          })
-          .catch(function (err) {
-            showMessage(document.getElementById("actionMessage"), "negative", err.message);
-          })
-          .finally(function () { setBusy(false); });
       });
     }
 
     function setBusy(busy) {
-      window.jQuery("#btnSnap, #btnFactoryApply, #btnFactoryHard, .restore-btn", root).prop("disabled", busy);
+      window.jQuery("#btnSnap, #btnFactoryApply", root).prop("disabled", busy);
     }
 
     function refreshAll() {
       hideMessage(document.getElementById("statusMessage"));
+      function failed(show) {
+        return function (err) {
+          show();
+          showMessage(document.getElementById("statusMessage"), "negative", err.message);
+        };
+      }
       return Promise.all([
-        api("/status").then(renderStatus),
-        api("/snapshots").then(function (data) { renderSnapshots(data.snapshots || []); }),
-      ]).catch(function (err) {
-        showMessage(document.getElementById("statusMessage"), "negative", err.message);
-      });
+        api("/status").then(renderStatus).catch(failed(function () {
+          document.getElementById("statusPanel").textContent = "The status did not load.";
+        })),
+        api("/snapshots").then(function (data) { renderSnapshots(data.snapshots || []); }).catch(failed(function () {
+          document.getElementById("snapshotsBody").innerHTML =
+            '<tr><td colspan="4" class="muted">The snapshots did not load.</td></tr>';
+        })),
+      ]);
     }
 
     function boot() {
@@ -257,26 +245,25 @@
       }
 
       window.jQuery("#includeGbrainCheck", root).checkbox();
-      window.jQuery("#sharedSnapCheck", root).checkbox();
 
       window.jQuery("#btnSnap", root).on("click", function () {
         setBusy(true);
-        hideMessage(document.getElementById("actionMessage"));
+        showMessage(document.getElementById("actionMessage"), "info", "The box makes the snapshot. This can take a few minutes.");
         api("/snap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             label: document.getElementById("snapLabel").value.trim() || undefined,
             includeGbrain: window.jQuery("#includeGbrainCheck", root).checkbox("is checked"),
-            shared: window.jQuery("#sharedSnapCheck", root).checkbox("is checked"),
           }),
         })
           .then(function (result) {
-            var msg = "Snapshot created: " + result.snapshotId;
-            if (result.manifest && result.manifest.storageKey) {
-              msg += " (" + result.manifest.storageKey + ")";
-            }
-            showMessage(document.getElementById("actionMessage"), "positive", msg);
+            var noMemory = result.memoryIncluded === false;
+            showMessage(
+              document.getElementById("actionMessage"),
+              noMemory ? "warning" : "positive",
+              "Snapshot created: " + result.snapshotId + (noMemory ? ". " + NO_MEMORY : "")
+            );
             refreshAll();
           })
           .catch(function (err) {
@@ -292,40 +279,13 @@
             showMessage(
               document.getElementById("actionMessage"),
               "info",
-              "Factory apply: seeded " + (result.seeded || []).length + " files"
+              "Soft apply is done. Files put back: " + (result.seeded || []).length
             );
           })
           .catch(function (err) {
             showMessage(document.getElementById("actionMessage"), "negative", err.message);
           })
           .finally(function () { setBusy(false); });
-      });
-
-      window.jQuery("#btnFactoryHard", root).on("click", function () {
-        if (
-          !confirm(
-            "Hard factory reset removes personal files, Hindsight memory, Hermes sessions, and the gbrain index on this box.\n\nFactory seeds from the repo will be re-applied. This cannot be undone unless you restore a snapshot first.\n\nContinue?"
-          )
-        ) {
-          return;
-        }
-        setBusy(true);
-        hideMessage(document.getElementById("actionMessage"));
-        api("/factory-reset", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: "hard", confirm: true }),
-        })
-          .then(function () {
-            showMessage(document.getElementById("actionMessage"), "warning", "Hard factory reset complete");
-            refreshAll();
-          })
-          .catch(function (err) {
-            showMessage(document.getElementById("actionMessage"), "negative", err.message);
-          })
-          .finally(function () {
-            setBusy(false);
-          });
       });
 
       refreshAll();

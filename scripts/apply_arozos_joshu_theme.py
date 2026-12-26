@@ -59,7 +59,7 @@ def _resolve_theme_paths(root: Path) -> tuple[Path, str, Path, bool]:
 # Bump when Share / File Manager overlays must bust browser iframe caches.
 # Keep SHARE_DIALOG_CACHE_BUST in lockstep so File Manager / desktop Share
 # floats reload HTML whenever overlay CSS is redeployed.
-OVERLAY_VERSION = "20261202a"
+OVERLAY_VERSION = "20261219a"
 SHARE_DIALOG_CACHE_BUST = OVERLAY_VERSION
 DESKTOP_SHARE_TO_MARKER = "/* joshu-desktop-share-to */"
 FOLDER_ICON_VERSION = "2"
@@ -73,9 +73,11 @@ SHELL_SCRIPTS = (
     "aroz-onboarding-launch.js",
     "aroz-jchat-tray.js",
     "aroz-filebrain-toast.js",
-    # Office app as the default opener of office files (change office-editor).
-    "aroz-office-defaults.js",
+    # Default apps of file types: Office for office files (change office-editor), Photo for image
+    # files (change image-default-app), and HTML Viewer for HTML files (change html-viewer).
+    "aroz-file-type-defaults.js",
 )
+HTML_VIEWER_DIR = "HTML Viewer"
 AUTH_PAGE_FILES = ("login.html", "user.html", "index.html")
 AUTH_ASSET_FILES = ("joshu-auth-pages.css", "joshu-wordmark.svg")
 RESET_TEMPLATE_FILES = ("resetCodeTemplate.html", "resetPasswordTemplate.html")
@@ -1185,17 +1187,23 @@ def _copy_joshu_icons(web: Path, root: Path) -> None:
 
 
 def _copy_tango_icon_library(web: Path, root: Path) -> None:
-    lib_src = root / "arozos" / "tango-icons"
-    if not lib_src.is_dir():
-        return
-    dest = web / "img" / "tango"
-    for item in lib_src.rglob("*"):
-        if not item.is_file():
-            continue
-        rel = item.relative_to(lib_src)
-        out = dest / rel
-        out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(item, out)
+    """The shared icon set: the Tango library, then our own icons in the Tango style, at one address."""
+    for folder in ("tango-icons", "tango-icons-joshu"):
+        lib_src = root / "arozos" / folder
+        for icon in lib_src.rglob("*.png"):
+            out = web / "img" / "tango" / icon.relative_to(lib_src)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(icon, out)
+
+
+def _copy_html_viewer(web: Path, root: Path) -> None:
+    """The app HTML Viewer, for both shells. ArozOS registers it from its init.agi at start."""
+    src = root / "arozos" / "web-overlays-vanilla" / HTML_VIEWER_DIR
+    dest = web / HTML_VIEWER_DIR
+    shutil.copytree(src, dest, dirs_exist_ok=True)
+    page = dest / "index.html"
+    html = page.read_text(encoding="utf-8")
+    page.write_text(html.replace('src="viewer.js"', f'src="viewer.js?v={OVERLAY_VERSION}"'), encoding="utf-8")
 
 
 def _replace_init_splash(web: Path, overlay: Path) -> None:
@@ -1568,6 +1576,7 @@ def main() -> None:
     _copy_joshu_chat_portrait(web, root, branded)
     _remove_vendor_setting_tab(web)
     _copy_tango_icon_library(web, root)
+    _copy_html_viewer(web, root)
     _replace_init_splash(web, overlay)
     _apply_auth_pages(web, overlay, root, release_version)
     _patch_system_settings_branding(web, overlay, root, release_version)

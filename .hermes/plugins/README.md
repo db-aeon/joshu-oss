@@ -47,14 +47,42 @@ sync, and drops the retired `joshu-last30days`. Skill `research-report` tells th
 companion how to answer on each channel; see
 [`docs/hermes-customizations.md`](../../docs/hermes-customizations.md#joshu-research-plugin).
 
+## joshu-public-apps
+
+Gives the companion the eight tools of the public apps (change public-apps): `public_app_create`,
+`public_app_rename`, `public_app_restart`, `public_app_preview_link`, `public_app_publish`, `public_app_status`,
+`public_app_offline`, and `public_app_delete`. Each tool calls a route under `/joshu/api/public-apps`
+on localhost with the key of the Hermes gateway. No tool sets a public app online:
+`public_app_publish` opens an owner prompt and waits, and only the answer of the owner puts the app
+online. The create tool sends the id of the chat, so the desktop app Apps shows the new app next to that chat. No tool makes a new app passcode. Joshu enables the plugin in `plugins.enabled`, in the global
+`toolsets`, and in the toolsets of the interactive platforms on every gateway config sync
+(`syncPublicAppsPlugin` in `src/hermesApi.ts`). Skill `public-apps` has the rules for the code of a
+public app.
+
+## joshu-office
+
+Gives the companion two tools for the Word, Excel, or PowerPoint file that the owner has open in the
+Office app: `office_read` reads the file with the edits that are not saved yet, and `office_suggest`
+makes suggestions for the text, the cells, and their format. The owner approves or denies them in the
+Office panel, or chose in the Safety app to get them without a question or not at all. Both tools post to
+`POST /joshu/api/office/tool` on localhost, and the Joshu API asks the open window for the answer. The
+tools name the window with the panel id from the GUI snapshot. No tool can approve or
+undo a suggestion, or change the choice of the owner.
+
+`ensureJoshuHermesConfig` puts the plugin into `plugins.enabled` when the box has an office editor. Hermes
+then gives the tools to each jChat session, and the Office panel uses the chat of jChat. Without an open
+Office window, the tools answer that the file is not open.
+See [`docs/technical-reference/office-editor.md`](../../docs/technical-reference/office-editor.md#working-with-the-companion).
+Tests: `npm run test:office-hermes` and `npm run test:office-suggestions`.
+
 ## joshu-skill-harness
 
 Runs a skill with a harness flag (`metadata.joshu.harness: pi` in the front matter of the skill) in
 the skill harness pi, which the image installs in `/opt/pi` (pin in `deploy/pi/package.json`).
 
 - Hook `transform_tool_result` on `skill_view`: for a skill with a harness flag, the companion or the
-  worker gets the instruction to call `run_skill` in place of the steps of the skill. With switch
-  `JOSHU_OWNER_PROJECTS` on, a chat turn gets the instruction to start a task instead.
+  worker gets the instruction to call `run_skill` in place of the steps of the skill. A chat
+  turn gets the instruction to start a task instead.
 - Tool `run_skill`: starts a skill run, or continues it with `run_id` and the answer of the owner.
   Each skill run has one pi session (`$HERMES_HOME/plugin-data/joshu-skill-harness/pi-sessions/`) and a
   run folder (`/tmp/joshu-scratch/skill-runs/<run id>/`). The skill run is `done` when pi saved a file
@@ -125,9 +153,8 @@ Test: `npm run test:joshu-media`.
 
 The owner channels of owner projects (see
 [`docs/technical-reference/owner-projects.md`](../../docs/technical-reference/owner-projects.md)).
-Joshu enables this plugin only while switch `JOSHU_OWNER_PROJECTS` is on, and then
-it takes `joshu-realtime-goals` out of `plugins.enabled`. With the switch off, the
-gateway config sync takes this plugin out again.
+Joshu enables this plugin on every box and takes `joshu-realtime-goals`, which an
+older release wrote, out of `plugins.enabled`.
 
 It registers:
 
@@ -149,16 +176,23 @@ It registers:
 - Hook `pre_llm_call`: adds the project block (`GET /api/owner-projects/block`) to
   each turn that answers the owner, on `joshu_sms`, `joshu_email`, `joshu_inbox`, Slack, Telegram,
   the api_server, and in a Kanban worker of a task or of an owner email. It fails
-  open after 3 seconds.
+  open after 3 seconds. On `joshu_sms`, `joshu_email`, Slack, and Telegram, the hook also
+  asks for the setup mention of the day (`?setup_mention=<channel>`).
 - Hook `pre_gateway_dispatch`: writes each owner message on Slack and Telegram to the
   owner message record (`POST /api/owner-projects/messages`), and adds the Slack
   channel window (the last 20 messages, none older than 24 hours) to a mention at the
   top level of a Slack channel.
-- Hook `pre_tool_call` (`cron_guard.py`): the same cron delivery guard as
-  `joshu-realtime-goals`, which also counts `joshu_sms` and `joshu_inbox` as targets
+- Hook `pre_tool_call` (`cron_guard.py`): blocks a Hermes `cronjob_manage` call whose
+  delivery target cannot reach anyone. `joshu_sms` and `joshu_inbox` count as targets
   that reach the owner.
+- Hook `pre_tool_call` (`block_guard.py`): removes block kind `dependency` from a
+  `kanban_block` call on a task with no open parent task, so Hermes stores a block
+  without a block kind and not an owner question (block kind `needs_input`). A goal-mode
+  task keeps the Hermes behavior. See
+  [`docs/kanban/hermes-kanban-engine.md`](../../docs/kanban/hermes-kanban-engine.md#dependency-blocks).
 
-Test: `npm run test:owner-projects-plugin`.
+Test: `npm run test:owner-projects-plugin`, and `npm run test:block-guard-hermes` for the
+block guard against the pinned Hermes.
 
 ## joshu-owner-prompts
 
@@ -167,6 +201,8 @@ Sends each Hermes approval prompt to the owner prompt store of the Joshu API (ch
 [`docs/technical-reference/owner-prompts.md`](../../docs/technical-reference/owner-prompts.md)).
 The Hermes config sync enables the plugin and selects its approval transport
 (`security.approval.transport: joshu`, `transport_fallback: deny`, `approvals.timeout: 300`),
+and it turns on the command reviewer (`approvals.mode: smart`, `approvals.smart_policy`). Hermes hands
+over only what the command reviewer leaves to the owner, and the owner answers yes or no for one run,
 so Hermes shows none of its own approval prompts: no buttons in Slack and Telegram.
 
 It registers:
@@ -175,8 +211,10 @@ It registers:
   `GET /api/owner-prompts/<id>/wait`. When the owner prompt expires or is cancelled,
   `present` returns no choice, and Hermes reports a timeout. Each failure denies.
 - Hook `pre_approval_request`: opens the owner prompt with `POST /api/owner-prompts`
-  (session key, chat, command, reason, timeout). In a turn of an email thread the
-  Joshu API answers `deny_now`, and Hermes denies the step at once. In a Slack or
+  (session key, chat, command, reason, timeout) and waits up to 20 seconds, because the
+  Joshu API asks a model to describe the step. In a turn of an email thread, and for a
+  step that the owner cannot judge, the Joshu API answers `deny_now`, and Hermes denies
+  the step at once. In a Slack or
   Telegram chat the hook posts the text of the owner prompt with `ctx.post_message`.
 - Hook `post_approval_response`: cancels the owner prompt when Hermes stopped waiting
   first (for example, the owner stopped the turn).
@@ -193,8 +231,8 @@ Test: `npm run test:owner-prompts-plugin`.
 
 ## joshu-realtime-goals
 
-Used only while switch `JOSHU_OWNER_PROJECTS` is off. Plugin `joshu-owner-projects`
-replaces it while the switch is on, and a follow-up change removes it.
+Retired: no box loads it. Plugin `joshu-owner-projects` replaced it, and the next release
+removes it.
 
 Conservative Slack/Telegram admission hook plus `realtime_goal_defer` fallback
 tool. The admission hook sends the downloaded files and the chat context of the
@@ -204,6 +242,5 @@ message with the text, so a realtime goal gets them.
 call whose delivery target cannot reach anyone; the rules match
 `src/cronDelivery.ts`. `step_limit.py` writes the last summary of a run of a
 worker on board `realtime-goals` that reached the step limit as a
-`## Step-limit note` comment on the Kanban task (`post_llm_call`). Joshu auto-enables this plugin and its toolset during gateway config sync.
-The durable broker and channel behavior are documented in
+`## Step-limit note` comment on the Kanban task (`post_llm_call`). The durable broker and channel behavior are documented in
 [`docs/realtime-goals.md`](../../docs/realtime-goals.md).
